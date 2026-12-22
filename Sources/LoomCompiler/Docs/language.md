@@ -141,7 +141,8 @@ VStack { Text(format.bytes(cacheSize)); Button("Clear") { emit("clear") } }
 ## Expressions
 
 - **Literals:** `true`, `false`, `nil`, numbers, `"strings \(interpolated)"`, raw multi-line strings `"""…"""` (no escapes or interpolation; for inline SVG and shader source), lists `[a, b]` and records `["key": value]`.
-  Quoted strings can span lines. A quoted string knows the escapes `\n`, `\t`, `\(…)` and a backslash before any other character keeps that character: `"\u{2009}"` is the text `u{2009}`, not a thin space. Write other characters with `fromCodepoints([8201])`. `loomc check` warns when a backslash comes before an ASCII letter or digit other than `n` and `t`, because such an escape is usually carried over from another language.
+  Quoted strings can span lines. A quoted string knows the escapes `\n`, `\t`, `\(…)` and a backslash before any other character keeps that character: `"\u{2009}"` is the text `u{2009}`, not a thin space. Write other characters with `fromCodepoints([8201])`.
+  `loomc check` warns when a backslash comes before an ASCII letter or digit other than `n` and `t`, because such an escape is usually carried over from another language.
   Inside `\(…)`, parentheses in nested strings or comments are part of those strings or comments. The editor’s Format command preserves line breaks and indentation inside string literals.
 - **Operators:** `+ - * / %`, comparisons, `&& || !`, `a ?? b`, `c ? a : b`, field access `item.title`, `item?.title` (nil when `item` is nil) and indexing `list[i]`.
   `&&`, `||`, `??` and `?:` evaluate the right side or the branch only when it decides the result: `a && b` is `a` when `a` is falsy (`nil`, `false`, `0`, `""`, an empty list or record) and `b` otherwise, `a || b` is `a` when `a` is truthy and `b` otherwise, and `a ?? b` is `a` unless it is `nil`.
