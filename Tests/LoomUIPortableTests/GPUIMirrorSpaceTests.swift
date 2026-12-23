@@ -26,6 +26,41 @@ final class GPUIMirrorSpaceTests: XCTestCase {
         XCTAssertTrue(child.space.flipped)
     }
 
+    func testScrollTranslationKeepsLocalCoordinatesStableAndPreciseOnLongLists() throws {
+        let clip = CGRect(x: 10, y: 10, width: 180, height: 140)
+        let row = CGRect(x: 12, y: 4_194_304.25, width: 60, height: 20)
+        let start = GPUIMirrorSpace(local: CGAffineTransform(translationX: 10, y: 10 - 4_194_250), clip: clip)
+        let pushed = try XCTUnwrap(start.scrolling(scale: 2))
+        var next = start
+        next.local.ty -= 0.5
+        let shifted = try XCTUnwrap(next.scrolling(scale: 2))
+        XCTAssertEqual(pushed.space.local, shifted.space.local)
+        XCTAssertEqual(shifted.transform.ty, pushed.transform.ty - 0.5)
+        for (original, wrapped) in [(start, pushed), (next, shifted)] {
+            let rect = wrapped.space.rect(row)
+            let displayed = CGFloat(Float(rect.minY) + Float(wrapped.transform.ty))
+            XCTAssertEqual(displayed, original.rect(row).minY)
+            assertEqual(wrapped.space.clip.applying(wrapped.transform), clip)
+            XCTAssertEqual(wrapped.space.surface, wrapped.transform)
+        }
+    }
+
+    func testScrollTranslationLeavesBounceAndTransformedOrUnalignedContentAlone() {
+        let clip = CGRect(x: 10, y: 10, width: 180, height: 140)
+        var space = GPUIMirrorSpace(local: CGAffineTransform(translationX: 10, y: 15), clip: clip)
+        XCTAssertNil(space.scrolling(scale: 2))
+        space.local.ty = -10.25
+        XCTAssertNil(space.scrolling(scale: 2))
+        space.local.ty = -10.5
+        XCTAssertNil(space.scrolling(scale: 1))
+        XCTAssertNotNil(space.scrolling(scale: 2))
+        space.surface.tx = 1
+        XCTAssertNil(space.scrolling(scale: 2))
+        space.surface = .identity
+        space.local.a = 2
+        XCTAssertNil(space.scrolling(scale: 2))
+    }
+
     func testAFlippedLayerTurnsItsContentOver() {
         let child = GPUIMirrorSpace(clip: .zero).child(layer { $0.isFlipped = true }, of: GPUILayerGeometry()).space
         XCTAssertFalse(child.flipped)
