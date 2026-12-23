@@ -152,6 +152,12 @@ struct GLTFPNG {
     }
 
     private func write(_ raw: [UInt8], row: Int, column: Int, to pixels: inout [UInt8], at target: Int) {
+        if depth == 8 && (kind == 6 || (kind == 2 && clear.isEmpty)) {
+            let source = row + column * channels
+            let alpha = kind == 6 ? Int(raw[source + 3]) : 255
+            store(Int(raw[source]), Int(raw[source + 1]), Int(raw[source + 2]), alpha, &pixels, target)
+            return
+        }
         let first = sample(raw, row, column * channels)
         if kind == 3 {
             guard first * 3 + 2 < colors.count else {
