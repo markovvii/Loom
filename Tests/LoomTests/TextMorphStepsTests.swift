@@ -52,6 +52,26 @@ final class TextMorphStepsTests: XCTestCase {
         XCTAssertEqual(steps[0].pose.x - 20, steps[1].pose.x, accuracy: 1e-9)
     }
 
+    func testDelayedLinesAndRestyledLettersKeepTheirOwnTimingAndOrder() throws {
+        func lines(_ string: String, style: Int) -> LoomTextMorph.Text {
+            var value = LoomTextMorph.Text(string)
+            for (index, letter) in LoomTextMorph.letters(of: string).enumerated() {
+                let line = index / 2
+                let frame = CGRect(x: index % 2 * 10, y: line * 20, width: 10, height: 20)
+                value.add(letter, line: line, frame: frame, baseline: frame.maxY - 5, style: style)
+            }
+            return value
+        }
+        let curve = LoomCurve(kind: .bezier(0.22, 1, 0.36, 1), duration: 0.32 * 0.35, delay: 0.05)
+        let change = try morph(lines("ab cd ef", style: 0), lines("xy cd uv", style: 1), curve: curve)
+        let restyled = try morph(text("cd"), text("cd", style: 1), curve: curve)
+        let steps = change.steps(at: 0.125)
+        XCTAssertEqual(steps.map(\.letter), [4, 5, 2, 3, 2, 3, 0, 1])
+        XCTAssertEqual(steps.map(\.isNew), [false, false, false, false, true, true, true, true])
+        XCTAssertEqual(steps.dropFirst(2).prefix(4).map(\.pose), restyled.steps(at: 0.125).map(\.pose))
+        XCTAssertEqual(change.steps(at: 0.18).map(\.letter), [2, 3, 0, 1, 4, 5])
+    }
+
     func testAnInterruptedMorphGoesOnFromTheShownLetters() throws {
         let first = try morph(text("Follow"), text("Following"), shift: CGPoint(x: 12, y: 0))
         let shown = first.steps(at: 0.12)
