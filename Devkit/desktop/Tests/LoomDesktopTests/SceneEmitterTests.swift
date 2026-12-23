@@ -24,14 +24,19 @@ final class SceneEmitterTests: XCTestCase {
         let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: size, state: [:])
         let id = loom_image_create()
         defer { loom_image_close(id) }
-        screen.images.host = { name, _ in name == "resource:particles.png" ? HostPicture(id: id) : nil }
+        screen.images.host = { name, _ in
+            guard name == "resource:particles.png" else { return nil }
+            return HostPicture(id: id, next: loom_image_width(id) == 0 ? 0.1 : nil)
+        }
         screen.frame(size, scale: 1, time: 0)
+        XCTAssertEqual(screen.painter.wake, 0.1)
         XCTAssertEqual(try centre(screen), .zero)
         let red: [UInt8] = [255, 0, 0, 255], blue: [UInt8] = [0, 0, 255, 255]
         for (first, last) in [(red, blue), (blue, red)] {
             let rgba = first + first + last + last
             XCTAssertTrue(loom_image_show(id, 4, 1, rgba, rgba.count))
             screen.frame(size, scale: 1, time: 0)
+            XCTAssertNil(screen.painter.wake)
             XCTAssertEqual(try centre(screen), SIMD4<UInt8>(first))
         }
         screen.images.host = nil

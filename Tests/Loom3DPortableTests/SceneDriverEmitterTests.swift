@@ -6,18 +6,19 @@ import XCTest
 final class SceneDriverEmitterTests: XCTestCase {
     private final class Stage {
         let runtime: LoomRuntime
-        let driver = SceneDriver3D(trust: .app)
+        let driver: SceneDriver3D
         var sprites: [String: SceneSprite3D] = [:]
 
-        init(_ nodes: String, states: String = "", paused: Bool = true) throws {
+        init(_ nodes: String, states: String = "", paused: Bool = true, linear: Bool = false, trust: LoomTrust = .app) throws {
+            driver = SceneDriver3D(trust: trust)
             let source = """
             state still = \(paused)
             \(states)
-            Scene3D(camera: .ortho(size: 4, position: [0, 0, 10], target: [0, 0, 0]), background: "#0000ff", shadows: false, paused: still) {
+            Scene3D(camera: .ortho(size: 4, position: [0, 0, 10], target: [0, 0, 0]), background: "#0000ff", shadows: false, linear: \(linear), paused: still) {
                 \(nodes)
             }.frame(width: 96, height: 96)
             """
-            runtime = LoomRuntime(document: try LoomCompiler.compile(source), trust: .app)
+            runtime = LoomRuntime(document: try LoomCompiler.compile(source), trust: trust)
             try sync()
         }
 
@@ -119,6 +120,57 @@ final class SceneDriverEmitterTests: XCTestCase {
         XCTAssertTrue(stage.draw())
         XCTAssertEqual(stage.pixel(67), blue)
         XCTAssertFalse(stage.driver.wantsClock)
+    }
+
+    func testOnlyAppScenesAskTheHostForPictures() throws {
+        for trust in [LoomTrust.user, .untrusted] {
+            let stage = try Stage("""
+            Emitter3D(image: "spark", rate: 2, life: 3, velocity: 0, size: 0.5, warmUp: 0.6)
+            """, paused: false, trust: trust)
+            XCTAssertTrue(stage.driver.draw(width: 96, height: 96) { name in
+                XCTFail("Unexpected request for \(name)")
+                return nil
+            })
+            XCTAssertEqual(stage.pixel(48), blue)
+            XCTAssertFalse(stage.driver.wantsClock)
+        }
+    }
+
+    func testInactiveSpritesDoNotKeepMissingImagesTicking() throws {
+        let stage = try Stage("""
+        Emitter3D(image: "spark", rate: 0, life: 3)
+        Emitter3D(image: "missing", rate: 2, life: 3, warmUp: 0.6)
+        """, paused: false)
+        let image = try spark()
+        XCTAssertTrue(stage.driver.draw(width: 96, height: 96) { name in
+            XCTAssertEqual(name, "missing")
+            return name == "spark" ? image : nil
+        })
+        XCTAssertFalse(stage.driver.wantsClock)
+        stage.sprites["missing"] = image
+        XCTAssertTrue(stage.draw())
+        XCTAssertTrue(stage.driver.wantsClock)
+    }
+
+    func testClippedParticlesLeaveRoomForVisibleOnes() throws {
+        let stage = try Stage("""
+        Emitter3D(image: "spark", rate: 20, life: 3, velocity: 0, size: 0.5, warmUp: 0.6).position([100, 0, 0])
+        Emitter3D(image: "spark", rate: 2, life: 3, velocity: 0, size: 0.5, warmUp: 0.6)
+        """)
+        stage.sprites["spark"] = try spark()
+        XCTAssertTrue(stage.draw())
+        XCTAssertEqual(stage.pixel(48), red)
+    }
+
+    func testLinearEmittersAddLightBeforeEncoding() throws {
+        let stage = try Stage("""
+        Emitter3D(image: "spark", rate: 2, life: 9, velocity: 0, size: 0.5, intensity: 0.25, blend: .additive, warmUp: 1.2)
+        """, linear: true)
+        stage.sprites["spark"] = try spark()
+        XCTAssertTrue(stage.draw())
+        let result = stage.pixel(48)
+        XCTAssertEqual(Int(result.x), 188, accuracy: 2)
+        XCTAssertEqual(result.z, 255)
     }
 
     func testOnlyAlphaBlendingAttenuatesTheBackground() throws {

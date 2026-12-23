@@ -32,6 +32,7 @@ struct RasterEmission3D {
     let extra: F4
     let color: F4
     let additive: Bool
+    let linear: Bool
 }
 
 struct RasterSpriteBrush3D {
@@ -59,11 +60,19 @@ struct RasterSpriteBrush3D {
         let sum = weight.sum()
         guard sum > 0 else { return .zero }
         let uv = SIMD2(simd_dot(weight, u), simd_dot(weight, v)) / sum
-        return emission.sprite.sample(uv, extra: emission.extra, color: emission.color, level: level)
+        return emission.sprite.sample(uv, extra: emission.extra, color: emission.color, level: level, linear: emission.linear)
     }
 
     func blend(_ source: F4, over target: SIMD4<UInt8>) -> SIMD4<UInt8> {
         let scale = emission.additive ? 1 : 1 - source.w
+        if emission.linear {
+            func channel(_ s: Float, _ d: UInt8) -> UInt8 {
+                let light = s + SceneLight3D.linear(Float(d) / 255) * scale
+                return UInt8(min(1, SceneSprite3D.encoded(light)) * 255 + 0.5)
+            }
+            return SIMD4(channel(source.x, target.x), channel(source.y, target.y), channel(source.z, target.z),
+                         UInt8(min(255, source.w * 255 + Float(target.w) * scale) + 0.5))
+        }
         let bytes = source * 255 + F4(target) * scale + 0.5
         return SIMD4<UInt8>(pointwiseMin(F4(repeating: 255), bytes))
     }

@@ -84,7 +84,11 @@ public final class SceneSprite3D {
         return aligned(Int(lod.rounded()), extra)
     }
 
-    func sample(_ uv: SIMD2<Float>, extra: F4, color: F4, level: Int = 0) -> F4 {
+    static func encoded(_ value: Float) -> Float {
+        value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055
+    }
+
+    func sample(_ uv: SIMD2<Float>, extra: F4, color: F4, level: Int = 0, linear: Bool = false) -> F4 {
         guard uv.x.isFinite, uv.y.isFinite, validSheet(extra), extra.x >= 0, extra.x < extra.y * extra.z,
               color.x.isFinite, color.y.isFinite, color.z.isFinite, color.w.isFinite, color.w > 0 else { return .zero }
         let image = levels[aligned(level, extra)]
@@ -104,10 +108,9 @@ public final class SceneSprite3D {
         let alpha = min(1, t.w * min(1, color.w))
         func channel(_ c: Float, _ tint: Float) -> Float {
             let value = min(1, c / max(t.w, 1e-4))
-            if tint == 1 { return value * alpha }
-            let linear = SceneLight3D.linear(value) * max(0, tint)
-            let encoded = linear <= 0.0031308 ? linear * 12.92 : 1.055 * pow(linear, 1 / 2.4) - 0.055
-            return min(1, encoded * alpha)
+            if !linear && tint == 1 { return value * alpha }
+            let light = SceneLight3D.linear(value) * max(0, tint)
+            return min(1, (linear ? light : Self.encoded(light)) * alpha)
         }
         return F4(channel(t.x, color.x), channel(t.y, color.y), channel(t.z, color.z), alpha)
     }

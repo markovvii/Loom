@@ -14,7 +14,6 @@ public final class SceneDriver3D {
     private var spec = Value.null
     private var camera = SceneCamera3D()
     private var view = SceneView3D()
-    private var linear = false
     private var paused = false
     private var ticking = true
     private var size = CGSize.zero
@@ -43,7 +42,16 @@ public final class SceneDriver3D {
         scene.hasTerrainWork || !paused && (tick != nil && ticking || isLively)
     }
 
-    private var isLively: Bool { scene.moving || scene.tweening || scene.animatingModels || scene.swaying || scene.emittersActive || stirred || !settled }
+    private var isLively: Bool {
+        scene.moving || scene.tweening || scene.animatingModels || scene.swaying || stirred || !settled || animatingSprites
+    }
+
+    private var animatingSprites: Bool {
+        !sprites.isEmpty && scene.emitterNodes.contains { node in
+            guard node.shown, let emitter = node.emitter, emitter.isActive else { return false }
+            return sprites[emitter.spec.image] != nil
+        }
+    }
 
     public var ticks: Bool { tick != nil }
     public var pixels: [UInt8] { raster.pixels }
@@ -79,7 +87,7 @@ public final class SceneDriver3D {
         if let fog = fields?["fog"]?.asList, fog.count == 2 { view.fog = (Scene3DModel.float(fog[0], 10), Scene3DModel.float(fog[1], 40)) }
         view.triangles = scene.limits.triangles
         view.shadows = SceneShadows3D(fields)
-        linear = fields?["linear"]?.isTruthy ?? false
+        view.linear = fields?["linear"]?.isTruthy ?? false
         scene.wind = Scene3DModel.wind(fields?["fields"] ?? .null)
         paused = fields?["paused"]?.isTruthy ?? false
         let ticked = ticking
@@ -123,12 +131,13 @@ public final class SceneDriver3D {
     }
 
     private func updateSprites(_ sprite: (String) -> SceneSprite3D?) {
-        guard !scene.emitterNodes.isEmpty || !sprites.isEmpty else { return }
+        guard scene.trust == .app, !scene.emitterNodes.isEmpty || !sprites.isEmpty else { return }
         var active: [String: SceneSprite3D] = [:]
         var seen: Set<String> = []
         for node in scene.emitterNodes where node.shown {
-            guard let name = node.emitter?.spec.image, !name.isEmpty, seen.insert(name).inserted,
-                  let image = sprite(name) else { continue }
+            guard let emitter = node.emitter, emitter.isActive || !emitter.particles.isEmpty else { continue }
+            let name = emitter.spec.image
+            guard !name.isEmpty, seen.insert(name).inserted, let image = sprite(name) else { continue }
             active[name] = image
             if sprites[name] !== image { needsDraw = true }
         }
@@ -164,7 +173,7 @@ public final class SceneDriver3D {
         let turn = M3D.lookAt(eye: position, target: target)
         let distance = max(0.1, simd_length(position - target))
         view.viewProj = camera.projection(distance: distance, aspect: Float(max(1, size.width)) / Float(max(1, size.height)), fov: camera.fov) * turn
-        view.shadow = view.shadows.active(view.lighting, linear: linear)
+        view.shadow = view.shadows.active(view.lighting, linear: view.linear)
             ? SceneShadows3D.fit(direction: view.lighting.direction, viewProj: view.viewProj, distance: distance, ortho: camera.ortho, fogFar: view.fog?.far)
             : nil
         view.eye = position

@@ -33,10 +33,12 @@ final class Scenes {
             (cancelFrames, rate) = (nil, 0)
         }
 
-        func draw(width: Int, height: Int, images: Images, size: CGSize) -> Bool {
+        func draw(width: Int, height: Int, screen: Screen, size: CGSize) -> Bool {
+            let images = screen.images
             var remaining = Scenes.spritePixelLimit
             let changed = driver.draw(width: width, height: height, sprite: { [self] name in
                 let host = images.host?(name, size)
+                if let next = host?.next { screen.painter.pace(next) }
                 guard let id = host?.id ?? images.picture(name) else { return nil }
                 let w = Int(loom_image_width(id)), h = Int(loom_image_height(id))
                 guard SceneSprite3D.accepts(width: w, height: h), w * h <= remaining else { return nil }
@@ -135,7 +137,7 @@ final class Scenes {
         guard width >= 1, height >= 1, width.isFinite, height.isFinite else { return }
         let fit = min(1, Self.longestSide / max(width, height))
         if GlassHost.capturing { scene.driver.finishTerrain(within: Self.terrainPatience) }
-        if scene.draw(width: max(1, Int((width * fit).rounded())), height: max(1, Int((height * fit).rounded())), images: screen.images, size: bounds.size) {
+        if scene.draw(width: max(1, Int((width * fit).rounded())), height: max(1, Int((height * fit).rounded())), screen: screen, size: bounds.size) {
             let image = scene.image ?? loom_image_create()
             scene.image = image
             let pixels = scene.driver.pixels

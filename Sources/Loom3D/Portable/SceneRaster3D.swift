@@ -7,6 +7,7 @@ struct SceneView3D {
     var right = F3(1, 0, 0)
     var up = F3(0, 1, 0)
     var lighting = SceneLighting3D([])
+    var linear = false
     var shadows = SceneShadows3D()
     var shadow: SceneShadows3D.Projection?
     var fog: (near: Float, far: Float)?
@@ -296,10 +297,16 @@ final class SceneRaster3D {
                     frame.vertices.removeLast(4)
                     continue
                 }
-                available -= area
-                frame.emissions.append(RasterEmission3D(sprite: sprite, extra: instance.extra, color: instance.color, additive: spec.blend == .additive))
+                let start = frame.triangles.count
                 submit(base, base + 1, base + 2, surface, index, false)
                 submit(base + 2, base + 1, base + 3, surface, index, false)
+                guard frame.triangles.count > start else {
+                    frame.vertices.removeLast(frame.vertices.count - base)
+                    continue
+                }
+                available -= area
+                frame.emissions.append(RasterEmission3D(sprite: sprite, extra: instance.extra, color: instance.color,
+                                                        additive: spec.blend == .additive, linear: view.linear))
             }
         }
     }
