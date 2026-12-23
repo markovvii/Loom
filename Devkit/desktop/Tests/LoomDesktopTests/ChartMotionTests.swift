@@ -68,6 +68,36 @@ final class ChartMotionTests: XCTestCase {
         XCTAssertFalse(try chart(screen).isMoving)
     }
 
+    func testChangingOnlyTheRightAxisReplotsTheSecondSeries() throws {
+        func screen(dual: Bool) throws -> Screen {
+            let screen = try Screen(document: LoomCompiler.compile("""
+            state dual = \(dual)
+            state series = [
+                ["id": "a", "name": "A", "color": "#34C759", "values": [0.0, 500.0, 1000.0]],
+                ["id": "b", "name": "B", "color": "#FF3B30", "values": [0.0, 100.0, 50.0]]
+            ]
+            on flip() { dual = !dual }
+            VStack { Chart(type: .line, series: series, x: [1.0, 2.0, 3.0], dualAxis: dual).height(250).fillWidth() }
+            """), title: "", size: size, state: [:])
+            screen.frame(size, scale: 2, time: 0)
+            return screen
+        }
+        for dual in [false, true] {
+            let current = try screen(dual: dual)
+            let before = try plot(current), expected = try plot(screen(dual: !dual))
+            XCTAssertEqual(before.plane.left, expected.plane.left)
+            XCTAssertNotEqual(before.plane.right, expected.plane.right)
+            XCTAssertNotEqual(before.shapes(hovered: nil).last?.path, expected.shapes(hovered: nil).last?.path)
+            _ = current.runtime.handle("flip", [])
+            run(current, frames: 1)
+            let changed = try plot(current)
+            XCTAssertEqual(changed.rightTicks, expected.rightTicks)
+            XCTAssertEqual(changed.plane.right, expected.plane.right)
+            XCTAssertEqual(changed.shapes(hovered: nil).map(\.path), expected.shapes(hovered: nil).map(\.path))
+            XCTAssertFalse(try chart(current).isMoving)
+        }
+    }
+
     func testAHiddenSeriesFadesWhileTheScaleMoves() throws {
         let screen = try open(), before = try plot(screen)
         try tapChip(screen, 0)
