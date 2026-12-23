@@ -460,18 +460,17 @@ final class SegmentsTests: XCTestCase {
         XCTAssertEqual(try open("ZStack { Segments(titles: [\"One\"], selected: 0) }").segments.glassBackdrop, .null)
     }
 
-    func testSegmentsUseVariableBlurOnlyWhenTheCanvasCanDrawIt() throws {
-        let segments = try open("""
-        ZStack { Segments(titles: ["One", "Two"], selected: 0).backdrop(material: "variableBlur", fade: "top", tint: "#5d8ce8") }
-        """).segments
-        let supported = GlassSetting.supported
-        defer { GlassSetting.supported = supported }
-        GlassSetting.supported = { false }
+    func testVariableBlurDoesNotTurnSegmentsIntoTintedGlass() throws {
+        let control = #"Segments(titles: ["One", "Two"], selected: 0)"#
+        let blur = #".backdrop(material: "variableBlur", fade: "top")"#
+        let tinted = ##".backdrop(material: "variableBlur", fade: "top", tint: "#5d8ce8")"##
+        func draw(_ modifiers: String) throws -> Data {
+            try shot("ZStack { \(control)\(modifiers) }")
+        }
+        let segments = try open("ZStack { \(control)\(tinted) }").segments
         XCTAssertEqual(segments.glassBackdrop, .null)
-        XCTAssertEqual(segments.style.segmentBackdrop(on: Canvas()), .null)
-        GlassSetting.supported = { true }
-        XCTAssertEqual(segments.style.segmentBackdrop(on: Canvas()).fields?["fade"]?.text, "top")
-        XCTAssertEqual(segments.style.segmentBackdrop(on: Canvas(t: .rotation(0.5))), .null)
+        XCTAssertEqual(try draw(tinted), try draw(blur))
+        XCTAssertEqual(try draw(tinted + ".rotation(10)"), try draw(".rotation(10)"))
     }
 
     func testADisabledControlIsDimmed() throws {
