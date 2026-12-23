@@ -782,7 +782,7 @@ final class GPUIMirror {
             grouped(opacity) { children(of: node, sublayers: sublayers) }
             return
         }
-        guard needsPush(node) || node.state.animatesTransform && !sublayers.isEmpty else {
+        guard needsPush(node) || !sublayers.isEmpty && (node.state.animatesTransform || movesScrollContent(node)) else {
             return masked(node, opacity: opacity, sublayers: sublayers)
         }
         node.state.pushesTransform = true
@@ -828,6 +828,16 @@ final class GPUIMirror {
         guard blended.allSatisfy({ $0.geometry.zPosition == 0 && children(of: $0).isEmpty && $0.kind != .native }),
               node.state.background & 0xFF == 0xFF || isOpaque(node.state) || blended.contains(where: { covers($0, node.bounds) }) else { return nil }
         return sublayers[last]
+    }
+
+    private func movesScrollContent(_ node: GPUIMirrorNode) -> Bool {
+        guard node.state.geometry.anchor == .zero, let parent = node.state.parent, parent.masksToBounds,
+              (parent.layer as? ScrollLayer)?.content === node.layer, !node.state.isAnimated,
+              node.space.projection == nil else { return false }
+        let t = node.space.upright
+        guard t.a == 1, t.b == 0, t.c == 0, t.d == 1 else { return false }
+        let x = t.tx * scale, y = t.ty * scale
+        return x == x.rounded() && y == y.rounded() && Float(x).ulp < 1 && Float(y).ulp < 1
     }
 
     private func needsPush(_ node: GPUIMirrorNode) -> Bool {
