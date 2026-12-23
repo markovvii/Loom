@@ -1,3 +1,7 @@
+import LoomCore
+
+typealias LoomShaderInstance = LoomShaderInstanceSpec
+
 struct LoomAtlasCell: Equatable {
     var uv: [Float]
     var size: (Float, Float)

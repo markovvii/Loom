@@ -54,4 +54,20 @@ public struct LoomShaderInstanceSpec: Equatable, Sendable {
         case let k?: key = k.text
         }
     }
+
+    public static func list(_ value: Value, limit: Int) -> [Self]? {
+        guard case let .list(items) = value, items.count <= limit else { return nil }
+        var out: [Self] = []
+        out.reserveCapacity(items.count)
+        for item in items {
+            if case let .record(r) = item, let trail = r["trail"], trail != .null {
+                guard LoomShaderTrail.append(r, trail: trail, to: &out) else { return nil }
+            } else {
+                guard let instance = Self(item) else { return nil }
+                out.append(instance)
+            }
+            guard out.count <= limit else { return nil }
+        }
+        return out
+    }
 }

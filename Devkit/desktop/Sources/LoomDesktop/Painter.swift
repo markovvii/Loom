@@ -792,7 +792,7 @@ final class Painter {
             self.stencil(id, CGSize(width: Double(loom_image_width(id)) / scale, height: Double(loom_image_height(id)) / scale), mask["slice"]?.asString ?? "", c, bounds, ink)
             return nil
         }
-        if e.kind == .rect, fill(shader, e, c, bounds, radii, in: visible) { again(1.0 / 60) }
+        if let shader, fill(shader, e, c, bounds, radii, in: visible) { again(1.0 / 60) }
         let sides = s.borderSides.fields
         let border = sides == nil && e.kind != .segments ? shown?.border ?? Double(s.borderWidth) : 0
         let edge = border > 0 ? shown?.edge.ink ?? palette.ink(s.borderColor, "separator") : .clear
@@ -806,6 +806,7 @@ final class Painter {
         } else {
             c.fill(bounds, radii, baked ? nil : ink, gradient: gradient)
         }
+        if e.kind == .rect, shader == nil, fillInstances(e, c, bounds, radii, in: visible) { again(1.0 / 60) }
         guard let sides else {
             guard border > 0 else { return nil }
             let values = s.dash.asList ?? s.dash.fields?["pattern"]?.asList ?? s.dash.fields?["value"]?.asList ?? []

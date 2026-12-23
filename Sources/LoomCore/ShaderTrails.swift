@@ -1,5 +1,4 @@
 import Foundation
-import LoomCore
 
 struct LoomShaderTrail {
     static let maxCopies = 18
@@ -21,7 +20,7 @@ struct LoomShaderTrail {
         func number(_ field: Value?) -> Double?? {
             guard let field, field != .null else { return .some(nil) }
             guard let d = field.asDouble, d.isFinite else { return nil }
-            return .some(max(-Double(LoomShaderInstance.limit), min(Double(LoomShaderInstance.limit), d)))
+            return .some(max(-Double(LoomShaderInstanceSpec.limit), min(Double(LoomShaderInstanceSpec.limit), d)))
         }
         func pair(_ field: Value?) -> (Double?, Double?)? {
             guard let field, field != .null else { return (nil, nil) }
@@ -71,15 +70,15 @@ struct LoomShaderTrail {
         }
     }
 
-    static func append(_ record: LoomRecord, trail value: Value, to out: inout [LoomShaderInstance]) -> Bool {
-        guard let trail = LoomShaderTrail(value), let base = LoomShaderInstance(.record(record)),
+    static func append(_ record: LoomRecord, trail value: Value, to out: inout [LoomShaderInstanceSpec]) -> Bool {
+        guard let trail = LoomShaderTrail(value), let base = LoomShaderInstanceSpec(.record(record)),
               let args = record["args"]?.asList, args.count >= 3,
               let x = args[0].asDouble, let y = args[1].asDouble, let scale = args[2].asDouble else { return false }
         let centreX = record["x"]?.asDouble ?? 0
         let centreY = record["y"]?.asDouble ?? 0
         let opacity = max(0, min(1, record["opacity"]?.asDouble ?? 1))
-        let bound = Double(LoomShaderInstance.limit)
-        let argumentBound = Double(LoomShaderInstance.argumentLimit)
+        let bound = Double(LoomShaderInstanceSpec.limit)
+        let argumentBound = Double(LoomShaderInstanceSpec.argumentLimit)
         trail.forEachCopy(x: x, y: y, scale: scale, opacity: opacity) { copyX, copyY, copyScale, alpha in
             var values = base.values
             values[0] = Float(max(-bound, min(bound, centreX + (copyX - x))))
@@ -88,7 +87,7 @@ struct LoomShaderTrail {
             values[7] = Float(max(-argumentBound, min(argumentBound, copyX)))
             values[8] = Float(max(-argumentBound, min(argumentBound, copyY)))
             values[9] = Float(max(-argumentBound, min(argumentBound, copyScale)))
-            out.append(LoomShaderInstance(values: values, cell: base.cell, glyph: base.glyph))
+            out.append(LoomShaderInstanceSpec(values: values, cell: base.cell, glyph: base.glyph))
         }
         return true
     }
