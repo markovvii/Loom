@@ -36,6 +36,8 @@ final class ScenePhysics {
     var clock = LoomFixedClock(hz: Int(ScenePhysics.hz), maxSteps: ScenePhysics.maxStepsPerFrame)
     var tickEvery = Int.max
     var fixedTick: (() -> Void)?
+    private var tickTime: Double?
+    var fixedTime: Double { tickTime ?? clock.time }
     var layerNames: [String] = []
     var navAgents: [Int32: P3NavAgent] = [:]
     var generation = 0
@@ -45,6 +47,7 @@ final class ScenePhysics {
     var wantsContacts = false
     var wantsSensors = false
     var contacts: [ContactNote] = []
+    private var eventIds: [(String, String, String, Value)] = []
     var sensors: [(Node3D?, Node3D?)] = []
     var stats = ScenePhysicsStats()
     var handlers: Set<String>
@@ -696,6 +699,36 @@ final class ScenePhysics {
         LoomGameValues.layerBits(v, names: &layerNames, limit: 27)
     }
 
+    func dispatchEvents(in scene: Scene3DModel, _ send: (String, [Value]) -> Void) {
+        guard !contacts.isEmpty || !sensors.isEmpty || !notes.isEmpty else { return }
+        let pending = notes
+        notes.removeAll(keepingCapacity: true)
+        eventIds.removeAll(keepingCapacity: true)
+        for c in contacts {
+            let a = c.a.map { scene.idOf($0) } ?? "", b = c.b.map { scene.idOf($0) } ?? ""
+            if a.isEmpty && b.isEmpty { continue }
+            eventIds.append(("collide3d", a, b, Scene3DModel.rounded(c.speed)))
+        }
+        for (sensor, other) in sensors {
+            eventIds.append(("sensor3d", sensor.map { scene.idOf($0) } ?? "", other.map { scene.idOf($0) } ?? "", .null))
+        }
+        contacts.removeAll(keepingCapacity: true)
+        sensors.removeAll(keepingCapacity: true)
+        for (name, a, b, speed) in eventIds {
+            send(name, name == "collide3d" ? [.string(a), .string(b), speed] : [.string(a), .string(b)])
+        }
+        eventIds.removeAll(keepingCapacity: true)
+        for (name, args) in pending { send(name, args) }
+    }
+
+    func applyTiming(_ r: LoomRecord?, trust: LoomTrust, fixedTicking: Bool, ticksPerSecond: Double) {
+        if let names = r?["layers"]?.asList, layerNames.isEmpty {
+            layerNames = names.prefix(27).compactMap { $0.asString }
+        }
+        let timeScale = r?["timeScale"]?.asDouble ?? 1
+        setTiming(timeScale: trust == .untrusted ? min(1, timeScale) : timeScale, tickHz: r?["tickHz"]?.asDouble, ticking: fixedTicking, cap: ticksPerSecond)
+    }
+
     func setTiming(timeScale: Double, tickHz: Double?, ticking: Bool, cap: Double) {
         clock.setTimeScale(timeScale)
         clock.maxSteps = min(16, ScenePhysics.maxStepsPerFrame * max(1, Int(clock.timeScale.rounded(.up))))
@@ -710,7 +743,11 @@ final class ScenePhysics {
         sensors.removeAll(keepingCapacity: true)
         let t0 = DispatchTime.now().uptimeNanoseconds
         while steps < due {
-            if let tick = fixedTick, (clock.steps - Int64(due - steps)) % Int64(tickEvery) == 0 { tick() }
+            if let tick = fixedTick, (clock.steps - Int64(due - steps)) % Int64(tickEvery) == 0 {
+                tickTime = clock.time - Double(due - steps - 1) * h
+                tick()
+                tickTime = nil
+            }
             if followers > 0 { follow(Float(h)) }
             if !fields.isEmpty { applyFields() }
             if grabbed != nil { applyGrab() }

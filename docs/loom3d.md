@@ -127,7 +127,10 @@ LoomDesktop on Linux and Windows has no Metal: `SceneDriver3D` runs the same sce
 - Drawn: `Mesh`, `Voxels`, `Model` and `Terrain` with the `lambert`, `unlit` and `pbr` materials, all lights, fog and the three cameras. `on tick`, `on key`, `on tap3d` and `on hover3d` run.
 - The first directional light, or the default sun, casts shadows. The 1024² map uses the same camera fit, normal offset, edge fade and four filtered comparisons as Metal. `shadows`, `shadowStrength`, `shadowAmbient`, the light's `shadow`, `.castShadow` and `.receiveShadow` apply. Linear scenes skip the map.
 - The map takes 4 MiB. Visible geometry gets the triangle budget first, then casters up to two units outside the view. If the depth pass exceeds 16 map areas of work (rows plus samples), the frame falls back to unshadowed lighting.
-- The renderer skips contact and cloud shadows, `.ascii` looks, glyph materials, grass, particles, emitters, tilt-shift and `Panel3D`. 3D physics and `g3d` functions do not run.
+- Rigid bodies and joints run on the fixed clock. The scene sends `fixedTick`, `collide3d`, `sensor3d` and `settle3d` events. A sleeping world waits for input. A `fixedTick` handler keeps the clock running.
+- The first scene keeps the document clock while it stays attached. Adding a scene above it leaves the clock and the bodies in place. When an active 2D `Physics` container already sends the document ticks, the 3D scenes still simulate their bodies without sending another set of ticks.
+- `g3d` calls with a node id as their first argument go to its scene. The desktop host supports body forces, impulses, velocity, rotation, placement, gravity, motor and vehicle control, walking, jumping, waking and resetting. Queries include body state, contacts, overlap, ray and shape casts, point and region queries, terrain height and normal, position, hit, vehicle state, grounded state, scene time, fixed time and tick budget.
+- The renderer skips contact and cloud shadows, `.ascii` looks, glyph materials, grass, particles, emitters, tilt-shift and `Panel3D`.
 - Shader materials draw as `lambert`. Linear colour and `.gloss` fall back to ordinary `pbr` lighting. `mist`, `vignette` and `idleFps` are ignored.
 - A picture is at most 2048 px on its longest side.
 

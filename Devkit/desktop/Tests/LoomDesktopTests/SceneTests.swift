@@ -98,7 +98,10 @@ final class SceneTests: XCTestCase {
         screen.frame(size, scale: 1, time: 1)
         screen.frame(size, scale: 1, time: 1.02)
         XCTAssertTrue(scenes.isRunning)
-        for step in 1...30 { screen.frame(size, scale: 1, time: 1.02 + Double(step) / 60) }
+        for _ in 0..<30 {
+            guard let next = screen.clock.next else { break }
+            screen.frame(size, scale: 1, time: next.nextUp)
+        }
         XCTAssertFalse(scenes.isRunning)
         XCTAssertNil(screen.clock.next)
     }
