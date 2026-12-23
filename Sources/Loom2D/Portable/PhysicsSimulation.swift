@@ -149,6 +149,12 @@ public class LoomPhysicsSimulation {
     var appliedBudget: LoomEffectBudget?
     var uptimeNanoseconds: () -> UInt64 = LoomTraceClock.uptimeNanoseconds
     var pointerTime: () -> Double = LoomTraceClock.uptime
+    public var drivesDocumentClock: Bool {
+        worlds.contains { world in
+            world.stopFrames != nil && (world.ticking || world.game.fixedTicking && world.game.clock.timeScale > 0)
+        }
+    }
+
     public internal(set) var stats = LoomPhysicsStats()
     public var onFrame: ((LoomPhysicsStats) -> Void)?
 

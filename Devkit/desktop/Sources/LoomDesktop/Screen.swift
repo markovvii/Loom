@@ -384,7 +384,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         #endif
         let images = images, clock = clock
         let state = rightToLeft ? state.merging(["env.rtl": .bool(true)]) { $1 } : state
-        let installed = overlayEffects.install(in: scrollActions.install(in: libraries, for: document), for: document)
+        var installed = overlayEffects.install(in: scrollActions.install(in: libraries, for: document), for: document)
+        #if os(Linux) || os(Windows)
+        if let scenes { installed = scenes.install(in: installed) }
+        #endif
         func makeSession() -> LoomLayoutSession {
             LoomLayoutSession(document: document, state: SystemDisplay.settings.seeded(state, for: document), measurer: type, environment: environment, libraries: fixture?.libraries(installed) ?? installed, trust: trust, visibleRowsOnly: true,
                               imageSizes: { images.size($0) })
@@ -496,6 +499,9 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             root = runtime.hasPendingChanges ? layout(in: size) : runtime.root
         }
         for _ in 0..<4 {
+            #if os(Linux) || os(Windows)
+            scenes?.pendingLayout = true
+            #endif
             let appeared = session.runAppearanceHandlers(), cleared = clearQueries(), measured = runtime.publishGeometry(feedback: .heldUntilSettled)
             guard appeared || cleared || measured else { break }
             root = layout(in: size)
