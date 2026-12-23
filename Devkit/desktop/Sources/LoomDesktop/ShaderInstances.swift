@@ -29,7 +29,7 @@ final class ShaderInstances {
     }
 
     private func update(_ e: Element, _ fields: LoomRecord, _ painter: Painter) {
-        let now = painter.time, changed = trusted != painter.trusted
+        let now = painter.animations.local(e, painter.time), changed = trusted != painter.trusted
         let reset = changed || painter.reducesMotion
         if !reset, motion.isMoving, now > previous {
             if now >= springEnd { motion.retarget(old: [], new: targets, curve: nil) }
@@ -90,6 +90,6 @@ final class ShaderInstances {
                 }
             }
         }
-        return motion.isMoving
+        return motion.isMoving && !painter.animations.stands(e)
     }
 }
