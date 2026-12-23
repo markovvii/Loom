@@ -187,6 +187,13 @@ extension Painter {
         guard case let .record(fields) = e.style.shader else { return false }
         guard let shader else {
             let name = fields["value"]?.text ?? ""
+            if (name == "quad" || name == "atlas"), fields["fill"]?.isTruthy == true, fields["instances"]?.asList != nil,
+               e.style.mask.fields?["image"] == nil {
+                guard !c.t.area(bounds).shared(visible).isEmpty else { return false }
+                let batch = e.renderObject as? ShaderInstances ?? ShaderInstances()
+                e.renderObject = batch
+                return batch.draw(e, fields, self, c, bounds, radii)
+            }
             if name != "identity", ShaderEffect(e) == nil { Log.note("no drawing for shader \(name)") }
             return false
         }
