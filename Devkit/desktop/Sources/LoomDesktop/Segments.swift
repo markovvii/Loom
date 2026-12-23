@@ -130,7 +130,11 @@ struct SegmentsLayout {
 }
 
 extension Element {
-    var glassBackdrop: Value { kind == .segments && style.backdrop != .null ? LoomSegmentsGeometry.glass(style.backdrop) : style.backdrop }
+    var glassBackdrop: Value {
+        guard kind == .segments else { return style.backdrop }
+        let value = style.desktopBackdrop
+        return value == .null ? .null : LoomSegmentsGeometry.glass(value)
+    }
 }
 
 extension Painter {
@@ -185,9 +189,9 @@ extension Painter {
         loom_host_redraw()
     }
 
-    func segments(_ e: Element, _ c: Canvas) {
+    func segments(_ e: Element, _ c: Canvas, blurred: Bool) {
         let s = e.style, layout = segmentsLayout(e)
-        if s.background != nil || s.backdrop == .null { c.fill(layout.rect, Radii(Double(layout.rect.height) / 2), palette.ink(s.background, "surface")) }
+        if s.background != nil || (!blurred && s.desktopBackdrop == .null) { c.fill(layout.rect, Radii(Double(layout.rect.height) / 2), palette.ink(s.background, "surface")) }
         guard layout.limit > 0 else { return titles(e, layout, c) }
         c.clipping(layout.rect, Radii(Double(layout.rect.height) / 2)) { titles(e, layout, $0) }
     }
@@ -195,7 +199,7 @@ extension Painter {
     private func titles(_ e: Element, _ layout: SegmentsLayout, _ c: Canvas) {
         let s = e.style, scale = CGFloat(tilts.scale), strip = strip(e), shown = layout.slots.isEmpty ? nil : strip.pill(at: clock.now)
         if shown?.moves == true { again(1.0 / 60) }
-        let inks = LoomSegmentsInks(backdrop: s.backdrop, darkTheme: palette.isDark)
+        let inks = LoomSegmentsInks(backdrop: s.desktopBackdrop, darkTheme: palette.isDark)
         let ink = inks.isWhite ? Ink(1, 1, 1) : palette.ink(.token("text"), "text")
         if let pill = shown.map({ layout.pill(at: $0.place) }) { c.fill(pill, Radii(Double(pill.height) / 2), ink.opaque(Double(inks.pillAlpha))) }
         for (index, (label, slot)) in zip(layout.labels, layout.slots).enumerated() {
