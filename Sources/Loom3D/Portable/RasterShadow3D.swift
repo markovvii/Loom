@@ -9,6 +9,7 @@ final class RasterShadow3D {
     private var bias: Float = 0
     private var depth: [Float] = []
     private var remaining = 0
+    private var minimum = SIMD2<Float>.zero, maximum = SIMD2<Float>.zero
 
     var bytes: Int { depth.capacity * MemoryLayout<Float>.stride }
 
@@ -20,11 +21,18 @@ final class RasterShadow3D {
         offset = projection.texel * 1.5
         bias = projection.bias
         remaining = Self.side * Self.side * Self.maxOverdraw
+        minimum = .init(repeating: Float(Self.side))
+        maximum = .zero
         if depth.isEmpty {
             depth = Array(repeating: 1, count: Self.side * Self.side)
         } else {
-            for i in depth.indices { depth[i] = 1 }
+            Self.clear(&depth)
         }
+    }
+
+    @inline(__always)
+    private static func clear(_ depth: inout [Float]) {
+        for i in depth.indices { depth[i] = 1 }
     }
 
     @inline(__always)
@@ -48,6 +56,8 @@ final class RasterShadow3D {
         let low = pointwiseMin(p, pointwiseMin(q, r)), high = pointwiseMax(p, pointwiseMax(q, r))
         let top = max(0, (low.y - 0.5).rounded(.up)), bottom = min(Double(Self.side - 1), (high.y - 0.5).rounded(.down))
         guard top <= bottom, low.x < Double(Self.side), high.x >= 0 else { return }
+        minimum = pointwiseMin(minimum, SIMD2<Float>(low) - 2)
+        maximum = pointwiseMax(maximum, SIMD2<Float>(high) + 2)
         var dz1 = Double(second.z) - Double(first.z), dz2 = Double(third.z) - Double(first.z)
         if area < 0 {
             swap(&q, &r)
@@ -96,24 +106,35 @@ final class RasterShadow3D {
         }
     }
 
+    private struct Axis {
+        let first: Int, second: Int
+        let fraction: Float
+
+        init(_ value: Float, stride: Int = 1) {
+            let lower = value.rounded(.down)
+            let i = Int(lower)
+            first = max(0, min(i, side - 1)) * stride
+            second = max(0, min(i + 1, side - 1)) * stride
+            fraction = value - lower
+        }
+    }
+
     @inline(__always)
-    private static func compare(_ depth: [Float], _ x: Float, _ y: Float, _ z: Float) -> Float {
-        let left = x.rounded(.down), top = y.rounded(.down)
-        let i = Int(left), j = Int(top)
-        let x0 = max(0, min(i, side - 1)), x1 = max(0, min(i + 1, side - 1))
-        let y0 = max(0, min(j, side - 1)) * side, y1 = max(0, min(j + 1, side - 1)) * side
-        let a: Float = z < depth[y0 + x0] ? 1 : 0, b: Float = z < depth[y0 + x1] ? 1 : 0
-        let c: Float = z < depth[y1 + x0] ? 1 : 0, d: Float = z < depth[y1 + x1] ? 1 : 0
-        let upper = a + (b - a) * (x - left), lower = c + (d - c) * (x - left)
-        return upper + (lower - upper) * (y - top)
+    private static func compare(_ depth: [Float], _ x: Axis, _ y: Axis, _ z: Float) -> Float {
+        let a: Float = z < depth[y.first + x.first] ? 1 : 0, b: Float = z < depth[y.first + x.second] ? 1 : 0
+        let c: Float = z < depth[y.second + x.first] ? 1 : 0, d: Float = z < depth[y.second + x.second] ? 1 : 0
+        let upper = a + (b - a) * x.fraction, lower = c + (d - c) * x.fraction
+        return upper + (lower - upper) * y.fraction
     }
 
     func visibility(_ world: F3, _ normal: F3) -> Float {
         guard remaining >= 0 else { return 1 }
         let p = project(world + normal * offset), side = Float(Self.side)
-        guard p.x > 0, p.x < side, p.y > 0, p.y < side, p.z < 1 else { return 1 }
+        guard p.x > 0, p.x < side, p.y > 0, p.y < side, p.z > bias, p.z < 1,
+              p.x >= minimum.x, p.x <= maximum.x, p.y >= minimum.y, p.y <= maximum.y else { return 1 }
         let fade = min(1, min(min(p.x, side - p.x), min(p.y, side - p.y)) * (24 / side))
-        let left = p.x - 1.25, right = p.x + 0.25, top = p.y - 1.25, bottom = p.y + 0.25
+        let left = Axis(p.x - 1.25), right = Axis(p.x + 0.25)
+        let top = Axis(p.y - 1.25, stride: Self.side), bottom = Axis(p.y + 0.25, stride: Self.side)
         let reference = p.z - bias
         let upper = Self.compare(depth, left, top, reference) + Self.compare(depth, right, top, reference)
         let lower = Self.compare(depth, left, bottom, reference) + Self.compare(depth, right, bottom, reference)
