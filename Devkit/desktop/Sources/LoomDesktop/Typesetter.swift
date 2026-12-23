@@ -265,6 +265,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         var lineHeight: Double?
         var base: Face?
         var secret = false
+        var hasSpoilers = false
     }
 
     var palette: Palette { didSet { generation += 1 } }
@@ -388,7 +389,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             return known
         }
         let made = ElementText(e, build(e, drawing: drawing, ink: ink), generation: generation), content = made.content
-        if ink == nil, e.kind == .text, !content.secret, !content.marks.contains(where: \.spoiler), content.pictures.allSatisfy(holds) { e.textLayout = made }
+        if ink == nil, e.kind == .text, !content.secret, !content.hasSpoilers, content.pictures.allSatisfy(holds) { e.textLayout = made }
         return made
     }
 
@@ -443,6 +444,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         let ascii = bytes.count == length
         var source: [UInt16] = []
         var spans: [Span] = [], marks: [Mark] = [], backgrounds: [LoomSpanBackground<Ink>] = [], pictures: [(name: String, size: CGSize?)] = []
+        var hasSpoilers = false
         var offset = 0
         for run in rich.runs where run.location >= 0 && run.length >= 0 && run.location + run.length <= length {
             let piece: String
@@ -477,7 +479,10 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
                 mark.height = own.map { Double($0.height) }
                 span.attachment = own.map { Double($0.width) } ?? (face.size * 1.25).rounded(.up)
             }
-            if run.spoiler { span.ink = span.ink.faded(mark.shown) }
+            if run.spoiler {
+                hasSpoilers = true
+                span.ink = span.ink.faded(mark.shown)
+            }
             if let ink = run.background.map({ palette.ink($0, "surface") }), ink.a > 0 {
                 let metrics = shaper.metrics(face), range = NSRange(location: offset, length: piece.utf8.count)
                 let background = LoomSpanBackground(run, range: range, color: ink.faded(mark.shown), ascent: CGFloat(metrics.ascent), descent: CGFloat(metrics.descent))
@@ -489,7 +494,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             offset += piece.utf8.count
             spans.append(span)
         }
-        return Content(spans: spans, marks: marks, backgrounds: backgrounds, quotes: quoted(rich, spec), pictures: pictures)
+        return Content(spans: spans, marks: marks, backgrounds: backgrounds, quotes: quoted(rich, spec), pictures: pictures, hasSpoilers: hasSpoilers)
     }
 
     func block(_ e: Element, content: Content, width: CGFloat) -> TextBlock {
