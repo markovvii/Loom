@@ -110,7 +110,8 @@ final class GPUIMirrorVideoTests: XCTestCase {
         XCTAssertEqual(record(), [cropped.rect])
         XCTAssertTrue(sink.images.isEmpty)
         GPUIVideoFrames.plays = { $0 is FakeVideoLayer }
-        XCTAssertEqual(record(), [cropped.rect])
+        video.position.x += 1
+        XCTAssertEqual(record(), [cropped.rect.offsetBy(dx: 1, dy: 0)])
         XCTAssertTrue(sink.images.isEmpty)
     }
 }
