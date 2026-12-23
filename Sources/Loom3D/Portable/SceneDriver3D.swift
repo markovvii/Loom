@@ -8,6 +8,7 @@ public final class SceneDriver3D {
 
     let scene = Scene3DModel()
     private let raster = SceneRaster3D()
+    private var sprites: [String: SceneSprite3D] = [:]
     private let tick: ((Double) -> Void)?
     private weak var container: Element?
     private var spec = Value.null
@@ -42,7 +43,7 @@ public final class SceneDriver3D {
         scene.hasTerrainWork || !paused && (tick != nil && ticking || isLively)
     }
 
-    private var isLively: Bool { scene.moving || scene.tweening || scene.animatingModels || scene.swaying || stirred || !settled }
+    private var isLively: Bool { scene.moving || scene.tweening || scene.animatingModels || scene.swaying || scene.emittersActive || stirred || !settled }
 
     public var ticks: Bool { tick != nil }
     public var pixels: [UInt8] { raster.pixels }
@@ -121,18 +122,33 @@ public final class SceneDriver3D {
         }
     }
 
+    private func updateSprites(_ sprite: (String) -> SceneSprite3D?) {
+        guard !scene.emitterNodes.isEmpty || !sprites.isEmpty else { return }
+        var active: [String: SceneSprite3D] = [:]
+        var seen: Set<String> = []
+        for node in scene.emitterNodes where node.shown {
+            guard let name = node.emitter?.spec.image, !name.isEmpty, seen.insert(name).inserted,
+                  let image = sprite(name) else { continue }
+            active[name] = image
+            if sprites[name] !== image { needsDraw = true }
+        }
+        if sprites.count != active.count { needsDraw = true }
+        sprites = active
+    }
+
     @discardableResult
-    public func draw(width: Int, height: Int) -> Bool {
+    public func draw(width: Int, height: Int, sprite: (String) -> SceneSprite3D? = { _ in nil }) -> Bool {
         guard size.width >= 1, size.height >= 1 else { return false }
-        if width == raster.width, height == raster.height, !raster.pixels.isEmpty, !needsDraw { return false }
         let start = DispatchTime.now().uptimeNanoseconds
         if needsUpdate { scene.update() }
         needsUpdate = false
+        updateSprites(sprite)
+        if width == raster.width, height == raster.height, !raster.pixels.isEmpty, !needsDraw { return false }
         view.lighting = SceneLighting3D(scene.authoredNodes)
         look(after: unseen)
         unseen = 0
         needsDraw = false
-        guard raster.draw(scene, view, width: width, height: height) else { return false }
+        guard raster.draw(scene, view, width: width, height: height, sprites: sprites) else { return false }
         drawMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         return true
     }
@@ -169,6 +185,7 @@ public final class SceneDriver3D {
     }
 
     public func release() {
+        sprites.removeAll()
         raster.release()
         needsDraw = true
     }
