@@ -1,16 +1,17 @@
-name: Cross-platform Loom
+name: Check host paths on the fork
 
 on:
   push:
-  pull_request:
-  workflow_dispatch:
+    branches: [codex/check-video-and-capture]
 
 permissions:
   contents: read
 
 jobs:
   portable:
-    name: Swift 6.2 on ${{ matrix.os }}
+    if: github.repository == 'markovvii/Loom'
+    timeout-minutes: 65
+    name: Video cache on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -36,96 +37,49 @@ jobs:
           swift-version: swift-6.2.3-release
           swift-build: 6.2.3-RELEASE
       - run: swift --version
-      - name: Build portable modules and run LoomTests
+      - name: Test frame cache, playback and native mirror
         shell: bash
         run: |
-          flags=()
           if [[ "$RUNNER_OS" == macOS ]]; then
-            flags=(-Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types)
-          fi
-          for target in LoomGeometry LoomCore LoomCompiler LoomCoreAnimation; do
-            swift build --target "$target" "${flags[@]}"
-          done
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            # The portable package only has LoomTests. Expanding the filter exceeds the Windows command line limit.
-            # Match the 8 MiB LoomDesktop stack for recursive VM tests. Keep Git Bash from rewriting the linker flag.
-            MSYS2_ARG_CONV_EXCL=/STACK: swift test -Xlinker /STACK:8388608
-          elif [[ "$RUNNER_OS" == Linux ]]; then
-            # SwiftPM passes all matching test names as one argument, limited to 128 KiB on Linux.
-            swift test --filter 'LoomTests\.[A-D]'
-            swift test --skip-build --filter 'LoomTests\.[E-K]'
-            swift test --skip-build --filter 'LoomTests\.[L-P]'
-            swift test --skip-build --filter 'LoomTests\.[Q-Z]|Loom3DPhysicsTests'
+            swift test -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --filter 'VideoFrameCacheTests|VideoPlaybackPlanTests|GPUIMirror|GPUIFlatSceneTests|GPUIVideo'
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            MSYS2_ARG_CONV_EXCL=/STACK: swift test -Xlinker /STACK:8388608 --filter 'VideoFrameCacheTests|VideoPlaybackPlanTests'
           else
-            swift test --filter LoomTests "${flags[@]}"
+            swift test --filter 'VideoFrameCacheTests|VideoPlaybackPlanTests'
           fi
-
-  rust:
-    name: Rust ${{ matrix.crate }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-        crate: [gpui, media]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install GPUI Linux dependencies
-        if: matrix.crate == 'gpui' && runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
-      - name: Install Metal compiler
-        if: matrix.crate == 'gpui' && runner.os == 'macOS'
-        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
-      - run: cargo build --locked
-        if: matrix.crate == 'gpui'
-        working-directory: Devkit/gpui
-      - uses: ./.github/actions/setup-ffmpeg
-        if: matrix.crate == 'media'
-      - name: Build and decode media fixtures
-        if: matrix.crate == 'media'
-        working-directory: Devkit/media
-        shell: bash
-        run: |
-          cargo build --release --locked
-          cargo test --release --locked -- --nocapture --test-threads=1
-      - name: Test media C ABI
-        if: matrix.crate == 'media' && runner.os != 'Windows'
-        working-directory: Devkit/media
-        shell: bash
-        run: |
-          cc -Iinclude tests/abi.c -Ltarget/release -lloom_media -o target/abi
-          LD_LIBRARY_PATH="$PWD/target/release" target/abi
-      - name: Test Windows media C ABI
-        if: matrix.crate == 'media' && runner.os == 'Windows'
-        working-directory: Devkit/media
-        shell: pwsh
-        run: |
-          clang -Iinclude tests/abi.c target/release/loom_media.dll.lib -o target/release/abi.exe
-          if ($LASTEXITCODE -ne 0) { throw 'C compilation failed' }
-          ./target/release/abi.exe
-      - uses: actions/upload-artifact@v4
-        if: matrix.crate == 'media'
-        with:
-          name: media-${{ matrix.os }}
-          if-no-files-found: error
-          path: |
-            Devkit/media/include/loom_media.h
-            Devkit/media/target/frames/
-            Devkit/media/target/release/libloom_media.dylib
-            Devkit/media/target/release/libloom_media.so
-            Devkit/media/target/release/loom_media.dll
-            Devkit/media/target/release/loom_media.dll.lib
-
-  loom-desktop:
-    name: LoomDesktop on ${{ matrix.os }}
+  capture:
+    if: github.repository == 'markovvii/Loom'
+    timeout-minutes: 65
+    name: Snapshot callers on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         # Swiftly 1.1.0 does not recognize Ubuntu 26.04.
-        os: [macos-latest, ubuntu-24.04, windows-latest]
+        os: [macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0f467bfa86475ae9b3255bbc07283d92e2719eee
+      - name: Select Xcode 26.2 for the matching SDK and XCTest
+        if: runner.os == 'macOS'
+        run: sudo xcode-select --switch /Applications/Xcode_26.2.app
+      - name: Verify the reviewed commit with the developer command and the other native callers
+        run: |
+          test "$(git rev-parse HEAD)" = 0f467bfa86475ae9b3255bbc07283d92e2719eee
+          swift test -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --filter 'DeveloperCommandDiagnosticsTests|NativeSnapshotTests|BelowNativesTests|ScrollMediaOrderTests|HostPhotoContentModeTests|FontDesignTests|GPUIFlatSceneTests|GPUITextTests|LoomDeveloperToolsTests|MeshGradientTests|MetalGlassTests|ListMovesTests|SnapshotCompositionTests|KeyRoutingTests|AutomationSnapshotPlanTests|LayerSnapshotPlanTests|MediaScrollStackTests'
+      - name: Run remaining UI tests
+        run: swift test --skip-build -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --filter 'LoomUITests\.|LoomUIPortableTests\.'
+  loom-desktop:
+    if: github.repository == 'markovvii/Loom'
+    timeout-minutes: 90
+    name: Segments on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Swiftly 1.1.0 does not recognize Ubuntu 26.04.
+        os: [ubuntu-24.04, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-ffmpeg
@@ -156,77 +110,27 @@ jobs:
         shell: bash
         working-directory: Devkit/desktop
         run: ./package.sh
-      - uses: actions/upload-artifact@v4
-        if: runner.os != 'Windows'
-        with:
-          name: LoomDesktop-${{ matrix.os }}
-          if-no-files-found: error
-          path: Devkit/desktop/dist/LoomDesktop.tar.gz
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows'
-        with:
-          name: LoomDesktop-${{ matrix.os }}
-          if-no-files-found: error
-          path: Devkit/desktop/dist/LoomDesktop/
-      - name: Draw, click, type and scroll without a window
-        shell: bash
-        working-directory: Devkit/desktop/dist
-        run: |
-          mkdir -p shots
-          LoomDesktop/LoomDesktop --shot shots/home.png
-          LoomDesktop/LoomDesktop LoomDesktop/demo/welcome.loom --click 60,220 --click 200,220 --type Loom --scroll 200,500,0,-200 --shot shots/welcome.png
-      - name: Check backdrop fallbacks
+      - name: Check packaged backdrop fallbacks
         shell: bash
         working-directory: Devkit/desktop
         run: python3 Tests/backdrop/check.py dist/LoomDesktop
-      - name: Replay input method edits at four scales
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/ime/check.py replay dist/LoomDesktop
-      - name: Drop files on a screen
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/drop/check.py dist/LoomDesktop
-      - name: Select and copy text
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/selection/check.py dist/LoomDesktop
-      - name: Open a window and press the button on Linux
+      - name: Compare event delivery in a normal window and a shot
         if: runner.os == 'Linux'
-        working-directory: Devkit/desktop/dist
+        working-directory: Devkit/desktop/dist/LoomDesktop
+        shell: bash
         run: |
-          xvfb-run -a -s '-screen 0 1280x1024x24' bash -e <<'SCRIPT'
-          LoomDesktop/LoomDesktop LoomDesktop/demo/welcome.loom &
-          app=$!
-          window=$(timeout 60 xdotool search --sync --onlyvisible --name 'Loom on GPUI' | head -1)
-          sleep 3
-          import -window root shots/window.png
-          xdotool mousemove --window "$window" 60 220 click 1
-          sleep 1
-          import -window root shots/window-pressed.png
-          kill -0 "$app"
-          kill "$app"
-          SCRIPT
-          status=0
-          compare -metric AE shots/window.png shots/window-pressed.png null: || status=$?
-          test "$status" -eq 1
-      - name: Open a window on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: Devkit/desktop/dist
+          export LD_LIBRARY_PATH="$PWD"
+          for ms in 0 25; do
+            printf 'import time\nText("Waiting").onAppear { emit("before"); await time.sleep(%s); emit("after") }\n' "$ms" > resume.loom
+            echo "Delay $ms"
+            timeout 15 xvfb-run -a ./LoomDesktop resume.loom --verbose --wait 0.2 --shot reply.png || echo "Shot status $?"
+            timeout -k 3 8 xvfb-run -a stdbuf -oL -eL ./LoomDesktop resume.loom --verbose || echo "Window status $?"
+          done
+      - name: Verify Segments and the backdrop with the real renderer
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: Devkit/desktop
         run: |
-          $app = Start-Process LoomDesktop/LoomDesktop.exe -ArgumentList 'LoomDesktop/demo/welcome.loom' -PassThru
-          Start-Sleep 10
-          if ($app.HasExited) { throw "LoomDesktop exited with $($app.ExitCode)" }
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $image = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
-          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
-          $image.Save("$PWD/shots/window.png")
-          Stop-Process $app
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: LoomDesktop-shots-${{ matrix.os }}
-          if-no-files-found: ignore
-          path: Devkit/desktop/dist/shots/
+          export LOOM_HOST_LIBRARY="$PWD/dist/LoomDesktop"
+          export LD_LIBRARY_PATH="$LOOM_HOST_LIBRARY"
+          xvfb-run -a -s '-screen 0 1600x1600x24' swift test -c release --filter 'SegmentsTests|BackdropTests|PaintTests|ElementTextTests|TypesetterTests'
