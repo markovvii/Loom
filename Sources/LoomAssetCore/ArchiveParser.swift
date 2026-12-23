@@ -158,7 +158,7 @@ private enum ArchiveCompression {
         guard result == Z_OK, consumed == wrapped.count, written == length else { return nil }
         return Data(output.prefix(length))
         #else
-        return LoomInflater.raw(Array(input)[...], expected: length).map(Data.init)
+        return LoomInflater.raw(Array(input)[...], expected: length).map { Data($0) }
         #endif
     }
 }
