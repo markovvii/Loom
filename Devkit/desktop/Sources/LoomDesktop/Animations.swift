@@ -734,6 +734,15 @@ final class Animations {
         motion.rest = played && !motion.running && motion.settling == nil ? rest : nil
     }
 
+    func curves(_ s: ElementStyle) -> (move: LoomCurve?, dress: LoomCurve?) {
+        guard !still, !tracking else { return (nil, nil) }
+        if s.animation > 0 {
+            let curve = s.animationCurve ?? LoomCurve(kind: .timing("default"), duration: s.animation, delay: 0)
+            return (curve, curve)
+        }
+        return (update?.curve, update?.onlyMoves == false ? update?.curve : nil)
+    }
+
     func shown(_ e: Element, _ look: Shown, palette: Palette, reduced: Bool) -> (look: Shown, running: Bool) {
         let s = e.style, now = self.time, time = local(e, now)
         func present(_ motion: Motion, _ model: Shown) -> (Shown, Bool) {
@@ -758,8 +767,7 @@ final class Animations {
         guard let motion = motion(of: e) ?? left(e, look) else { return present(track(e, look), look) }
         keep(motion)
         let lands = still || tracking, own = s.animation > 0
-        let curve = lands ? nil : own ? s.animationCurve ?? LoomCurve(kind: .timing("default"), duration: s.animation, delay: 0) : update?.curve
-        let dress = own || update?.onlyMoves == false ? curve : nil
+        let (curve, dress) = curves(s)
         if owns(e) { motion.lent = !own && (curve != nil || motion.lent && motion.running) }
         let keeps = motion.lent && !lands
         let recolor = lands ? nil : s.colorCurve ?? dress
