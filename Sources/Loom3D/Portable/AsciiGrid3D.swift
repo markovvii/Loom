@@ -8,7 +8,7 @@ struct AsciiGrid3D {
 
     let cellPixels: SIMD2<Int>
     let grid: SIMD2<Int>
-    let sceneSize: SIMD2<Int>
+    private(set) var sceneSize: SIMD2<Int>
     var gridPixels: SIMD2<Int> { grid &* cellPixels }
     var cellBytes: Int { grid.x * grid.y * 8 }
 
@@ -38,16 +38,28 @@ struct AsciiGrid3D {
         sceneSize = SIMD2(sw, sh)
     }
 
-    static func desktop(drawable: SIMD2<Int>, scale: Float, config: Ascii3DConfig, budget: Int) -> AsciiGrid3D {
+    static func desktop(drawable: SIMD2<Int>, scale: Float, config: Ascii3DConfig, budget: Int) -> AsciiGrid3D? {
+        guard drawable.x > 0, drawable.y > 0, budget >= 1 << 18, scale.isFinite else { return nil }
         let bytesPerPixel = 26
-        let maxScale = 256 / max(config.cell.x, config.cell.y)
-        var scale = min(maxScale, scale)
+        let band = RasterLane3D.bandHeight
+        let rowBytes = (band - 1) * 12 + SceneRaster3D.maxLanes * band * 4 + 5 * MemoryLayout<SIMD2<Float>>.stride
+        let imageLimit = (Float(budget) / (256 * config.cell.x * config.cell.y)).squareRoot()
+        let maxScale = min(imageLimit, 256 / max(config.cell.x, config.cell.y))
+        var scale = min(maxScale, max(0, scale))
         while true {
-            let layout = AsciiGrid3D(drawable: drawable, scale: scale, config: config, budget: budget, bytesPerPixel: bytesPerPixel)
-            let count = layout.grid.x * layout.grid.y
-            let least = count * bytesPerPixel + layout.cellBytes
-            if least <= budget || scale == maxScale { return layout }
-            scale = min(maxScale, max(scale + 0.125, scale * (Float(least) / Float(budget)).squareRoot()))
+            var layout = AsciiGrid3D(drawable: drawable, scale: scale, config: config, budget: budget, bytesPerPixel: bytesPerPixel)
+            let masks = 64 * layout.cellPixels.x * layout.cellPixels.y
+            let available = budget - layout.cellBytes - masks
+            let column = layout.grid.y * bytesPerPixel + rowBytes
+            let width = min(layout.sceneSize.x, available / column)
+            if width >= layout.grid.x {
+                let height = min(layout.sceneSize.y, (available / width - rowBytes) / bytesPerPixel)
+                layout.sceneSize = SIMD2(width, height)
+                return layout
+            }
+            guard scale < maxScale else { return nil }
+            let needed = layout.grid.x * column + layout.cellBytes + masks
+            scale = min(maxScale, max(scale + 0.125, scale * (Float(needed) / Float(budget)).squareRoot()))
         }
     }
 

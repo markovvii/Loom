@@ -33,12 +33,12 @@ struct AsciiImage3D {
         return frame.sample(uv) * frame.sets[index].x
     }
 
-    private func subcell(_ atlas: AsciiMasks3D, _ start: Int, x: Int, y: Int) -> F3 {
+    private func subcell(_ atlas: AsciiMasks3D, _ start: Int, x: Int, y: Int, col: Int, row: Int) -> F3 {
         let level = frame.fineLevel
         let w = max(1, frame.cellWidth / level), h = max(1, frame.cellHeight / level)
-        let a = min(x / w, level - 1), b = min(y / h, level - 1)
-        let cell = detail[start + b * level + a]
-        let alpha = atlas.coverage(cell.glyph, min(x - a * w, w - 1), min(y - b * h, h - 1))
+        let sx = min(x / w, (col + 1) * level - 1), sy = min(y / h, (row + 1) * level - 1)
+        let cell = detail[start + (sy - row * level) * level + sx - col * level]
+        let alpha = atlas.coverage(cell.glyph, min(x - sx * w, w - 1), min(y - sy * h, h - 1))
         return quantize(cell.paper) * (1 - alpha) + quantize(cell.ink) * alpha
     }
 
@@ -64,7 +64,7 @@ struct AsciiImage3D {
                     if cell.mode == 1 {
                         color = plain(p / grid)
                     } else if cell.mode == 0.5, let fine, start + block <= detail.count {
-                        color = subcell(fine, start, x: x - x0, y: y - y0)
+                        color = subcell(fine, start, x: x, y: y, col: col, row: row)
                     } else {
                         let alpha = atlas.coverage(cell.glyph, x - x0, y - y0)
                         let base = crisp ? paper : quantize(background(p.x / Float(cw), p.y / Float(ch)))

@@ -299,7 +299,6 @@ public final class SceneDriver3D {
         view.lighting = SceneLighting3D(scene.authoredNodes)
         look(after: unseen)
         unseen = 0
-        needsDraw = false
         if let asciiConfig, let glyphMask {
             let pass = asciiPass ?? AsciiPass3D()
             let scale = min(Float(width) / Float(size.width), Float(height) / Float(size.height))
@@ -309,6 +308,7 @@ public final class SceneDriver3D {
         } else {
             guard raster.draw(scene, view, width: width, height: height) else { return false }
         }
+        needsDraw = false
         drawMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         return true
     }

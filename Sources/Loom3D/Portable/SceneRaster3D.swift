@@ -19,7 +19,7 @@ struct SceneView3D {
 
 final class SceneRaster3D {
     private static let pixelsPerLane = 32_768
-    private static let maxLanes = 6
+    static let maxLanes = 6
     static let maxSide = 16_384
 
     private var frame = RasterFrame3D()

@@ -14,7 +14,7 @@ struct AsciiMasks3D {
         key = config.glyphKey
         let count = slot.x * slot.y
         var images: [Character: [UInt8]] = [:]
-        glyphs = AsciiGlyphSet(config: config) { character in
+        func contains(_ character: Character) -> Bool {
             if let pixels = images[character] { return !pixels.isEmpty }
             guard let pixels = mask(String(character), slot.x, slot.y, config.bold), pixels.count == count else {
                 images[character] = []
@@ -23,10 +23,11 @@ struct AsciiMasks3D {
             images[character] = pixels
             return true
         }
+        glyphs = AsciiGlyphSet(config: config, contains: contains)
         let characters = glyphs.all
         var atlas = [UInt8](repeating: 0, count: count * characters.count)
         for (i, character) in characters.enumerated() {
-            if let image = images[character], image.count == count {
+            if contains(character), let image = images[character] {
                 atlas.replaceSubrange((i * count)..<((i + 1) * count), with: image)
             }
         }
@@ -56,8 +57,7 @@ final class AsciiPass3D {
         let target = SIMD2(width, height)
         let shadowBytes = view.shadow == nil ? 0 : 4 << 20
         let budget = scene.limits.textureBytes - width * height * 4 - shadowBytes
-        guard budget >= 1 << 18, scale.isFinite else { return false }
-        let grid = AsciiGrid3D.desktop(drawable: target, scale: scale, config: config, budget: budget)
+        guard let grid = AsciiGrid3D.desktop(drawable: target, scale: scale, config: config, budget: budget) else { return false }
         let slot = grid.cellPixels
         if slot != atlas?.slot || config.glyphKey != atlas?.key {
             atlas = AsciiMasks3D(slot: slot, config: config, mask: mask)
