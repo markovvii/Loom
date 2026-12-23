@@ -1743,7 +1743,7 @@ pub fn loom_text_extent_edge(id: u32, line: u32, from: u32, to: u32, index: u32,
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use gpui::{TestAppContext, TestDispatcher};
 
@@ -2620,7 +2620,7 @@ mod tests {
         }
     }
 
-    fn bundled() -> Rc<WindowTextSystem> {
+    pub fn bundled() -> Rc<WindowTextSystem> {
         let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, gpui_platform::current_text_system());
         cx.update(super::super::window::load_fonts);
         cx.add_empty_window().update(|window, _| window.text_system().clone())

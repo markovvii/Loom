@@ -59,6 +59,7 @@ final class Look {
     let isPlain: Bool
     let isFrameOnly: Bool
     let hasStateColor: Bool
+    let repeats: Bool
     private let posed: Bool
     private let rounded: Bool
     private var corners: (size: CGSize, radii: Radii)?
@@ -110,6 +111,8 @@ final class Look {
         hasStateColor = s.pressColor != nil || s.hoverColor != nil
         isFrameOnly = !surface.isSeen && !hasStateColor && !draws && !groups && !clips && !scrolls
         rounded = s.cornerRadius != 0 || s.corners != .null
+        repeats = path == nil && s.replicate == .null && blur == 0 && blend == nil && !guarded && !hasParticleOverlay && !hasMask && !isShaded && !groups && !cuts && !scrolls && s.rotation3D == .null
+            && s.backdrop == .null && s.ripple == nil && s.checkmark.isEmpty && s.scrub == nil && !s.contentMode.hasPrefix("viewport")
     }
 
     static func opacity(_ e: Element) -> Double { Double(e.style.opacity) * (e.kind == .segments && e.style.disabled ? 0.45 : 1) }

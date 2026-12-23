@@ -1,4 +1,5 @@
 import Foundation
+import LoomCompiler
 import LoomCore
 
 struct Prelude {
@@ -6,17 +7,20 @@ struct Prelude {
     let libraries: LoomLibraries
     let nativeControls: Set<NodeKind>
 
+    private var inputs: [String] = []
+    private var declarations: Data?
+    private var contracts: Data?
     private static var known: [URL: Prelude] = [:]
 
-    static func cached(_ file: URL?) throws -> Prelude {
+    static func cached(_ file: URL?, refresh: Bool = false) throws -> Prelude {
         guard let file else { return try Prelude(nil) }
-        if let made = known[file] { return made }
-        let made = try Prelude(file)
+        if !refresh, let made = known[file] { return made }
+        let made = try Prelude(file, previous: known[file])
         known[file] = made
         return made
     }
 
-    init(_ file: URL?) throws {
+    init(_ file: URL?, previous: Prelude? = nil) throws {
         guard let file else {
             text = ""
             libraries = .standard
@@ -35,12 +39,23 @@ struct Prelude {
         let families = try sources("families").map {
             LoomPreludeBundle.Family(name: $0.deletingPathExtension().lastPathComponent, text: try String(contentsOf: $0, encoding: .utf8))
         }
+        func read(_ name: String) throws -> Data? {
+            let url = folder.appendingPathComponent(name)
+            return FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+        }
+        declarations = try read("TelegramLibraries.json")
+        contracts = try read("contracts.json")
+        let keys = [LoomScreenBuild.digest(core)] + families.flatMap { [$0.name, LoomScreenBuild.digest($0.text)] }
+        if let previous, keys == previous.inputs, declarations == previous.declarations, contracts == previous.contracts {
+            self = previous
+            return
+        }
+        inputs = keys
         let whole = families.isEmpty || LoomPreludeBundle(core) != nil ? core
-            : LoomPreludeBundle(core: core + "\n" + (try Self.forwarding(folder.appendingPathComponent("contracts.json"))), families: families).text
+            : LoomPreludeBundle(core: core + "\n" + (try Self.forwarding(contracts)), families: families).text
         text = Self.expand(whole)
-        let telegram = folder.appendingPathComponent("TelegramLibraries.json")
-        libraries = try Self.registry(telegram)
-        nativeControls = FileManager.default.fileExists(atPath: telegram.path) ? [.textField] : []
+        libraries = try Self.registry(declarations)
+        nativeControls = declarations != nil ? [.textField] : []
     }
 
     private struct Contracts: Decodable {
@@ -54,9 +69,9 @@ struct Prelude {
         let contracts: [String: Link]
     }
 
-    private static func forwarding(_ file: URL) throws -> String {
-        guard FileManager.default.fileExists(atPath: file.path) else { return "" }
-        let links = try JSONDecoder().decode(Contracts.self, from: Data(contentsOf: file)).contracts
+    private static func forwarding(_ file: Data?) throws -> String {
+        guard let file else { return "" }
+        let links = try JSONDecoder().decode(Contracts.self, from: file).contracts
         func component(_ name: String) -> String { links[name]?.component ?? name }
         return links.sorted { $0.key < $1.key }.compactMap { name, link -> String? in
             guard let base = link.base, let parameters = link.parameters else { return nil }
@@ -103,12 +118,12 @@ struct Prelude {
         let functions: [Function]
     }
 
-    private static func registry(_ file: URL) throws -> LoomLibraries {
-        guard FileManager.default.fileExists(atPath: file.path) else { return .standard }
+    private static func registry(_ file: Data?) throws -> LoomLibraries {
+        guard let file else { return .standard }
         let kinds: [String: LoomFunction.Kind] = ["action": .action, "async": .async, "pure": .pure, "source": .source]
         let declared = LoomLibraries()
         for library in LoomLibraries.standard.libraries.values { declared.declare(library) }
-        for entry in try JSONDecoder().decode([Declaration].self, from: Data(contentsOf: file)) where entry.scope != "host" {
+        for entry in try JSONDecoder().decode([Declaration].self, from: file) where entry.scope != "host" {
             let prefix = entry.name + "."
             declared.declare(LoomLibrary(name: entry.name, summary: entry.summary, functions: try entry.functions.map { f in
                 guard let kind = kinds[f.kind], let access = LoomAccess.allCases.first(where: { $0.name == f.access }) else { throw Failure("bad declaration \(f.name)") }

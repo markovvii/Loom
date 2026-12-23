@@ -58,6 +58,11 @@ final class Bench: SceneStage {
     private var time: Double { Double(index + Self.warmUp) / 120 }
 
     func frame(_ scale: Double) {
+        let window = Desktop.size
+        if index >= 0, window.width < size.width || window.height < size.height {
+            Log.warn("the window is \(Int(window.width))x\(Int(window.height)), but \(scenario.name) needs \(Int(size.width))x\(Int(size.height))")
+            exit(1)
+        }
         if !ticked { _ = tick() }
         ticked = false
         let start = ContinuousClock.now

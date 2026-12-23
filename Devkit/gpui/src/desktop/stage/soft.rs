@@ -6,10 +6,10 @@ use crate::desktop::{
     text::{self, Mark, finite},
     turn::{MAX_CLIPS, Turned},
 };
-use gpui::{BgraImage, Bounds, Corners, EffectContents, EffectFormat, EffectImage, EffectTexture, Hsla, ImageFrame, Pixels, RenderGlyphParams, RenderImage, Rgba, point, px, rgba};
+use gpui::{BgraImage, Bounds, Corners, DevicePixels, EffectContents, EffectFormat, EffectImage, EffectTexture, Hsla, ImageFrame, Pixels, RenderGlyphParams, RenderImage, Rgba, point, px, rgba};
 use safer_ffi::prelude::*;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::Arc,
@@ -81,6 +81,14 @@ struct Source {
 
 type Sources = HashMap<(usize, u32), Source>;
 
+struct Glyph {
+    place: Bounds<DevicePixels>,
+    coverage: Vec<u8>,
+    used: bool,
+}
+
+type Glyphs = HashMap<(RenderGlyphParams, u32), Glyph>;
+
 struct Canvas {
     map: Pixmap,
     pictures: Pictures,
@@ -95,6 +103,7 @@ pub(super) struct Layers {
     turned: HashMap<Vec<u32>, Held<Rc<EffectImage>>>,
     canvases: HashMap<Vec<u32>, Canvas>,
     sources: Sources,
+    glyphs: Glyphs,
     clips: Vec<(Bounds<Pixels>, [f32; 4])>,
     passes: Vec<f32>,
     scratch_key: Vec<u32>,
@@ -111,6 +120,10 @@ impl Layers {
     }
     pub(super) fn start(&self) -> Option<usize> {
         self.open.last().map(|capture| capture.start)
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        !self.open.is_empty()
     }
 
     pub(super) fn shift(&mut self, start: usize) {
@@ -144,6 +157,7 @@ impl Layers {
         self.turned.retain(|_, held| std::mem::take(&mut held.painted));
         self.canvases.retain(|_, canvas| std::mem::take(&mut canvas.used));
         self.sources.retain(|_, source| std::mem::take(&mut source.used));
+        self.glyphs.retain(|_, glyph| std::mem::take(&mut glyph.used));
     }
 }
 
@@ -445,7 +459,7 @@ impl Group {
         }
     }
 
-    fn draw(&self, resolution: f32, drawn: &[Drawn], sources: &mut Sources, detailed: bool) -> Option<Pixmap> {
+    fn draw(&self, resolution: f32, drawn: &[Drawn], sources: &mut Sources, glyphs: &mut Glyphs, detailed: bool) -> Option<Pixmap> {
         let [left, top, right, bottom] = edges(&self.bounds);
         let size = [right - left, bottom - top].map(|side| (side * resolution).ceil().max(1.) as u32);
         let mut map = Pixmap::new(size[0], size[1])?;
@@ -544,10 +558,10 @@ impl Group {
                 }
                 Part::Glyph { origin, params, color } => {
                     let params = RenderGlyphParams { scale_factor: resolution, ..params.clone() };
-                    let (bounds, coverage) = text::system()?.glyph_coverage(&params, *color).ok()?;
-                    let x = ((origin[0] - left) * resolution).round() as i32 + bounds.origin.x.0;
-                    let y = ((origin[1] - top) * resolution).round() as i32 + bounds.origin.y.0;
-                    cover(&mut map, [x, y], bounds.size.width.0, &coverage, channels(*color), mask);
+                    let Glyph { place, coverage, .. } = glyph(glyphs, params, *color)?;
+                    let x = ((origin[0] - left) * resolution).round() as i32 + place.origin.x.0;
+                    let y = ((origin[1] - top) * resolution).round() as i32 + place.origin.y.0;
+                    cover(&mut map, [x, y], place.size.width.0, coverage, channels(*color), mask);
                 }
             }
         }
@@ -595,6 +609,18 @@ fn source<'a>(sources: &'a mut Sources, data: &Arc<RenderImage>, most: u32) -> O
     debug_assert!(Arc::ptr_eq(&source.image, data));
     source.used = true;
     Some(&source.map)
+}
+
+fn glyph(glyphs: &mut Glyphs, params: RenderGlyphParams, color: Hsla) -> Option<&Glyph> {
+    let glyph = match glyphs.entry((params, u32::from(Rgba::from(color)))) {
+        Entry::Occupied(known) => known.into_mut(),
+        Entry::Vacant(new) => {
+            let (place, coverage) = text::system()?.glyph_coverage(&new.key().0, color).ok()?;
+            new.insert(Glyph { place, coverage, used: true })
+        }
+    };
+    glyph.used = true;
+    Some(glyph)
 }
 
 fn stamp(map: &mut Pixmap, picture: &Pixmap, [l, t, r, b]: [f32; 4], area: [f32; 4], radii: [f32; 4], view: Transform, mask: Option<&Mask>) {
@@ -972,7 +998,7 @@ fn paint_layer(s: &mut super::Stage, start: usize, mut effect: Effect<'_>) -> bo
         }
         None => {
             let known = content_len.and_then(|len| s.layers.canvases.remove(&key[..len])).map(|canvas| canvas.map);
-            let Some(map) = known.or_else(|| group.draw(resolution, &s.layers.drawn, &mut s.layers.sources, content_len.is_some())) else {
+            let Some(map) = known.or_else(|| group.draw(resolution, &s.layers.drawn, &mut s.layers.sources, &mut s.layers.glyphs, content_len.is_some())) else {
                 s.layers.put_scratch_key(key);
                 return false;
             };
@@ -1025,7 +1051,7 @@ fn shade(s: &mut super::Stage, start: usize, offset: [f32; 2], sigma: f32, color
             s.layers.put_scratch_key(key);
             return None;
         };
-        let Some(map) = group.draw(resolution, &s.layers.drawn, &mut s.layers.sources, false) else {
+        let Some(map) = group.draw(resolution, &s.layers.drawn, &mut s.layers.sources, &mut s.layers.glyphs, false) else {
             s.layers.put_scratch_key(key);
             return None;
         };
@@ -1123,7 +1149,7 @@ fn turn_layer(s: &mut super::Stage, start: usize, t: Transform, clips: Vec<(Boun
             Rc::clone(&held.image)
         }
         None => {
-            let Some(map) = group.draw(scale, &s.layers.drawn, &mut s.layers.sources, true) else {
+            let Some(map) = group.draw(scale, &s.layers.drawn, &mut s.layers.sources, &mut s.layers.glyphs, true) else {
                 s.layers.put_scratch_key(key);
                 return false;
             };
@@ -2207,6 +2233,73 @@ mod tests {
             assert!(s.layers.drawn.is_empty());
         });
         reset();
+    }
+
+    fn written(rows: &[(&std::ffi::CStr, u32)], sizes: &[f32]) -> Vec<u32> {
+        rows.iter().flat_map(|(text, color)| sizes.iter().map(move |size| (*text, *color, *size))).map(|(text, color, size)| {
+            text::loom_text_begin();
+            text::loom_text_span(text.into(), c"IBM Plex Sans".into(), size, 400., 0, color, 0., 0.);
+            text::loom_text_line(0, u32::MAX, false, 0, 0);
+            text::loom_text_end()
+        }).collect()
+    }
+
+    fn write(ids: &[u32], scale: f32) {
+        for (row, id) in ids.iter().enumerate() {
+            super::super::loom_text_paint(*id, 0, 10.3, 20.6 + row as f32 * 14.2, scale, 1., false, 0);
+        }
+    }
+
+    #[test]
+    fn a_letter_drawn_again_looks_like_a_new_one() {
+        let _guard = exclusive();
+        reset();
+        text::reset();
+        text::install(text::tests::bundled());
+        let system = text::system().unwrap();
+        let ids = written(&[(c"banana bandana", 0x204060ff), (c"nab a banana", 0xff000080), (c"banana bandana", 0x204060ff)], &[12., 15.5]);
+        start();
+        write(&ids, 1.07);
+        let mut glyphs = Glyphs::new();
+        STAGE.with_borrow(|s| for resolution in [0.4, 1., 1.75] {
+            let group = Group::gather(&s.frame.items, 0, &s.frame.stops, &[]).unwrap();
+            let [left, top, right, bottom] = edges(&group.bounds);
+            let [width, height] = [right - left, bottom - top].map(|side| (side * resolution).ceil() as u32);
+            let mut plain = Pixmap::new(width, height).unwrap();
+            for (_, part) in &group.parts {
+                let Part::Glyph { origin, params, color } = part else { panic!() };
+                let params = RenderGlyphParams { scale_factor: resolution, ..params.clone() };
+                let (place, coverage) = system.glyph_coverage(&params, *color).unwrap();
+                let at = [(origin[0] - left, place.origin.x), (origin[1] - top, place.origin.y)].map(|(v, by)| (v * resolution).round() as i32 + by.0);
+                cover(&mut plain, at, place.size.width.0, &coverage, channels(*color), None);
+            }
+            let known = glyphs.len();
+            let drawn = group.draw(resolution, &[], &mut Sources::new(), &mut glyphs, false).unwrap();
+            assert!(drawn == plain, "{resolution}");
+            assert!((glyphs.len() - known) * 3 < group.parts.len(), "{} {known} {}", glyphs.len(), group.parts.len());
+        });
+        reset();
+        text::reset();
+    }
+
+    #[test]
+    fn letters_are_kept_until_a_frame_draws_none_of_them() {
+        let _guard = exclusive();
+        reset();
+        text::reset();
+        text::install(text::tests::bundled());
+        let ids = written(&[(c"abc", 0xff)], &[12.]);
+        let known = |sigma: f32| {
+            start();
+            loom_blur_begin();
+            write(&ids, 1.);
+            assert!(loom_blur_end(sigma));
+            STAGE.with_borrow_mut(|s| s.layers.sweep(drop));
+            STAGE.with_borrow(|s| s.layers.glyphs.len())
+        };
+        assert_eq!([5., 4., 4.].map(known), [3, 3, 0]);
+        reset();
+        text::reset();
     }
 
     #[test]

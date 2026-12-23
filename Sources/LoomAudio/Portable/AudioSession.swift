@@ -147,6 +147,9 @@ public final class LoomAudioSession {
 
     private func teardown() {
         closed = true
+        musicName = ""
+        musicFade = nil
+        stats.activeVoices = 0
         defer { engine.leave(self) }
         engine.removeService(self)
         guard attached else { return }
@@ -244,7 +247,7 @@ public final class LoomAudioSession {
     @discardableResult
     public func play(_ clip: LoomAudioClip, key: String = "", volume: Float = 1, pan: Float = 0, pitch: Float = 1, loop: Bool = false,
                      limit: Int = 4, element: AnyObject? = nil, at point: SIMD3<Float>? = nil, spatial3D: Bool = false, range: Float = 0, pitched: Bool? = nil) -> Bool {
-        guard attach() || engine.offline else { return false }
+        guard !closed, attach() || engine.offline else { return false }
         let now = timelineNow
         let mono = spatial3D || (pitched ?? (abs(pitch - 1) > 0.001))
         guard let v = acquire(spatial: mono, clip: clip, limit: limit, now: now) else { return false }
@@ -446,7 +449,7 @@ public final class LoomAudioSession {
     }
 
     public func playMusic(_ clip: LoomAudioClip, fade: Double = 1, volume: Float = 1, loop: Bool = true) {
-        guard settings.allowsMusic else { return }
+        guard !closed, settings.allowsMusic else { return }
         let vol = clamp(volume, 0, 1)
         endFinishedMusic(timelineNow)
         if musicName == clip.name, !decks.isEmpty, decks[deck].active {

@@ -38,10 +38,11 @@ extension Desktop {
         let base = screenURL.deletingLastPathComponent().deletingLastPathComponent()
         let screens = try DemoScreens.list(base)
         let made = try Screen(options, state: ["screens": DemoScreens.value(screens)])
+        let cache = Screen.Cache()
         made.emitted = { [weak made] name, args in
             guard let made, name == "open", let index = args.first?.asInt, screens.indices.contains(index) else { return false }
             do {
-                try show(Screen(Options([screens[index].file.path])), from: made)
+                try show(Screen(Options([screens[index].file.path]), cache: cache), from: made)
             } catch {
                 Log.warn("\(error)")
                 made.show(["problem": .string("\(error)")])

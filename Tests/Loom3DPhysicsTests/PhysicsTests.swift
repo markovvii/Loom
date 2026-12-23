@@ -537,6 +537,16 @@ final class Loom3DPhysicsTests: XCTestCase {
         return out
     }
 
+    func testASimplexOnlyKnowsTheVerticesItStillHolds() {
+        var simplex = P3Simplex()
+        for (i, id) in [Int32(3), 5, 7].enumerated() { simplex.set(i, P3SimplexVertex(wA: .zero, wB: .zero, w: .zero, a: 0, iA: id, iB: id + 1)) }
+        simplex.count = 2
+        XCTAssertTrue(simplex.supports.contains(3, 4))
+        XCTAssertTrue(simplex.supports.contains(5, 6))
+        XCTAssertFalse(simplex.supports.contains(3, 6))
+        XCTAssertFalse(simplex.supports.contains(7, 8))
+    }
+
     func testDeterminism() {
         XCTAssertEqual(mixedPositions(workers: 1), mixedPositions(workers: 1))
     }

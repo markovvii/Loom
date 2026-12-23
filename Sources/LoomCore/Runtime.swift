@@ -604,7 +604,7 @@ public final class Element {
     public let node: Int32
     public let kind: NodeKind
     private var storedHitFlags: UInt8 = 0
-    var storedPaintKinds: UInt8 = 0
+    private var storedPaintFlags: UInt8 = 0
     private var cachedLayoutParentKind: NodeKind??
     private var styleValue = Style()
     var storedStyle: Style {
@@ -625,7 +625,10 @@ public final class Element {
     private var storedParent: UnownedElement?
     public internal(set) var children: [Element] {
         get { storedChildren }
-        set { storedChildren = newValue }
+        set {
+            revise()
+            storedChildren = newValue
+        }
     }
     public internal(set) var parent: Element? {
         get { storedParent?.element }
@@ -709,6 +712,7 @@ public final class Element {
     public internal(set) var styleStamp: UInt32 {
         get { storedStyleStamp }
         set {
+            revise()
             storedStyleStamp = newValue
             textMeasureWidth = .nan
         }
@@ -722,8 +726,27 @@ public final class Element {
     private var storedFrame = CGRect.zero
     public internal(set) var frame: CGRect {
         get { storedFrame }
-        set { storedFrame = newValue }
+        set {
+            if storedFrame.size != newValue.size {
+                revise()
+            } else if storedFrame.origin != newValue.origin {
+                parent?.revise()
+            }
+            storedFrame = newValue
+        }
     }
+    func revise() {
+        guard !isRevised else { return }
+        isRevised = true
+        var next = parent
+        while let e = next, !e.isRevised {
+            e.isRevised = true
+            next = e.parent
+        }
+    }
+
+    public func acceptRevision() { isRevised = false }
+
     private var measuredProposal = CGSize.zero
     private var measuredSize = CGSize.zero
     var storedProposal: CGSize { measuredProposal }
@@ -770,6 +793,15 @@ public final class Element {
     }
     public var backgroundPaint: Bool { storedPaintKinds == Element.backgroundPaint }
     public var textPaint: Bool { storedPaintKinds == Element.textPaint }
+    static let revisedBit: UInt8 = 0x80
+    var storedPaintKinds: UInt8 {
+        get { storedPaintFlags & ~Element.revisedBit }
+        set { storedPaintFlags = storedPaintFlags & Element.revisedBit | newValue }
+    }
+    public private(set) var isRevised: Bool {
+        get { storedPaintFlags & Element.revisedBit != 0 }
+        set { storedPaintFlags = newValue ? storedPaintFlags | Element.revisedBit : storedPaintFlags & ~Element.revisedBit }
+    }
     static let shaderPaint: UInt8 = 1
     static let backgroundPaint: UInt8 = 2
     static let otherPaint: UInt8 = 4

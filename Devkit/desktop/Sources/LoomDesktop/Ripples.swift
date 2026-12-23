@@ -45,6 +45,8 @@ struct Ripples {
         waves.removeAll { $0.link.element == nil || $0.opacity(at: time) == 0 }
     }
 
+    var isEmpty: Bool { waves.isEmpty }
+
     func current(_ e: Element) -> [Wave] { waves.isEmpty ? [] : waves.filter { $0.link.element === e } }
 }
 

@@ -408,6 +408,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
     }
     var grown: [(field: Element, untouched: Bool, end: CGFloat)] = []
     private(set) var blocks: [Key: TextBlock] = [:]
+    var recorded: [TextBlock]?
     private struct PieceKey: Hashable {
         let id: UInt32
         let from: Int
@@ -465,14 +466,18 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
     }
 
     func block(_ key: Key) -> TextBlock {
-        if key.secret { return shaper.withoutRemembering { TextBlock(key, layout: TextLayout(key.unpainted, type: self), shaper: shaper) } }
+        if key.secret {
+            let made = shaper.withoutRemembering { TextBlock(key, layout: TextLayout(key.unpainted, type: self), shaper: shaper) }
+            keep(made)
+            return made
+        }
         if let known = blocks[key] {
-            known.stamp = frame
+            keep(known)
             return known
         }
         let titles = key.quotes.map { $0.title.map { block(Key(spans: [$0], width: .infinity, limit: 1)) } }
         let made = TextBlock(key, titles: titles, layout: layout(key.unpainted, titles.map { $0?.size.width }), shaper: shaper)
-        made.stamp = frame
+        keep(made)
         blocks[key] = made
         return made
     }
@@ -494,7 +499,10 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         return made
     }
 
-    func keep(_ block: TextBlock) { block.stamp = frame }
+    func keep(_ block: TextBlock) {
+        block.stamp = frame
+        recorded?.append(block)
+    }
 
     func piece(_ value: Value, of placed: Placed) -> LoomTextPiece? {
         guard case let .list(bounds) = value, bounds.count == 2,

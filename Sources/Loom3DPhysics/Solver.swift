@@ -336,6 +336,92 @@ extension P3World {
         bundlePoints.resize(pointTotal, P3PointW())
     }
 
+    @inline(__always) func preparePoint(_ row: inout P3PointW, _ j: Int, _ mp: P3ManifoldPoint, _ n: V3, _ mA: Float, _ mB: Float, _ IA: M3, _ IB: M3, _ relV: Float) {
+        let rA = mp.anchorA, rB = mp.anchorB
+        let crA = cross3(rA, n), crB = cross3(rB, n)
+        let icrA = IA * crA, icrB = IB * crB
+        row.crAx[j] = crA.x; row.crAy[j] = crA.y; row.crAz[j] = crA.z
+        row.crBx[j] = crB.x; row.crBy[j] = crB.y; row.crBz[j] = crB.z
+        row.icrAx[j] = icrA.x; row.icrAy[j] = icrA.y; row.icrAz[j] = icrA.z
+        row.icrBx[j] = icrB.x; row.icrBy[j] = icrB.y; row.icrBz[j] = icrB.z
+        row.base[j] = mp.separation
+        row.nImp[j] = mp.normalImpulse
+        let kN = mA + mB + dot3(crA, icrA) + dot3(crB, icrB)
+        row.nMass[j] = kN > 0 ? 1 / kN : 0
+        row.relV[j] = relV
+    }
+
+    @inline(__always) func prepareLane(_ bundle: inout P3Bundle, _ j: Int, _ c: P3Contact, _ stateA: P3BodyState, _ stateB: P3BodyState, mA: Float, mB: Float, IA: M3, IB: M3, soft: P3Softness, staticSoft: P3Softness, points pointBase: P3Buffer<P3PointW>, point: Int) {
+        bundle.mA[j] = mA
+        bundle.mB[j] = mB
+        let s = (mA == 0 || mB == 0) ? staticSoft : soft
+        bundle.biasRate[j] = s.biasRate
+        bundle.massScale[j] = s.massScale
+        bundle.impulseScale[j] = s.impulseScale
+        let man = c.manifold
+        let n = man.normal
+        bundle.nx[j] = n.x
+        bundle.ny[j] = n.y
+        bundle.nz[j] = n.z
+        bundle.friction[j] = c.friction
+        let e = c.restitution
+        if e > 0 {
+            bundle.restitution[j] = e
+        }
+        let vA = stateA.v, wA = stateA.w, vB = stateB.v, wB = stateB.w
+        var centerA = V3.zero, centerB = V3.zero
+        let pc = Int(man.count)
+        for i in 0..<pc {
+            let mp = man.point(i)
+            centerA += mp.anchorA
+            centerB += mp.anchorB
+            let rA = mp.anchorA, rB = mp.anchorB
+            preparePoint(&pointBase[point + i], j, mp, n, mA, mB, IA, IB, e > 0 ? dot3(n, vB + cross3(wB, rB) - vA - cross3(wA, rA)) : 0)
+        }
+        let inv = 1 / Float(max(pc, 1))
+        centerA *= inv
+        centerB *= inv
+        var t1 = man.frictionImpulse - dot3(man.frictionImpulse, n) * n
+        let fl = len3(t1)
+        var i1: Float = 0
+        if fl > 1e-9 {
+            t1 /= fl
+            i1 = fl
+        } else {
+            let rel = vB + cross3(wB, centerB) - vA - cross3(wA, centerA)
+            let tv = rel - dot3(rel, n) * n
+            let tl = len3(tv)
+            t1 = tl > 1e-6 ? tv / tl : anyPerpendicular(n)
+        }
+        let t2 = cross3(n, t1)
+        bundle.t1x[j] = t1.x; bundle.t1y[j] = t1.y; bundle.t1z[j] = t1.z
+        bundle.t2x[j] = t2.x; bundle.t2y[j] = t2.y; bundle.t2z[j] = t2.z
+        let c1A = cross3(centerA, t1), c1B = cross3(centerB, t1), c2A = cross3(centerA, t2), c2B = cross3(centerB, t2)
+        let ic1A = IA * c1A, ic1B = IB * c1B, ic2A = IA * c2A, ic2B = IB * c2B
+        bundle.c1Ax[j] = c1A.x; bundle.c1Ay[j] = c1A.y; bundle.c1Az[j] = c1A.z
+        bundle.c1Bx[j] = c1B.x; bundle.c1By[j] = c1B.y; bundle.c1Bz[j] = c1B.z
+        bundle.c2Ax[j] = c2A.x; bundle.c2Ay[j] = c2A.y; bundle.c2Az[j] = c2A.z
+        bundle.c2Bx[j] = c2B.x; bundle.c2By[j] = c2B.y; bundle.c2Bz[j] = c2B.z
+        bundle.ic1Ax[j] = ic1A.x; bundle.ic1Ay[j] = ic1A.y; bundle.ic1Az[j] = ic1A.z
+        bundle.ic1Bx[j] = ic1B.x; bundle.ic1By[j] = ic1B.y; bundle.ic1Bz[j] = ic1B.z
+        bundle.ic2Ax[j] = ic2A.x; bundle.ic2Ay[j] = ic2A.y; bundle.ic2Az[j] = ic2A.z
+        bundle.ic2Bx[j] = ic2B.x; bundle.ic2By[j] = ic2B.y; bundle.ic2Bz[j] = ic2B.z
+        let k1 = mA + mB + dot3(c1A, ic1A) + dot3(c1B, ic1B)
+        let k2 = mA + mB + dot3(c2A, ic2A) + dot3(c2B, ic2B)
+        bundle.t1Mass[j] = k1 > 0 ? 1 / k1 : 0
+        bundle.t2Mass[j] = k2 > 0 ? 1 / k2 : 0
+        bundle.t1Imp[j] = i1
+        let inA = IA * n, inB = IB * n
+        bundle.inAx[j] = inA.x; bundle.inAy[j] = inA.y; bundle.inAz[j] = inA.z
+        bundle.inBx[j] = inB.x; bundle.inBy[j] = inB.y; bundle.inBz[j] = inB.z
+        let kt = dot3(n, inA) + dot3(n, inB)
+        bundle.twistMass[j] = kt > 0 ? 1 / kt : 0
+        bundle.twistImp[j] = man.twistImpulse
+        var radius: Float = 0
+        for i in 0..<pc { radius += len3(man.point(i).anchorA - centerA) }
+        bundle.twistR[j] = pc > 1 ? radius * inv : 0
+    }
+
     func prepareBundles(_ range: Range<Int>, soft: P3Softness, staticSoft: P3Softness) {
         let st = states
         let sm = sims
@@ -372,87 +458,8 @@ extension P3World {
                 let dynA = st[a].flags & P3BodyFlags.dynamic != 0, dynB = st[b].flags & P3BodyFlags.dynamic != 0
                 if dynA { writeA |= 1 << UInt32(j) }
                 if dynB { writeB |= 1 << UInt32(j) }
-                let mA = dynA ? sm[a].invMass : 0, mB = dynB ? sm[b].invMass : 0
-                let IA = dynA ? sm[a].invInertiaWorld : M3(0), IB = dynB ? sm[b].invInertiaWorld : M3(0)
-                out[k].mA[j] = mA
-                out[k].mB[j] = mB
-                let s = (mA == 0 || mB == 0) ? staticSoft : soft
-                out[k].biasRate[j] = s.biasRate
-                out[k].massScale[j] = s.massScale
-                out[k].impulseScale[j] = s.impulseScale
-                let man = c.manifold
-                let n = man.normal
-                out[k].nx[j] = n.x
-                out[k].ny[j] = n.y
-                out[k].nz[j] = n.z
-                out[k].friction[j] = c.friction
-                let e = c.restitution
-                if e > 0 {
-                    out[k].restitution[j] = e
-                    flags |= P3BundleFlags.restitution
-                }
-                let vA = st[a].v, wA = st[a].w, vB = st[b].v, wB = st[b].w
-                var centerA = V3.zero, centerB = V3.zero
-                let pc = Int(man.count)
-                for i in 0..<pc {
-                    let mp = man.point(i)
-                    centerA += mp.anchorA
-                    centerB += mp.anchorB
-                    let rA = mp.anchorA, rB = mp.anchorB
-                    let crA = cross3(rA, n), crB = cross3(rB, n)
-                    let icrA = IA * crA, icrB = IB * crB
-                    pointBase[point + i].crAx[j] = crA.x; pointBase[point + i].crAy[j] = crA.y; pointBase[point + i].crAz[j] = crA.z
-                    pointBase[point + i].crBx[j] = crB.x; pointBase[point + i].crBy[j] = crB.y; pointBase[point + i].crBz[j] = crB.z
-                    pointBase[point + i].icrAx[j] = icrA.x; pointBase[point + i].icrAy[j] = icrA.y; pointBase[point + i].icrAz[j] = icrA.z
-                    pointBase[point + i].icrBx[j] = icrB.x; pointBase[point + i].icrBy[j] = icrB.y; pointBase[point + i].icrBz[j] = icrB.z
-                    pointBase[point + i].base[j] = mp.separation
-                    pointBase[point + i].nImp[j] = mp.normalImpulse
-                    let kN = mA + mB + dot3(crA, icrA) + dot3(crB, icrB)
-                    pointBase[point + i].nMass[j] = kN > 0 ? 1 / kN : 0
-                    pointBase[point + i].relV[j] = dot3(n, vB + cross3(wB, rB) - vA - cross3(wA, rA))
-                }
-                let inv = 1 / Float(max(pc, 1))
-                centerA *= inv
-                centerB *= inv
-                var t1 = man.frictionImpulse - dot3(man.frictionImpulse, n) * n
-                let fl = len3(t1)
-                var i1: Float = 0
-                if fl > 1e-9 {
-                    t1 /= fl
-                    i1 = fl
-                } else {
-                    let rel = vB + cross3(wB, centerB) - vA - cross3(wA, centerA)
-                    let tv = rel - dot3(rel, n) * n
-                    let tl = len3(tv)
-                    t1 = tl > 1e-6 ? tv / tl : anyPerpendicular(n)
-                }
-                let t2 = cross3(n, t1)
-                out[k].t1x[j] = t1.x; out[k].t1y[j] = t1.y; out[k].t1z[j] = t1.z
-                out[k].t2x[j] = t2.x; out[k].t2y[j] = t2.y; out[k].t2z[j] = t2.z
-                let c1A = cross3(centerA, t1), c1B = cross3(centerB, t1), c2A = cross3(centerA, t2), c2B = cross3(centerB, t2)
-                let ic1A = IA * c1A, ic1B = IB * c1B, ic2A = IA * c2A, ic2B = IB * c2B
-                out[k].c1Ax[j] = c1A.x; out[k].c1Ay[j] = c1A.y; out[k].c1Az[j] = c1A.z
-                out[k].c1Bx[j] = c1B.x; out[k].c1By[j] = c1B.y; out[k].c1Bz[j] = c1B.z
-                out[k].c2Ax[j] = c2A.x; out[k].c2Ay[j] = c2A.y; out[k].c2Az[j] = c2A.z
-                out[k].c2Bx[j] = c2B.x; out[k].c2By[j] = c2B.y; out[k].c2Bz[j] = c2B.z
-                out[k].ic1Ax[j] = ic1A.x; out[k].ic1Ay[j] = ic1A.y; out[k].ic1Az[j] = ic1A.z
-                out[k].ic1Bx[j] = ic1B.x; out[k].ic1By[j] = ic1B.y; out[k].ic1Bz[j] = ic1B.z
-                out[k].ic2Ax[j] = ic2A.x; out[k].ic2Ay[j] = ic2A.y; out[k].ic2Az[j] = ic2A.z
-                out[k].ic2Bx[j] = ic2B.x; out[k].ic2By[j] = ic2B.y; out[k].ic2Bz[j] = ic2B.z
-                let k1 = mA + mB + dot3(c1A, ic1A) + dot3(c1B, ic1B)
-                let k2 = mA + mB + dot3(c2A, ic2A) + dot3(c2B, ic2B)
-                out[k].t1Mass[j] = k1 > 0 ? 1 / k1 : 0
-                out[k].t2Mass[j] = k2 > 0 ? 1 / k2 : 0
-                out[k].t1Imp[j] = i1
-                let inA = IA * n, inB = IB * n
-                out[k].inAx[j] = inA.x; out[k].inAy[j] = inA.y; out[k].inAz[j] = inA.z
-                out[k].inBx[j] = inB.x; out[k].inBy[j] = inB.y; out[k].inBz[j] = inB.z
-                let kt = dot3(n, inA) + dot3(n, inB)
-                out[k].twistMass[j] = kt > 0 ? 1 / kt : 0
-                out[k].twistImp[j] = man.twistImpulse
-                var radius: Float = 0
-                for i in 0..<pc { radius += len3(man.point(i).anchorA - centerA) }
-                out[k].twistR[j] = pc > 1 ? radius * inv : 0
+                prepareLane(&out[k], j, c, st[a], st[b], mA: dynA ? sm[a].invMass : 0, mB: dynB ? sm[b].invMass : 0, IA: dynA ? sm[a].invInertiaWorld : M3(0), IB: dynB ? sm[b].invInertiaWorld : M3(0), soft: soft, staticSoft: staticSoft, points: pointBase, point: point)
+                if c.restitution > 0 { flags |= P3BundleFlags.restitution }
             }
             out[k].writeA = writeA
             out[k].writeB = writeB

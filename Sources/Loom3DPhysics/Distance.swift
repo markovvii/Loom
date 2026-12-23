@@ -103,6 +103,13 @@ struct P3DistanceOutput {
     var iterations: Int
 }
 
+struct P3SimplexSupports {
+    let a: SIMD4<Int32>
+    let b: SIMD4<Int32>
+
+    @inline(__always) func contains(_ iA: Int, _ iB: Int) -> Bool { any((a .== Int32(iA)) .& (b .== Int32(iB))) }
+}
+
 struct P3Simplex {
     var v0 = P3SimplexVertex(wA: .zero, wB: .zero, w: .zero, a: 1, iA: 0, iB: 0)
     var v1 = P3SimplexVertex(wA: .zero, wB: .zero, w: .zero, a: 0, iA: 0, iB: 0)
@@ -128,9 +135,15 @@ struct P3Simplex {
         }
     }
 
-    var closest: V3 {
-        var p = V3.zero
-        for i in 0..<count { let v = get(i); p += v.a * v.w }
+    @inline(__always) var supports: P3SimplexSupports {
+        P3SimplexSupports(a: SIMD4(v0.iA, count > 1 ? v1.iA : -1, count > 2 ? v2.iA : -1, count > 3 ? v3.iA : -1), b: SIMD4(v0.iB, v1.iB, v2.iB, v3.iB))
+    }
+
+    @inline(__always) var closest: V3 {
+        var p = V3.zero + v0.a * v0.w
+        if count > 1 { p += v1.a * v1.w }
+        if count > 2 { p += v2.a * v2.w }
+        if count > 3 { p += v3.a * v3.w }
         return p
     }
 
@@ -220,12 +233,10 @@ func p3Distance(_ A: P3Proxy, _ B: P3Proxy, _ xfB: P3Transform, maxIterations: I
     let bv0 = xfB.apply(B.vertex(0))
     s.v0 = P3SimplexVertex(wA: A.vertex(0), wB: bv0, w: bv0 - A.vertex(0), a: 1, iA: 0, iB: 0)
     s.count = 1
-    var saved = P3Simplex()
     var iter = 0
     var overlap = false
     while iter < maxIterations {
-        let saveCount = s.count
-        saved = s
+        let supports = s.supports
         switch s.count {
         case 2: s.solve2()
         case 3: s.solve3()
@@ -242,9 +253,7 @@ func p3Distance(_ A: P3Proxy, _ B: P3Proxy, _ xfB: P3Transform, maxIterations: I
         let iB = B.support(invRotate(xfB.q, d))
         let wB = xfB.apply(B.vertex(iB))
         iter += 1
-        var duplicate = false
-        for i in 0..<saveCount where saved.get(i).iA == Int32(iA) && saved.get(i).iB == Int32(iB) { duplicate = true; break }
-        if duplicate { break }
+        if supports.contains(iA, iB) { break }
         let w = wB - wA
         if vv - dot3(v, w) <= 1e-6 * vv { break }
         s.set(s.count, P3SimplexVertex(wA: wA, wB: wB, w: w, a: 0, iA: Int32(iA), iB: Int32(iB)))

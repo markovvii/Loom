@@ -2,6 +2,7 @@ mod conic;
 mod hidden;
 mod layer;
 mod drawing;
+mod replay;
 pub(super) mod soft;
 
 use super::{
@@ -15,7 +16,7 @@ use super::{
 };
 use gpui::{
     Background, BorderStyle, Bounds, BoxShadow, ContentMask, CornerCurve, Corners, Edges, FillOptions,
-    FillRule, Hsla, LineCap, LineJoin, Path, PathBuilder, PathStyle, Pixels, Point, StrokeOptions, Window,
+    FillRule, Hsla, LineCap, LineJoin, Path, PathBuilder, PathStyle, Pixels, Point, RenderImage, StrokeOptions, Window,
     fill, linear_color_stop, linear_gradient, point, px, quad, rgba, size,
 };
 use safer_ffi::prelude::*;
@@ -25,6 +26,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     mem::take,
     rc::Rc,
+    sync::Arc,
 };
 use text::finite;
 
@@ -159,6 +161,8 @@ struct Stage {
     layering: layer::Open,
     text_scales: [Vec<f32>; 2],
     is_single: bool,
+    replay: replay::Replay,
+    lingering: Vec<Arc<RenderImage>>,
 }
 
 #[derive(Clone, Default)]
@@ -236,6 +240,7 @@ pub fn begin(viewport: Bounds<Pixels>, scale: f32) {
         s.layering.clear();
         s.text_scales.swap(0, 1);
         s.text_scales[0].clear();
+        s.replay.begin();
     });
 }
 
@@ -285,6 +290,11 @@ pub fn end() -> Scene {
             }
         }
         let frame = (!s.frame.items.is_empty()).then(|| Rc::new(take(&mut s.frame)));
+        if let Some(mut old) = s.replay.keep(frame.clone()).and_then(|old| Rc::try_unwrap(old).ok()) {
+            old.items.clear();
+            old.stops.clear();
+            s.recycle(old);
+        }
         Scene { frame, cursor: pointer::show(s.cursor) }
     })
 }
@@ -296,9 +306,17 @@ pub fn reset() {
 
 pub fn sweep(cx: &mut gpui::App, window: &mut Window) {
     stage(|s| {
-        s.conics.sweep(|data| cx.drop_image(data, Some(window)));
-        s.drawings.sweep(|data| cx.drop_image(data, Some(window)));
-        s.layers.sweep(|data| cx.drop_image(data, Some(window)));
+        let mut retired = take(&mut s.lingering);
+        s.conics.sweep(|data| retired.push(data));
+        s.drawings.sweep(|data| retired.push(data));
+        s.layers.sweep(|data| retired.push(data));
+        for data in retired {
+            if Arc::strong_count(&data) > 1 {
+                s.lingering.push(data);
+            } else {
+                cx.drop_image(data, Some(window));
+            }
+        }
         s.sweep_long_paths();
     });
 }
@@ -346,7 +364,10 @@ impl Stage {
 
     fn push(&mut self, bounds: Option<Bounds<Pixels>>, shape: Shape) {
         let curve = take(&mut self.curve);
-        let Some(clip) = self.visible_clip(bounds) else { return };
+        let Some(clip) = self.visible_clip(bounds) else {
+            let clip = self.clips.last().filter(|_| self.frame.items.len() < MAX_ITEMS);
+            return self.replay.cull(clip);
+        };
         self.frame.items.push(Item { clip, shape, curve });
     }
 
@@ -762,6 +783,9 @@ pub fn glass(glass: Glass) {
 pub fn loom_clip_push(x: f32, y: f32, w: f32, h: f32) {
     stage(|s| {
         let clip = rect(x, y, w, h);
+        if let Some(outer) = s.clips.last() {
+            s.replay.cut(&clip, outer);
+        }
         let clip = s.clips.last().map_or(clip, |c| c.intersect(&clip));
         s.clips.push(clip);
     });

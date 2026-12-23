@@ -177,18 +177,60 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     var runtime: LoomRuntime { session.runtime }
 
-    static func compile(_ url: URL, prelude: Prelude, source text: String? = nil, registry: LoomLibraries? = nil) throws -> Document {
+    fileprivate struct Compiled {
+        let path, source, prelude, host: String
+        let libraries: LoomLibraries
+        let modules: [(String, String?, LoomModuleSource)]
+        let resources: [(String, String?)]
+        let document: Document
+    }
+
+    final class Cache {
+        fileprivate var last: Compiled?
+    }
+
+    static func compile(_ url: URL, prelude: Prelude, source text: String? = nil, registry: LoomLibraries? = nil, cache: Cache? = nil) throws -> Document {
         let source = try text ?? String(contentsOf: url, encoding: .utf8)
         let file = url.standardizedFileURL.resolvingSymlinksInPath()
         let folder = file.deletingLastPathComponent()
-        return try LoomCompiler.compile(source, prelude: prelude.text.isEmpty ? nil : prelude.text, libraries: registry ?? prelude.libraries,
-                                        resources: LoomSVG.fileResolver(base: folder), modules: LoomScreenBuild.moduleFiles(root: LoomScreenBuild.moduleRoot(from: folder)), sourceID: file.path)
+        let libraries = registry ?? prelude.libraries
+        let svg = LoomSVG.fileResolver(base: folder)
+        let files = LoomScreenBuild.moduleFiles(root: LoomScreenBuild.moduleRoot(from: folder))
+        if let hit = cache?.last, hit.path.utf8.elementsEqual(file.path.utf8),
+           hit.source.utf8.elementsEqual(source.utf8), hit.prelude.utf8.elementsEqual(prelude.text.utf8),
+           hit.libraries === libraries, hit.host.utf8.elementsEqual(LoomHostModules.source.utf8),
+           hit.modules.allSatisfy({ path, importer, old in
+               guard let now = try? files(path, importer) else { return false }
+               return old.id.utf8.elementsEqual(now.id.utf8) && old.text.utf8.elementsEqual(now.text.utf8)
+           }), hit.resources.allSatisfy({ name, old in
+               let now = svg(name)
+               if let old, let now { return old.utf8.elementsEqual(now.utf8) }
+               return old == nil && now == nil
+           }) {
+            return hit.document
+        }
+        var modules: [(String, String?, LoomModuleSource)] = []
+        var resources: [(String, String?)] = []
+        let document = try LoomCompiler.compile(source, prelude: prelude.text.isEmpty ? nil : prelude.text, libraries: libraries,
+                                                 resources: { name in
+            let value = svg(name)
+            resources.append((name, value))
+            return value
+        }, modules: { path, importer in
+            let value = try files(path, importer)
+            modules.append((path, importer, value))
+            return value
+        }, sourceID: file.path)
+        cache?.last = Compiled(path: file.path, source: source, prelude: prelude.text, host: LoomHostModules.source,
+                               libraries: libraries, modules: modules, resources: resources,
+                               document: document)
+        return document
     }
 
-    init(_ options: Options, state extra: [String: Value] = [:], host: ScreenLibraries? = nil, fixture: Fixture? = nil) throws {
+    init(_ options: Options, state extra: [String: Value] = [:], host: ScreenLibraries? = nil, fixture: Fixture? = nil, cache: Cache? = nil) throws {
         guard let screenURL = options.screen else { throw Failure(Options.usage) }
         self.options = options
-        let prelude = try Prelude.cached(options.prelude)
+        let prelude = try Prelude.cached(options.prelude, refresh: cache != nil)
         self.fixture = fixture
         let scenario = try fixture?.scenario ?? Scenario(options.mock, name: options.scenario)
         chosenTheme = { try Self.palette(options, mockTheme: scenario.theme) }
@@ -197,7 +239,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         environment = try Environment(options.strings)
         for (key, value) in scenario.strings { environment.strings[key] = value.text }
         do {
-            document = try fixture?.document ?? Self.compile(screenURL, prelude: prelude)
+            document = try fixture?.document ?? Self.compile(screenURL, prelude: prelude, cache: cache)
         } catch let error as CompileError {
             throw Failure("\(error.file ?? screenURL.standardizedFileURL.resolvingSymlinksInPath().path):\(error.line):\(error.column): \(error.message)")
         }

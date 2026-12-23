@@ -547,6 +547,7 @@ final class Animations {
         var paint = 0
         var rest: Rest?
         var lent = false
+        var played: Rest?
         var center: Track<CGPoint>, size: Track<CGSize>, padding: Track<Insets>, opacity: Track<Double>, turn: Track<Turn>
         var radii: Track<Radii>, fill: Track<Tone>, border: Track<Double>, edge: Track<Tone>, blur: Track<Double>
         var path: MorphingPath, stroke: Track<StrokeTrim>, sides: Track<Insets>, shadow: MovingShadow
@@ -629,7 +630,7 @@ final class Animations {
     private var time = 0.0
     private var still = false
     private var tracking = false
-    private var lending = false
+    private(set) var lending = false
     private var update: (curve: LoomCurve, onlyMoves: Bool)?
     private var nextUpdate: (curve: LoomCurve, onlyMoves: Bool)?
     private var left: [ObjectIdentifier: (element: Element, frame: CGRect)] = [:]
@@ -789,6 +790,14 @@ final class Animations {
         keep(motion)
         return true
     }
+
+    func cycles(_ e: Element, _ rest: Rest) -> Bool {
+        guard timed.isEmpty, let motion = motion(of: e), motion.played == rest, motion.frames != nil, motion.settling == nil, !motion.running else { return false }
+        keep(motion)
+        return true
+    }
+
+    func play(_ e: Element, _ rest: Rest) { motions[ObjectIdentifier(e)]?.played = rest }
 
     func settle(_ e: Element, _ rest: Rest) {
         let id = ObjectIdentifier(e)

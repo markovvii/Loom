@@ -296,6 +296,15 @@ struct Media {
     reduced: Option<Pixmap>,
     soft: Vec<Soft>,
     texture: Option<pattern::Texture>,
+    stamp: u32,
+}
+
+fn next_stamp() -> u32 {
+    thread_local! {
+        static STAMP: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+    }
+    STAMP.set(STAMP.get().checked_add(1).unwrap_or(2));
+    STAMP.get()
 }
 
 impl Media {
@@ -472,6 +481,7 @@ fn apply(done: Vec<Done>) -> Vec<Arc<RenderImage>> {
                         loom_media_close(media.handle);
                     }
                     media.handle = handle;
+                    media.stamp = next_stamp();
                     media.failed = handle == 0;
                     media.duration = loom_media_duration(handle);
                     media.frames = loom_media_frame_count(handle);
@@ -487,6 +497,7 @@ fn apply(done: Vec<Done>) -> Vec<Arc<RenderImage>> {
                     {
                         media.reduced = reduced;
                         media.reducing = false;
+                        media.stamp = next_stamp();
                     }
                 }
                 Done::Frame(request, tick, decoded) => {
@@ -496,6 +507,7 @@ fn apply(done: Vec<Done>) -> Vec<Arc<RenderImage>> {
                     let Some(media) = s.items.get_mut(request.id as usize).filter(|media| media.ticket == request.ticket) else { continue };
                     media.wanted = None;
                     media.tick = tick;
+                    media.stamp = next_stamp();
                     if let Some(Decoded { pixels, reduced }) = decoded {
                         media.pixels = Some(if media.frames == 1 { s.still_images.intern(pixels) } else { pixels });
                         media.reduced = reduced;
@@ -754,6 +766,20 @@ pub fn loom_image_paint(
     let Some(data) = data else { return false };
     stage::image(Draw { bounds: rect(x, y, w, h), image: rect(ix, iy, iw, ih), radii: corners(a, b, c, d), data });
     true
+}
+
+#[ffi_export]
+pub fn loom_image_keep(id: u32) -> u32 {
+    STORE.with_borrow_mut(|s| {
+        let Some(media) = s.items.get_mut(id.wrapping_sub(1) as usize) else { return 0 };
+        if media.softens || media.texture.is_some() || media.prepared.len() > 1 {
+            return 0;
+        }
+        media.painted = true;
+        media.idle = 0;
+        media.used.extend(media.prepared.keys());
+        media.stamp.max(1)
+    })
 }
 
 #[cfg(test)]

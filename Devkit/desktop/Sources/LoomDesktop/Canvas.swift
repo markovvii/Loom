@@ -86,6 +86,11 @@ struct Canvas {
     var supportsBlendCapture = true
     #endif
 
+    func scrolled(_ offset: CGPoint, slid: CGPoint) -> Affine {
+        func snapped(_ length: Double, _ scale: Double) -> Double { scale > 0 && t.isStraight ? (length * scale).rounded() / scale : length }
+        return t.moved(-snapped(offset.x.native, t.a * scale) - slid.x.native, -snapped(offset.y.native, t.d * scale) - slid.y.native)
+    }
+
     func moved(_ x: Double, _ y: Double, opacity: Double) -> Canvas {
         var canvas = self
         canvas.t = Affine.translation(x, y).then(t)

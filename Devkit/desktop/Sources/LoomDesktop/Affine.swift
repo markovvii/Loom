@@ -22,6 +22,8 @@ struct Area {
     var isEmpty: Bool { !(width > 0 && height > 0) }
     var rect: CGRect { CGRect(x: left, y: top, width: width, height: height) }
 
+    func isInside(_ o: Area) -> Bool { left >= o.left && top >= o.top && right <= o.right && bottom <= o.bottom }
+
     func touches(_ o: Area, within margin: Double = 0) -> Bool {
         left - margin <= o.right && right + margin >= o.left && top - margin <= o.bottom && bottom + margin >= o.top
     }
@@ -32,7 +34,7 @@ struct Area {
     }
 }
 
-struct Affine {
+struct Affine: Equatable {
     var a = 1.0, b = 0.0, c = 0.0, d = 1.0, tx = 0.0, ty = 0.0
 
     static func translation(_ x: Double, _ y: Double) -> Affine { Affine(tx: x, ty: y) }

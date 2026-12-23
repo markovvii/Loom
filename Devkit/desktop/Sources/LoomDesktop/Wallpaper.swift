@@ -140,6 +140,7 @@ final class WallpaperMotion {
 
 extension Painter {
     func paint(_ wallpaper: Wallpaper, _ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii) {
+        spoil()
         let frame = CGRect(origin: bounds.origin, size: LoomWallpaperLayout.canvas(wallpaper.canvas, screen: screen) ?? bounds.size)
         let inks = wallpaper.inks
         let visible = bounds.intersection(frame)

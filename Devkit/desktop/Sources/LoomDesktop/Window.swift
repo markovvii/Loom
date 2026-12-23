@@ -17,6 +17,7 @@ enum Desktop {
     static var ahead = 0.0
     static var back: (() -> Bool)?
     static var draw: ((Double) -> Void)?
+    static var size = CGSize.zero
     static var tick: (() -> Double)?
     static var pause: ((Double) -> Void)?
     static var problem: Error?
@@ -62,8 +63,9 @@ enum Desktop {
 }
 
 func frame(_ width: Float, _ height: Float, _ scale: Float, _ time: Double) {
-    if let draw = Desktop.draw { return draw(Double(scale)) }
     let size = CGSize(width: Double(width), height: Double(height))
+    Desktop.size = size
+    if let draw = Desktop.draw { return draw(Double(scale)) }
     let now = time + Desktop.ahead
     Desktop.arrange(in: size, scale: Double(scale), time: now)
     guard let screen = Desktop.screen else { return }

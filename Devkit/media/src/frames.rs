@@ -5,46 +5,127 @@ type Word = [u8; 4];
 const KEEP: u32 = 0;
 const FILL: u32 = 1;
 const COPY: u32 = 2;
+const CLEAR: [Word; 16] = [[0; 4]; 16];
+const PLACES: [u32; 16] = {
+    let mut places = [1; 16];
+    let mut at = 1;
+    while at < 16 {
+        places[at] = places[at - 1] * 2;
+        at += 1;
+    }
+    places
+};
 
 fn head(kind: u32, count: usize) -> Word {
     ((count as u32) << 2 | kind).to_le_bytes()
 }
 
-fn pack(frame: &[Word], before: Option<&[Word]>, limit: usize) -> Option<(Box<[Word]>, bool)> {
+fn mark(left: &[Word; 16], right: &[Word; 16]) -> u64 {
+    let mut marks = 0;
+    for ((&left, &right), place) in left.iter().zip(right).zip(PLACES) {
+        let same = u32::from_ne_bytes(left) == u32::from_ne_bytes(right);
+        marks |= if same { place } else { 0 };
+    }
+    marks.into()
+}
+
+fn equal(left: &[Word], right: Option<&[Word]>) -> Vec<u64> {
+    let mut marks = vec![0; left.len() / 64 + 2];
+    let ends = right.map_or(left.len(), |right| right.len().min(left.len()));
+    for (at, block) in left[..ends].as_chunks().0.iter().enumerate() {
+        let other = match right {
+            Some(right) => right[at * 16..].first_chunk().unwrap_or(&CLEAR),
+            None => &CLEAR,
+        };
+        marks[at / 4] |= mark(block, other) << (at % 4 * 16);
+    }
+    for at in ends / 16 * 16..ends {
+        let same = left[at] == right.map_or([0; 4], |right| right[at]);
+        marks[at / 64] |= u64::from(same) << (at % 64);
+    }
+    marks
+}
+
+fn repeats(frame: &[Word]) -> Vec<u64> {
+    equal(frame, Some(frame.get(1..).unwrap_or_default()))
+}
+
+fn length(marks: &[u64], at: usize) -> usize {
+    let (mut word, shift) = (at / 64, at % 64);
+    let mut count = (!(marks[word] >> shift)).trailing_zeros() as usize;
+    if count < 64 - shift {
+        return count;
+    }
+    count = 64 - shift;
+    loop {
+        word += 1;
+        let more = marks[word].trailing_ones() as usize;
+        count += more;
+        if more < 64 {
+            return count;
+        }
+    }
+}
+
+struct Runs<'a> {
+    kept: Vec<u64>,
+    filled: &'a [u64],
+}
+
+impl Runs<'_> {
+    fn next(&self, at: usize, end: usize) -> Option<(u32, usize, usize)> {
+        let pairs =
+            |marks: &[u64], word: usize| marks[word] & (marks[word] >> 1 | marks[word + 1] << 63);
+        let mut skipped = u64::MAX << (at % 64);
+        for word in at / 64..end.div_ceil(64) {
+            let kept = pairs(&self.kept, word) & skipped;
+            let found = kept | pairs(self.filled, word) & skipped;
+            skipped = u64::MAX;
+            if found == 0 {
+                continue;
+            }
+            let bit = found.trailing_zeros();
+            let at = word * 64 + bit as usize;
+            return (at < end).then(|| {
+                if kept >> bit & 1 == 1 {
+                    (KEEP, at, length(&self.kept, at))
+                } else {
+                    (FILL, at, length(self.filled, at) + 1)
+                }
+            });
+        }
+        None
+    }
+}
+
+fn pack(
+    frame: &[Word],
+    filled: &[u64],
+    before: Option<&[Word]>,
+    limit: usize,
+) -> Option<(Box<[Word]>, bool)> {
+    let runs = Runs {
+        kept: equal(frame, before),
+        filled,
+    };
     let mut packed = Vec::new();
     let mut has_keep = false;
-    let (mut at, mut copied) = (0, 0);
-    while at < frame.len() && packed.len() + at - copied < limit {
-        let rest = &frame[at..];
-        let kept = match before {
-            Some(before) => rest
-                .iter()
-                .zip(&before[at..])
-                .take_while(|(a, b)| a == b)
-                .count(),
-            None => rest.iter().take_while(|&&word| word == [0; 4]).count(),
+    let mut copied = 0;
+    loop {
+        let end = frame.len().min(copied + limit.saturating_sub(packed.len()));
+        let Some((kind, at, count)) = runs.next(copied, end) else {
+            break;
         };
-        let equal = || rest.iter().take_while(|&&word| word == rest[0]).count();
-        let (kind, count) = if kept > 1 {
-            has_keep = true;
-            (KEEP, kept)
-        } else {
-            (FILL, equal())
-        };
-        if count < 3 && kind == FILL {
-            at += 1;
-            continue;
-        }
+        has_keep |= kind == KEEP;
         if copied < at {
             packed.push(head(COPY, at - copied));
             packed.extend_from_slice(&frame[copied..at]);
         }
         packed.push(head(kind, count));
         if kind == FILL {
-            packed.push(rest[0]);
+            packed.push(frame[at]);
         }
-        at += count;
-        copied = at;
+        copied = at + count;
     }
     let tail = frame.len() - copied;
     if packed.len() + tail + tail.min(1) > limit {
@@ -136,6 +217,7 @@ impl Frames {
         let index = u16::try_from(self.len()).ok()?;
         prepare(&mut frame);
         let words = frame.as_chunks().0;
+        let filled = repeats(words);
         let change = self.packed.last().and_then(|last| {
             let whole = last.words.len() > words.len();
             let before = if whole {
@@ -143,7 +225,7 @@ impl Frames {
             } else {
                 self.last.as_chunks().0
             };
-            let (words, has_keep) = pack(words, Some(before), self.spare)?;
+            let (words, has_keep) = pack(words, &filled, Some(before), self.spare)?;
             Some(Packed {
                 key: if has_keep { last.key } else { index },
                 needs_clear: false,
@@ -154,7 +236,7 @@ impl Frames {
             self.spare -= change.words.len();
             change
         } else {
-            let (words, needs_clear) = pack(words, None, words.len())?;
+            let (words, needs_clear) = pack(words, &filled, None, words.len())?;
             self.spare = words.len();
             Packed {
                 key: index,
@@ -295,6 +377,85 @@ mod tests {
                 }
             });
         }
+    }
+
+    fn runs_one_by_one(
+        frame: &[Word],
+        before: Option<&[Word]>,
+        end: usize,
+    ) -> Vec<(u32, usize, usize)> {
+        let (mut runs, mut at) = (Vec::new(), 0);
+        while at < end {
+            let count =
+                |same: &dyn Fn(usize) -> bool| (at..frame.len()).take_while(|&at| same(at)).count();
+            let kept = count(&|at| frame[at] == before.map_or([0; 4], |before| before[at]));
+            let filled = count(&|next| frame[next] == frame[at]);
+            if kept > 1 {
+                runs.push((KEEP, at, kept));
+            } else if filled > 2 {
+                runs.push((FILL, at, filled));
+            } else {
+                at += 1;
+                continue;
+            }
+            at += kept.max(filled * usize::from(kept < 2));
+        }
+        runs
+    }
+
+    #[test]
+    fn marks_give_the_same_runs_as_single_pixels() {
+        let mut seed = 1;
+        let mut random = |below: usize| {
+            seed = noise_step(seed);
+            (seed >> 16) % below
+        };
+        for round in 0..4_000 {
+            let length = 1 + random(400);
+            let (colors, change) = (1 + random(6), 1 + random(20));
+            let mut picture = || -> Vec<Word> {
+                let mut words = Vec::new();
+                while words.len() < length {
+                    let word = [random(colors) as u8; 4];
+                    let run = if random(change) == 0 {
+                        1 + random(40)
+                    } else {
+                        1
+                    };
+                    words.extend(std::iter::repeat_n(word, run.min(length - words.len())));
+                }
+                words
+            };
+            let (frame, mut before) = (picture(), picture());
+            let shared = random(length + 1);
+            before[..shared].copy_from_slice(&frame[..shared]);
+            let end = if round % 2 == 0 {
+                length
+            } else {
+                random(length + 1)
+            };
+            for before in [None, Some(&before[..])] {
+                let filled = repeats(&frame);
+                let found = Runs {
+                    kept: equal(&frame, before),
+                    filled: &filled,
+                };
+                let (mut runs, mut at) = (Vec::new(), 0);
+                while let Some(run) = found.next(at, end) {
+                    runs.push(run);
+                    at = run.1 + run.2;
+                }
+                assert_eq!(
+                    runs,
+                    runs_one_by_one(&frame, before, end),
+                    "{frame:?} {before:?} {end}"
+                );
+            }
+        }
+    }
+
+    fn noise_step(seed: usize) -> usize {
+        (seed * 1_103_515_245 + 12_345) & 0x7fff_ffff
     }
 
     #[test]

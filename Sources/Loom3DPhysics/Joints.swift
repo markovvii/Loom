@@ -359,6 +359,7 @@ extension P3World {
 
     func solveJoints(h: Float, useBias: Bool) {
         let inf = Float.infinity
+        let joints = joints, states = states
         for k in 0..<activeJoints.count {
             let j = Int(activeJoints[k])
             let jt = joints[j]
@@ -366,7 +367,6 @@ extension P3World {
             let (rA, rB, axisA, axisB) = currentGeometry(jt)
             let d = jt.dCenter + states[jt.bodyB].dp - states[jt.bodyA].dp + rB - rA
             let soft = jt.soft
-            let qA = states[jt.bodyA].dqQuat * jt.qA0, qB = states[jt.bodyB].dqQuat * jt.qB0
             switch jt.type {
             case .distance:
                 let len = len3(d)
@@ -392,14 +392,15 @@ extension P3World {
                 }
             case .ball, .hinge, .fixed:
                 if jt.type == .hinge {
-                    let angle = twistAngle(jt, qA, qB)
+                    let hasSpring = jt.enableSpring && jt.hertz > 0
+                    let angle = hasSpring || jt.enableLimit ? twistAngle(jt, states[jt.bodyA].dqQuat * jt.qA0, states[jt.bodyB].dqQuat * jt.qB0) : 0
                     if jt.motorEnabled {
                         var imp = joints[j].axialImp
                         let maxImp = jt.maxMotorForce * h
                         solveRow(jt, &f, lin: .zero, angA: axisA, angB: axisA, C: 0, soft: soft, useBias: false, h: h, speculative: false, imp: &imp, lo: -maxImp, hi: maxImp, target: jt.motorSpeed)
                         joints[j].axialImp = imp
                     }
-                    if jt.enableSpring && jt.hertz > 0 {
+                    if hasSpring {
                         var imp = joints[j].springImp
                         solveRow(jt, &f, lin: .zero, angA: axisA, angB: axisA, C: angle, soft: jt.springSoft, useBias: true, h: h, speculative: false, imp: &imp, lo: -inf, hi: inf)
                         joints[j].springImp = imp
@@ -419,6 +420,7 @@ extension P3World {
                     solveRow(jt, &f, lin: .zero, angA: u2, angB: u2, C: dot3(u2, e), soft: soft, useBias: useBias, h: h, speculative: false, imp: &i2, lo: -inf, hi: inf)
                     joints[j].angImp = V3(i1, i2, 0)
                 } else if jt.type == .fixed {
+                    let qA = states[jt.bodyA].dqQuat * jt.qA0, qB = states[jt.bodyB].dqQuat * jt.qB0
                     let err = qA.conjugate * qB * jt.refQ.conjugate
                     let e = rotate(qA, quatAxisAngle(err))
                     var ang = joints[j].angImp
@@ -476,6 +478,7 @@ extension P3World {
                     solveRow(jt, &f, lin: .zero, angA: u2, angB: u2, C: dot3(u2, alignment), soft: soft, useBias: useBias, h: h, speculative: false, imp: &second, lo: -inf, hi: inf)
                     joints[j].angImp = V3(first, second, 0)
                 } else {
+                    let qA = states[jt.bodyA].dqQuat * jt.qA0, qB = states[jt.bodyB].dqQuat * jt.qB0
                     let err = qA.conjugate * qB * jt.refQ.conjugate
                     let e = rotate(qA, quatAxisAngle(err))
                     var ang = joints[j].angImp
