@@ -639,11 +639,27 @@ final class AnimationTests: XCTestCase {
         XCTAssertEqual(try stage.paint(3).look.fill.ink, Ink(0, 0, 1))
     }
 
+    func testAnInstanceReappearsAtItsCurrentPosition() throws {
+        let stage = try Stage("""
+        state x = 12
+        state gone = false
+        MetalView("quad", "red", instances: [["x": x, "y": 10, "width": 4, "height": 4]])
+            .frame(width: 100, height: 20).animation(duration: 1, curve: "linear").hidden(gone)
+        """)
+        XCTAssertNil(stage.draw(0))
+        stage.draw(1, ["gone": true])
+        stage.draw(2, ["x": 72])
+        XCTAssertNil(stage.draw(3, ["gone": false]))
+        XCTAssertNotNil(stage.draw(4, ["x": 42]))
+    }
+
     func testARecycledRowStartsWithItsOwnLook() throws {
         let stage = try Stage("""
         ScrollView { List(spacing: 0) { for row in range(400) key row {
             ZStack(alignment: row % 2 == 0 ? .leading : .trailing) {
                 Rect().fill(row % 2 == 0 ? "#ff0000" : "#0000ff").frame(width: 20, height: 20).animation(duration: 1, curve: "linear")
+                MetalView("quad", "red", instances: [["x": 2 + row % 180, "y": 10, "width": 4, "height": 4]])
+                    .frame(width: 200, height: 20).animation(duration: 1, curve: "linear")
             }.frame(height: 20).fillWidth().opacity(row % 3 == 0 ? 0.5 : 1).animation(duration: 1, curve: "linear").id("\\(row)")
         } } }.fillWidth().fillHeight().id("scroll")
         """)
@@ -679,6 +695,25 @@ final class AnimationTests: XCTestCase {
     private static let turns = "state on = false\nstate gone = false\non turn() { withAnimation(1) { on = !on } }\n"
 
     private func eased(_ progress: Double) -> Double { LoomCurve(kind: .timing("easeOut"), duration: 1, delay: 0).progress(at: progress) }
+
+    func testInstancesTakeTheUpdateCurveUnlessTheyHaveTheirOwn() throws {
+        let source = Self.turns + """
+        MetalView("quad", "red", instances: [["x": on ? 72 : 12, "y": 10, "width": 4, "height": 4]])
+            .frame(width: 100, height: 20)
+        """
+        for own in [false, true] {
+            let stage = try Stage(source + (own ? ".animation(duration: 2)" : ""))
+            XCTAssertNil(stage.draw(0))
+            XCTAssertTrue(stage.session.runtime.handle("turn", []))
+            XCTAssertNotNil(stage.draw(1))
+            XCTAssertNotNil(stage.draw(1.5))
+            XCTAssertEqual(stage.draw(2.1) != nil, own)
+            XCTAssertNil(stage.draw(3.1))
+            stage.painter.reducesMotion = true
+            XCTAssertTrue(stage.session.runtime.handle("turn", []))
+            XCTAssertNil(stage.draw(4))
+        }
+    }
 
     func testAnAnimatedUpdateMovesResizesFadesAndRecolors() throws {
         let stage = try Stage(Self.turns + """
