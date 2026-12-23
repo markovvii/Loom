@@ -448,6 +448,9 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             root = runtime.hasPendingChanges ? session.layout(in: size) : runtime.root
         }
         for _ in 0..<4 {
+            #if os(Linux) || os(Windows)
+            scenes?.pendingLayout = true
+            #endif
             let appeared = session.runAppearanceHandlers(), cleared = clearQueries(), measured = runtime.publishGeometry(feedback: .heldUntilSettled)
             guard appeared || cleared || measured else { break }
             root = session.layout(in: size)

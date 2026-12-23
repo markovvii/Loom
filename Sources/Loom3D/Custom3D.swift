@@ -5,9 +5,7 @@ import LoomCore
 extension LoomScenePlugin {
     func queryCustom(_ name: String, _ args: [Value]) -> Value? {
         guard name == "g3d.tickBudget" else { return nil }
-        let b = game.budget
-        return .record(["budgetMs": .double(b.budgetMs), "lastMs": .double(b.lastMs), "maxMs": .double(b.maxMs),
-                        "frozen": .bool(b.frozen), "diagnostic": .string(b.diagnostic)])
+        return game.budget.value
     }
 
     func performCustom(_ name: String, _ args: [Value]) -> Bool {

@@ -1156,19 +1156,8 @@ public final class LoomScenePlugin: LoomViewPlugin {
         if let result = queryCustom(name, args) { return result }
         func num(_ i: Int) -> Float? { args.finiteFloat(at: i) }
         switch name {
-        case "g3d.height", "g3d.normal":
-            guard let x = num(0), let z = num(1), let node = scene.terrainNode(args.count > 2 ? args[2].asString : nil),
-                  let hit = scene.terrainSurface(node, x: x, z: z) else { return .null }
-            if name == "g3d.height" { return .double(Double(hit.point.y)) }
-            return .list([.double(Double(hit.normal.x)), .double(Double(hit.normal.y)), .double(Double(hit.normal.z))])
-        case "g3d.time":
-            return .double((scene.time * 10000).rounded() / 10000)
         case "g3d.keys":
             return .list(Set(heldKeyNames.values).sorted().map(Value.string))
-        case "g3d.position":
-            guard let id = args.first?.asString, let n = scene.node(id) else { return .null }
-            let p = n.worldPosition
-            return .list([r3(p.x), r3(p.y), r3(p.z)])
         case "g3d.jointPosition":
             guard args.count >= 2, let id = args[0].asString, let joint = args[1].asString,
                   let n = scene.node(id), let p = n.jointWorldPosition(named: joint) else { return .null }
@@ -1179,9 +1168,6 @@ public final class LoomScenePlugin: LoomViewPlugin {
         case "g3d.joints":
             guard let id = args.first?.asString, let n = scene.node(id), let skel = n.modelAsset?.skeleton else { return .list([]) }
             return .list(skel.joints.map { .string($0.name) })
-        case "g3d.hit":
-            guard args.count >= 2, let id = args[0].asString, let tag = args[1].asString else { return .null }
-            return scene.hit(id, tag: tag, margin: num(2) ?? 0).map { .string($0) } ?? .null
         case "g3d.pick":
             guard let x = num(0), let y = num(1), let (o, d) = ray(CGPoint(x: CGFloat(x), y: CGFloat(y))), let hit = scene.pick(origin: o, direction: d) else { return .null }
             if args.count > 2 && args[2].isTruthy {
@@ -1190,6 +1176,7 @@ public final class LoomScenePlugin: LoomViewPlugin {
             }
             return .string(hit.id)
         default:
+            if Scene3DModel.worldQueries.contains(name) { return scene.worldQuery(name, args) }
             return physics?.query(name, args, in: scene) ?? ScenePhysics.emptyQuery(name)
         }
     }

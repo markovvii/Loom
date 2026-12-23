@@ -6,13 +6,17 @@ import XCTest
 final class SceneDriverPhysicsTests: XCTestCase {
     private func attach(_ source: String, to driver: SceneDriver3D) throws -> LoomRuntime {
         let runtime = LoomRuntime(document: try LoomCompiler.compile(source), trust: .app)
+        try sync(runtime, driver)
+        return runtime
+    }
+
+    private func sync(_ runtime: LoomRuntime, _ driver: SceneDriver3D) throws {
         _ = runtime.flush()
         var node = runtime.root.kind == .scene3D ? runtime.root : nil
         runtime.root.forEachDescendant { if $0.kind == .scene3D { node = $0 } }
         let container = try XCTUnwrap(node)
         container.frame = CGRect(x: 0, y: 0, width: 96, height: 96)
         driver.sync(container)
-        return runtime
     }
 
     private let drop = """
@@ -50,6 +54,29 @@ final class SceneDriverPhysicsTests: XCTestCase {
         XCTAssertTrue(driver.draw(width: 96, height: 96))
         XCTAssertEqual(ball.worldPosition.y, 4, accuracy: 0.001)
         withExtendedLifetime(runtime) {}
+    }
+
+    func testInvalidCommandsDoNotWakeASleepingBody() throws {
+        let driver = SceneDriver3D(trust: .app)
+        let runtime = try attach(drop, to: driver)
+        for _ in 0..<300 { driver.advance(1.0 / 60) }
+        XCTAssertFalse(driver.wantsClock)
+        XCTAssertFalse(driver.perform("g3d.push", [.string("removed"), .int(1), .int(0), .int(0)]))
+        XCTAssertFalse(driver.wantsClock)
+        withExtendedLifetime(runtime) {}
+    }
+
+    func testAKinematicBodyWaitsForPositionChangesInsteadOfSpinningTheClock() throws {
+        let driver = SceneDriver3D(trust: .app)
+        let runtime = try attach("""
+        state x = 0.0
+        Scene3D { Mesh(.box).position([x, 0, 0]).body3d(.kinematic).id("platform") }
+        """, to: driver)
+        for _ in 0..<300 { driver.advance(1.0 / 60) }
+        XCTAssertFalse(driver.wantsClock)
+        runtime.set("x", .double(2))
+        try sync(runtime, driver)
+        XCTAssertTrue(driver.wantsClock)
     }
 
     func testFixedTicksRespectTheDocumentClockAndTheTrustLimit() throws {

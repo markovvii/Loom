@@ -41,6 +41,7 @@ final class Scenes {
 
     private unowned let screen: Screen
     private var shown: [Shown] = []
+    var pendingLayout = false
     private var press: (scene: Shown, point: CGPoint)?
     private var isHeld = false
     private var pointer: CGPoint?
@@ -66,28 +67,29 @@ final class Scenes {
 
     func install(in libraries: LoomLibraries) -> LoomLibraries {
         SceneDriver3D.installingPhysics(in: libraries, for: screen.document, scenes: { [weak self] in
-            self?.shown.map(\.driver) ?? []
+            guard let self else { return [] }
+            if self.pendingLayout { self.sync() }
+            return self.shown.map(\.driver)
         }, redraw: { loom_host_redraw() })
     }
 
-    private func driver(isMain: Bool) -> SceneDriver3D {
-        let names = isMain ? handlers : handlers.subtracting(["tick", "fixedTick"])
-        return SceneDriver3D(trust: screen.runtime.trust, handlers: names) { [weak screen] name, args in
+    private func driver() -> SceneDriver3D {
+        SceneDriver3D(trust: screen.runtime.trust, handlers: handlers) { [weak screen] name, args in
             _ = screen?.runtime.handle(name, args)
         }
     }
 
     func sync() {
+        pendingLayout = false
         var found: [Element] = []
         screen.runtime.root.forEachDescendant { element in
             if found.count < SceneDriver3D.maxScenes, element.kind == .scene3D, element.style.scene3d != .null { found.append(element) }
         }
         if found.isEmpty, screen.runtime.root.kind == .scene3D { found = [screen.runtime.root] }
-        shown = found.enumerated().map { index, element in
-            let main = index == 0 && (handlers.contains("tick") || handlers.contains("fixedTick"))
-            return shown.first { $0.element === element && $0.driver.ticks == main } ?? Shown(element, driver(isMain: index == 0))
+        shown = found.map { element in
+            shown.first { $0.element === element } ?? Shown(element, driver())
         }
-        for (scene, element) in zip(shown, found) { scene.driver.sync(element) }
+        for (index, element) in found.enumerated() { shown[index].driver.sync(element, primary: index == 0) }
     }
 
     func paint(_ element: Element, _ canvas: Canvas, _ bounds: CGRect, _ radii: Radii, turn: Int, visible: Area) {

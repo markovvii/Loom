@@ -10,6 +10,7 @@ public final class SceneDriver3D {
     let scene = Scene3DModel()
     private let raster = SceneRaster3D()
     private let tick: ((Double) -> Void)?
+    private var primary = true
     private var handlers: Set<String> = []
     private var handle: (String, [Value]) -> Void = { _, _ in }
     private var gravity = F3(0, -9.81, 0)
@@ -67,6 +68,8 @@ public final class SceneDriver3D {
             } else if ScenePhysics.queryNames.contains(name), result.function(name, kind: .pure) != nil {
                 result.implement(name) { args in
                     guard let driver = target(args) else { return ScenePhysics.emptyQuery(name) }
+                    if Scene3DModel.worldQueries.contains(name) { return driver.scene.worldQuery(name, args) }
+                    if name == "g3d.tickBudget" { return driver.budget.value }
                     return driver.physics?.query(name, args, in: driver.scene) ?? ScenePhysics.emptyQuery(name)
                 }
             }
@@ -79,17 +82,22 @@ public final class SceneDriver3D {
     }
 
     public var wantsClock: Bool {
-        scene.hasTerrainWork || !paused && (tick != nil && ticking || isLively || simulating)
+        scene.hasTerrainWork || !paused && (ticks && ticking || isLively || wantsPhysics)
     }
 
     private var isLively: Bool { scene.moving || scene.tweening || scene.animatingModels || scene.swaying || stirred || !settled }
 
-    public var ticks: Bool { tick != nil || handlers.contains("fixedTick") }
+    public var ticks: Bool { primary && tick != nil }
     public var pixels: [UInt8] { raster.pixels }
     public var width: Int { raster.width }
     public var height: Int { raster.height }
 
-    public func sync(_ element: Element) {
+    public func sync(_ element: Element, primary: Bool = true) {
+        if self.primary != primary {
+            self.primary = primary
+            lastTick = scene.time
+            if let physics { applyTiming(physics) }
+        }
         if container !== element {
             container = element
             scene.structureDirty = true
@@ -135,16 +143,35 @@ public final class SceneDriver3D {
         needsDraw = true
     }
 
-    private var fixedTicks: Bool { handlers.contains("fixedTick") && !budget.frozen }
+    private var fixedTicks: Bool { primary && handlers.contains("fixedTick") && !budget.frozen }
 
-    private var simulating: Bool {
+    private var wantsPhysics: Bool {
         guard let physics, !physics.clock.paused, physics.clock.timeScale > 0, !physics.world.watchdog.paused else { return false }
-        return !physics.sleeping || physics.followers > 0 || fixedTicks || !physics.navAgents.isEmpty
+        return physicsAwake || fixedTicks || !physics.navAgents.isEmpty
+    }
+
+    private func applyTiming(_ ph: ScenePhysics) {
+        ph.applyTiming(spec.asRecord, trust: scene.trust, fixedTicking: fixedTicks, ticksPerSecond: scene.limits.ticksPerSecond)
+        guard fixedTicks else {
+            ph.fixedTick = nil
+            return
+        }
+        guard ph.fixedTick == nil else { return }
+        ph.fixedTick = { [weak self, weak ph] in
+            guard let self, let ph, self.fixedTicks else { return }
+            let start = LoomTickBudget.threadMilliseconds()
+            self.handle("fixedTick", [.double(Double(min(ph.tickEvery, ph.clock.hz)) / Double(ph.clock.hz))])
+            guard let start, let end = LoomTickBudget.threadMilliseconds() else { return }
+            let ms = max(0, end - start)
+            if self.budget.record(ms), self.handlers.contains("budget3d") {
+                ph.notes.append(("budget3d", [.string(self.budget.diagnostic)]))
+            }
+        }
     }
 
     private func configurePhysics(_ ph: ScenePhysics) {
         let fields = spec.asRecord
-        ph.applyTiming(fields, trust: scene.trust, fixedTicking: fixedTicks, ticksPerSecond: scene.limits.ticksPerSecond)
+        applyTiming(ph)
         ph.fields = LoomPhysicsField.parse(fields?["fields"] ?? .null, dimensions: 3)
         let seed = fields?["seed"]?.asDouble ?? 1
         ph.seed = seed.isFinite ? UInt64(max(1, min(abs(seed), 9_007_199_254_740_991))) : 1
@@ -159,17 +186,6 @@ public final class SceneDriver3D {
             guard scene.hasBodies || fixedTicks else { return }
             let ph = ScenePhysics(trust: scene.trust, gravity: gravity, handlers: handlers)
             configurePhysics(ph)
-            if fixedTicks {
-                ph.fixedTick = { [weak self, weak ph] in
-                    guard let self, let ph, self.fixedTicks else { return }
-                    let start = DispatchTime.now().uptimeNanoseconds
-                    self.handle("fixedTick", [.double(Double(min(ph.tickEvery, ph.clock.hz)) / Double(ph.clock.hz))])
-                    let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
-                    if self.budget.record(ms), self.handlers.contains("budget3d") {
-                        ph.notes.append(("budget3d", [.string(self.budget.diagnostic)]))
-                    }
-                }
-            }
             physics = ph
         }
         guard let physics else { return }
@@ -198,14 +214,14 @@ public final class SceneDriver3D {
     }
 
     public func advance(_ elapsed: Double) {
-        if scene.hasTerrainWork { mesh() }
+        if scene.hasTerrainWork, !mesh() { return }
         guard !paused else { return }
         let step = min(max(elapsed.isFinite ? elapsed : 0, 0), Self.longestStep)
         needsDraw = needsDraw || isLively
         scene.time += step
         unseen += step
         if step > 0 { stirred = false }
-        if simulating, let physics {
+        if let physics, wantsPhysics || physics.followers > 0 {
             physicsAwake = !physics.sleeping
             if physics.advance(step) { needsDraw = true }
         }
@@ -215,19 +231,21 @@ public final class SceneDriver3D {
         needsUpdate = false
         needsDraw = needsDraw || isLively
         defer { physicsEvents() }
-        guard ticking, let tick else { return }
+        guard primary, ticking, let tick else { return }
         let rate = scene.limits.ticksPerSecond, passed = scene.time - lastTick
         guard rate <= 0 || passed >= 1 / rate * 0.999 else { return }
         lastTick = scene.time
         tick((min(passed, 0.25) * 10_000).rounded() / 10_000)
     }
 
-    private func mesh() {
+    @discardableResult
+    private func mesh() -> Bool {
         let ready = scene.prepareTerrainHeights()
         syncPhysics()
-        guard ready else { return }
+        guard ready else { return false }
         scene.buildTerrainChunks()
         (needsUpdate, needsDraw) = (true, true)
+        return true
     }
 
     public func finishTerrain(within seconds: Double) {

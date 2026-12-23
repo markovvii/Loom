@@ -5,6 +5,30 @@ import Loom3DPhysics
 import LoomDeformables
 
 extension Scene3DModel {
+    static let worldQueries: Set<String> = ["g3d.time", "g3d.position", "g3d.hit", "g3d.height", "g3d.normal"]
+
+    func worldQuery(_ name: String, _ args: [Value]) -> Value {
+        func num(_ i: Int) -> Float? { args.finiteFloat(at: i) }
+        switch name {
+        case "g3d.height", "g3d.normal":
+            guard let x = num(0), let z = num(1), let node = terrainNode(args.count > 2 ? args[2].asString : nil),
+                  let hit = terrainSurface(node, x: x, z: z) else { return .null }
+            if name == "g3d.height" { return .double(Double(hit.point.y)) }
+            return .list([.double(Double(hit.normal.x)), .double(Double(hit.normal.y)), .double(Double(hit.normal.z))])
+        case "g3d.time":
+            return .double((time * 10000).rounded() / 10000)
+        case "g3d.position":
+            guard let id = args.first?.asString, let n = node(id) else { return .null }
+            let p = n.worldPosition
+            return .list([Self.rounded(p.x), Self.rounded(p.y), Self.rounded(p.z)])
+        case "g3d.hit":
+            guard args.count >= 2, let id = args[0].asString, let tag = args[1].asString else { return .null }
+            return hit(id, tag: tag, margin: num(2) ?? 0).map { .string($0) } ?? .null
+        default:
+            return .null
+        }
+    }
+
     static func commandVector(_ v: Value?) -> F3? {
         guard let l = v?.asList, l.count >= 3, let x = l[0].asDouble, let y = l[1].asDouble, let z = l[2].asDouble,
               x.isFinite, y.isFinite, z.isFinite else { return nil }
@@ -20,10 +44,11 @@ extension ScenePhysics {
         "g3d.push", "g3d.impulse", "g3d.setVelocity", "g3d.spin", "g3d.place", "g3d.gravity",
         "g3d.walk", "g3d.drive", "g3d.jump", "g3d.motor", "g3d.wake", "g3d.reset"
     ])
-    static let queryNames: Set<String> = [
+    static let queryNames = Scene3DModel.worldQueries.union([
         "g3d.velocity", "g3d.raycast", "g3d.vehicle", "g3d.grounded", "g3d.shapeCast",
-        "g3d.pointQuery", "g3d.regionQuery", "g3d.body", "g3d.contacts", "g3d.overlap"
-    ]
+        "g3d.pointQuery", "g3d.regionQuery", "g3d.body", "g3d.contacts", "g3d.overlap",
+        "g3d.fixedTime", "g3d.tickBudget"
+    ])
 
     private static let bodyShape = LoomShape.builder(["position", "center", "rotation", "velocity", "spin", "forward", "up", "right", "mass", "awake"])
     private static let contactShape = LoomShape.builder(["id", "normal", "point", "impulse"])
@@ -45,7 +70,8 @@ extension ScenePhysics {
     }
 
     static func emptyQuery(_ name: String) -> Value {
-        name == "g3d.contacts" || name == "g3d.overlap" ? .list([]) : .null
+        if name == "g3d.fixedTime" { return .double(0) }
+        return name == "g3d.contacts" || name == "g3d.overlap" ? .list([]) : .null
     }
 
     func query(_ name: String, _ args: [Value], in scene: Scene3DModel) -> Value {
@@ -56,6 +82,8 @@ extension ScenePhysics {
             return layerBits(args[i]) ?? .max
         }
         switch name {
+        case "g3d.fixedTime":
+            return .double((clock.time * 10_000).rounded() / 10_000)
         case "g3d.velocity":
             guard let n = target(args, in: scene) else { return .null }
             let v = world.linearVelocity(n.body)
@@ -179,7 +207,6 @@ extension ScenePhysics {
             return (true, true)
         }
         let w = world
-        kicked = true
         switch name {
         case "g3d.push":
             guard let n = target(args, in: scene), let v = vec(1) else { return nil }
@@ -225,6 +252,7 @@ extension ScenePhysics {
         default:
             return nil
         }
+        kicked = true
         return (!sleeping, true)
     }
 

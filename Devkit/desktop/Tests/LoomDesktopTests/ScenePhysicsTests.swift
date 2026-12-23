@@ -69,6 +69,44 @@ final class ScenePhysicsTests: XCTestCase {
         XCTAssertEqual(try red(72), 0)
     }
 
+    func testAppearanceCommandsAndFixedTicksStayWithTheRightScene() throws {
+        let screen = try open("""
+        import g3d
+        state extra = false
+        state mass = 0.0
+        state elapsed = 0.0
+        state x = 0.0
+        state y = 0.0
+        state ticks = 0
+        on fixedTick(dt) {
+            let b = g3d.body("pod")
+            g3d.force("pod", [0, 9.81 * b.mass, 0])
+            elapsed = g3d.fixedTime()
+            x = b.position[0]
+            y = b.position[1]
+            ticks += 1
+        }
+        VStack(spacing: 0) {
+            if extra { Scene3D { Mesh(.box) }.frame(width: 96, height: 24) }
+            Scene3D(shadows: false) {
+                Mesh(.sphere).position([0, 1, 0]).body3d(.custom, mass: 2).id("pod")
+            }.frame(width: 96, height: 64).onAppear {
+                mass = g3d.body("pod").mass
+                g3d.push("pod", 3, 0, 0)
+            }
+        }
+        """)
+        XCTAssertEqual(screen.runtime.value(of: "mass")?.asDouble ?? 0, 2, accuracy: 0.001)
+        for step in 1...20 {
+            if step == 11 { screen.runtime.set("extra", .bool(true)) }
+            screen.frame(screen.size, scale: 1, time: Double(step) / 60)
+        }
+        XCTAssertEqual(screen.runtime.value(of: "ticks")?.asInt, 20)
+        XCTAssertGreaterThan(screen.runtime.value(of: "elapsed")?.asDouble ?? 0, 0)
+        XCTAssertGreaterThan(screen.runtime.value(of: "x")?.asDouble ?? 0, 0.7)
+        XCTAssertEqual(screen.runtime.value(of: "y")?.asDouble ?? 0, 1, accuracy: 0.02)
+    }
+
     func testSpaceThrowsAPebbleInPebbleMill() throws {
         prepareDesktopText()
         let root = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { path, _ in path.deletingLastPathComponent() }

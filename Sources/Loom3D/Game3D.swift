@@ -83,9 +83,6 @@ extension LoomScenePlugin {
     func queryGame(_ name: String, _ args: [Value]) -> Value? {
         func num(_ i: Int) -> Float? { args.clampedFloat(at: i, limit: 1e6) }
         switch name {
-        case "g3d.fixedTime":
-            guard let ph = physics else { return .double(0) }
-            return .double((ph.clock.time * 10_000).rounded() / 10_000)
         case "g3d.navPath":
             guard let x1 = num(0), let y1 = num(1), let z1 = num(2), let x2 = num(3), let y2 = num(4), let z2 = num(5),
                   let path = game.navPath(scene, F3(x1, y1, z1), F3(x2, y2, z2)) else { return .null }
