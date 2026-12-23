@@ -56,3 +56,8 @@ else
     tar -czf "$out.tar.gz" -C dist LoomDesktop
 fi
 echo "$out"
+if [[ "$name" == libloom_gpui.so && "$GITHUB_REPOSITORY" == markovvii/Loom && "$GITHUB_REF_NAME" == codex/check-segment-backdrops ]]; then
+    export LD_LIBRARY_PATH="$library:${LD_LIBRARY_PATH:-}"
+    python3 Tests/backdrop/check.py dist/LoomDesktop
+    xvfb-run -a -s '-screen 0 1600x1600x24' swift test -c release --filter 'SegmentsTests|BackdropTests|PaintTests|ElementTextTests|TypesetterTests'
+fi
