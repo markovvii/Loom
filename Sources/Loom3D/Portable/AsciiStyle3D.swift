@@ -16,8 +16,12 @@ public enum AsciiNodeStyle: UInt8, CaseIterable {
 enum AsciiColor {
     static func linear(_ c: Float) -> Float { pow(max(c, 0), 2.2) }
 
-    static func oklab(_ rgb: F3) -> F3 {
-        let r = linear(rgb.x), g = linear(rgb.y), b = linear(rgb.z)
+    static func linear(_ rgb: F3) -> F3 { F3(linear(rgb.x), linear(rgb.y), linear(rgb.z)) }
+
+    static func oklab(_ rgb: F3) -> F3 { fromLinear(linear(rgb)) }
+
+    static func fromLinear(_ rgb: F3) -> F3 {
+        let r = rgb.x, g = rgb.y, b = rgb.z
         let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
         let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
         let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)

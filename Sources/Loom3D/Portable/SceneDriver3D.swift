@@ -9,6 +9,15 @@ public final class SceneDriver3D {
 
     let scene = Scene3DModel()
     private let raster = SceneRaster3D()
+    private var asciiConfig: Ascii3DConfig?
+    private var asciiPass: AsciiPass3D?
+    private var fogColor: UInt32 = 0
+    public var glyphMask: SceneGlyph3D? {
+        didSet {
+            asciiPass = nil
+            needsDraw = true
+        }
+    }
     private let tick: ((Double) -> Void)?
     private var primary = true
     private var handlers: Set<String> = []
@@ -96,12 +105,19 @@ public final class SceneDriver3D {
         scene.hasTerrainWork || !paused && (ticks && ticking || isLively || wantsPhysics)
     }
 
-    private var isLively: Bool { scene.moving || scene.tweening || scene.animatingModels || scene.swaying || stirred || !settled }
+    private var isLively: Bool {
+        scene.moving || scene.tweening || scene.animatingModels || scene.swaying || stirred || !settled || asciiAnimating
+    }
+
+    private var asciiAnimating: Bool {
+        guard glyphMask != nil, let asciiConfig, asciiConfig.animate else { return false }
+        return asciiConfig.animatesWithoutNodes || scene.hasAnimatedAsciiNodes
+    }
 
     public var ticks: Bool { primary && tick != nil }
-    public var pixels: [UInt8] { raster.pixels }
-    public var width: Int { raster.width }
-    public var height: Int { raster.height }
+    public var pixels: [UInt8] { asciiPass?.pixels ?? raster.pixels }
+    public var width: Int { asciiPass?.width ?? raster.width }
+    public var height: Int { asciiPass?.height ?? raster.height }
 
     public func sync(_ element: Element, primary: Bool = true) {
         if self.primary != primary {
@@ -134,12 +150,15 @@ public final class SceneDriver3D {
         camera = SceneCamera3D(fields?["camera"])
         if camera.follow != followed { looksAt = nil }
         view.background = Scene3DModel.color(fields?["background"], 0)
-        view.fogColor = Scene3DModel.rgb(fields?["fogColor"].map { Scene3DModel.color($0, 0xFFFF_FFFF) } ?? view.background)
+        fogColor = fields?["fogColor"].map { Scene3DModel.color($0, 0xFFFF_FFFF) } ?? view.background
+        view.fogColor = Scene3DModel.rgb(fogColor)
         view.fog = nil
         if let fog = fields?["fog"]?.asList, fog.count == 2 { view.fog = (Scene3DModel.float(fog[0], 10), Scene3DModel.float(fog[1], 40)) }
         view.triangles = scene.limits.triangles
         view.shadows = SceneShadows3D(fields)
         linear = fields?["linear"]?.isTruthy ?? false
+        asciiConfig = linear ? nil : Ascii3DConfig(fields?["ascii"])
+        if asciiConfig == nil { asciiPass = nil }
         scene.wind = Scene3DModel.wind(fields?["fields"] ?? .null)
         gravity = Scene3DModel.vec(fields?["gravity"], F3(0, -9.81, 0))
         budget.configure(fields, trust: scene.trust)
@@ -271,8 +290,9 @@ public final class SceneDriver3D {
 
     @discardableResult
     public func draw(width: Int, height: Int) -> Bool {
-        guard size.width >= 1, size.height >= 1 else { return false }
-        if width == raster.width, height == raster.height, !raster.pixels.isEmpty, !needsDraw { return false }
+        let allowed = 1...SceneRaster3D.maxSide
+        guard size.width >= 1, size.height >= 1, allowed.contains(width), allowed.contains(height) else { return false }
+        if width == self.width, height == self.height, !pixels.isEmpty, !needsDraw { return false }
         let start = DispatchTime.now().uptimeNanoseconds
         if needsUpdate { scene.update() }
         needsUpdate = false
@@ -280,7 +300,15 @@ public final class SceneDriver3D {
         look(after: unseen)
         unseen = 0
         needsDraw = false
-        guard raster.draw(scene, view, width: width, height: height) else { return false }
+        if let asciiConfig, let glyphMask {
+            let pass = asciiPass ?? AsciiPass3D()
+            let scale = min(Float(width) / Float(size.width), Float(height) / Float(size.height))
+            guard pass.draw(scene, view, raster, config: asciiConfig, fogColor: fogColor,
+                            width: width, height: height, scale: scale, mask: glyphMask) else { return false }
+            asciiPass = pass
+        } else {
+            guard raster.draw(scene, view, width: width, height: height) else { return false }
+        }
         drawMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         return true
     }
@@ -318,10 +346,11 @@ public final class SceneDriver3D {
 
     public func release() {
         raster.release()
+        asciiPass = nil
         needsDraw = true
     }
 
-    public var bufferBytes: Int { raster.bytes }
+    public var bufferBytes: Int { raster.bytes + (asciiPass?.bytes ?? 0) }
 
     private static func arguments(_ id: String, _ point: F3) -> [Value] {
         [.string(id), Scene3DModel.rounded(point.x), Scene3DModel.rounded(point.y), Scene3DModel.rounded(point.z)]

@@ -92,6 +92,7 @@ struct RasterFrame3D {
     var height = 0
     var clear = SIMD4<UInt8>(0, 0, 0, 0)
     var light = RasterLight3D()
+    var asciiSets: AsciiNodeSets?
     var vertices: [RasterVertex3D] = []
     var triangles: [RasterTriangle3D] = []
     var surfaces: [RasterSurface3D] = []
@@ -111,12 +112,15 @@ final class RasterLane3D {
     private var depth: [SIMD4<Float>] = []
     private var owner: [SIMD4<UInt32>] = []
     private(set) var pixels: [UInt8] = []
+    private(set) var ascii = AsciiBuffer3D()
 
-    var bytes: Int { (depth.capacity + owner.capacity) * 16 + pixels.capacity }
+    var bytes: Int { (depth.capacity + owner.capacity) * 16 + pixels.capacity + ascii.bytes }
 
-    func resize(width: Int, bands: Int) {
+    func resize(width: Int, bands: Int, ascii: Bool) {
         let area = width * Self.bandHeight
-        if depth.count != area {
+        if ascii {
+            self.ascii.resize(area: area, bands: bands)
+        } else if depth.count != area {
             depth = Array(repeating: .zero, count: area)
             owner = Array(repeating: .zero, count: area)
         }
@@ -124,6 +128,7 @@ final class RasterLane3D {
     }
 
     func draw(_ frame: RasterFrame3D, first: Int, step: Int) {
+        if frame.asciiSets != nil { return Self.drawAscii(frame, first: first, step: step, &ascii, &pixels) }
         var depth: [SIMD4<Float>] = [], owner: [SIMD4<UInt32>] = [], pixels: [UInt8] = []
         swap(&depth, &self.depth)
         swap(&owner, &self.owner)
@@ -166,12 +171,40 @@ final class RasterLane3D {
     @inline(__always)
     private static func narrow(_ edge: RasterEdge3D, _ y: Double, _ low: Double, _ high: Double, _ from: inout SIMD4<Int32>, _ to: inout SIMD4<Int32>) {
         for s in 0..<4 {
-            let line = y + Double(samplesY[s]), value = edge.start + edge.slope * line
-            switch edge.side {
-            case .left: from[s] = max(from[s], firstAfter(value - Double(samplesX[s]), low, high))
-            case .right: to[s] = min(to[s], firstAfter(value - Double(samplesX[s]), low, high) - 1)
-            case .open: if value <= 0 { to[s] = .min }
-            case .closed: if value < 0 { to[s] = .min }
+            narrow(edge, Double(samplesX[s]), y + Double(samplesY[s]), low, high, &from[s], &to[s])
+        }
+    }
+
+    @inline(__always)
+    private static func narrow(_ edge: RasterEdge3D, _ x: Double, _ y: Double, _ low: Double, _ high: Double, _ from: inout Int32, _ to: inout Int32) {
+        let value = edge.start + edge.slope * y
+        switch edge.side {
+        case .left: from = max(from, firstAfter(value - x, low, high))
+        case .right: to = min(to, firstAfter(value - x, low, high) - 1)
+        case .open: if value <= 0 { to = .min }
+        case .closed: if value < 0 { to = .min }
+        }
+    }
+
+    private static func coverCenter(_ t: RasterTriangle3D, _ id: UInt32, top: Int, bottom: Int, width: Int, _ buffer: inout AsciiBuffer3D, _ start: Int) {
+        let low = Double(t.minX), high = Double(t.maxX) + 1
+        let first = max(top, Int(t.minY)), end = min(bottom, Int(t.maxY) + 1)
+        guard first < end else { return }
+        for y in first..<end {
+            var from = t.minX, to = t.maxX
+            let line = Double(y) + 0.5
+            narrow(t.edges.0, 0.5, line, low, high, &from, &to)
+            narrow(t.edges.1, 0.5, line, low, high, &from, &to)
+            narrow(t.edges.2, 0.5, line, low, high, &from, &to)
+            guard from <= to else { continue }
+            let base = t.depth.x + t.depth.z * (Float(y - Int(t.minY)) + 0.5)
+            let row = (y - top) * width
+            for x in from...to {
+                let i = row + Int(x), z = base + t.depth.y * (Float(x - t.minX) + 0.5)
+                if z < buffer.depth[start + i] {
+                    buffer.depth[start + i] = max(0, z)
+                    buffer.owner[i] = id
+                }
             }
         }
     }
@@ -268,18 +301,65 @@ final class RasterLane3D {
         }
 
         @inline(__always)
-        private func shaded(_ frame: RasterFrame3D, _ x: Float, _ y: Float) -> SIMD4<UInt8> {
+        private func interpolate(_ x: Float, _ y: Float) -> (F4, F4) {
             var share = weight + weightX * x + weightY * y
             let sum = share.x + share.y + share.z
             share = sum > 0 ? share / sum : F4(repeating: 1 / 3)
-            let world = worldA * share.x + worldB * share.y + worldC * share.z
+            return (share, worldA * share.x + worldB * share.y + worldC * share.z)
+        }
+
+        @inline(__always)
+        private func shaded(_ frame: RasterFrame3D, _ x: Float, _ y: Float) -> SIMD4<UInt8> {
+            let (share, world) = interpolate(x, y)
             if isEven { return Self.bytes(frame.light.fogged(even, at: world)) }
-            let tint = colorA * share.x + colorB * share.y + colorC * share.z
             let normal = normalA * share.x + normalB * share.y + normalC * share.z
+            return lit(frame, share, world, normal)
+        }
+
+        mutating func asciiColor(_ frame: RasterFrame3D, _ next: UInt32, x: Int, y: Int, info: inout SIMD4<UInt8>) -> SIMD4<UInt8> {
+            guard next != 0 else {
+                info = AsciiBuffer3D.clear
+                return frame.clear
+            }
+            if next != id { load(frame, next) }
+            let (share, world) = interpolate(Float(x) - left, Float(y) - top)
+            let normal = normalA * share.x + normalB * share.y + normalC * share.z
+            info = AsciiBuffer3D.sample(surface, eye: frame.light.eye, world: world, normal: normal)
+            return lit(frame, share, world, normal)
+        }
+
+        @inline(__always)
+        private func lit(_ frame: RasterFrame3D, _ share: F4, _ world: F4, _ normal: F4) -> SIMD4<UInt8> {
+            let tint = colorA * share.x + colorB * share.y + colorC * share.z
             var base = tint
             if surface.texture >= 0 { base *= frame.textures[surface.texture].sample(uvA * share.x + uvB * share.y + uvC * share.z) }
             let lit = frame.light.color(surface, base: base, occlusion: tint.w, world: world, normal: isTurned ? -normal : normal)
             return Self.bytes(frame.light.fogged(lit, at: world))
+        }
+    }
+
+    private static func drawAscii(_ frame: RasterFrame3D, first: Int, step: Int, _ buffer: inout AsciiBuffer3D, _ pixels: inout [UInt8]) {
+        var start = 0
+        for band in stride(from: first, to: frame.bands.count, by: step) {
+            let top = band * bandHeight, bottom = min(frame.height, top + bandHeight)
+            let area = (bottom - top) * frame.width
+            for i in 0..<area {
+                buffer.depth[start + i] = 1
+                buffer.owner[i] = 0
+            }
+            for index in frame.bands[band] {
+                coverCenter(frame.triangles[Int(index)], index &+ 1, top: top, bottom: bottom, width: frame.width, &buffer, start)
+            }
+            var brush = Brush(clear: frame.clear)
+            for y in top..<bottom {
+                let row = (y - top) * frame.width
+                for x in 0..<frame.width {
+                    let i = start + row + x
+                    let color = brush.asciiColor(frame, buffer.owner[row + x], x: x, y: y, info: &buffer.info[i])
+                    put(color, &pixels, i * 4)
+                }
+            }
+            start += area
         }
     }
 

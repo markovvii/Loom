@@ -7,6 +7,8 @@ struct RasterSurface3D {
     private static let faintestHighlight: Float = -20
 
     var kind: UInt8
+    var asciiStyle: UInt8 = 0
+    var asciiSet: UInt8 = 0
     var metalness: Float = 0
     var gloss: Float = 0
     var shininess: Float = 0
@@ -17,8 +19,8 @@ struct RasterSurface3D {
     var casts = true
     var receives = true
 
-    init(material: UInt8, roughness: UInt8, metalness: UInt8) {
-        kind = material == SceneMaterialShader.kind ? 1 : material & 3
+    init(material: UInt8, roughness: UInt8, metalness: UInt8, ascii: Bool = false) {
+        kind = material == SceneMaterialShader.kind && !ascii ? 1 : material & 3
         let rough = Float(roughness) / 255
         self.metalness = Float(metalness) / 255
         gloss = 1 - rough

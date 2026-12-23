@@ -17,6 +17,7 @@ final class Scenes {
         init(_ element: Element, _ driver: SceneDriver3D) {
             self.element = element
             self.driver = driver
+            driver.glyphMask = SceneGlyphs.mask
         }
 
         func rest() {

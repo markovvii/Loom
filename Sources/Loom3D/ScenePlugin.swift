@@ -517,25 +517,7 @@ public final class LoomScenePlugin: LoomViewPlugin {
     }
 
     func asciiDetailRects() -> ([SIMD4<Float>], Int) {
-        var rects: [SIMD4<Float>] = []
-        var level = 2
-        for n in scene.nodes where n.hasBounds && n.shown && (n.asciiStyle == AsciiNodeStyle.heroDetail.rawValue || n.asciiStyle == AsciiNodeStyle.standardDetail.rawValue) {
-            var lo = SIMD2<Float>(repeating: .greatestFiniteMagnitude), hi = SIMD2<Float>(repeating: -.greatestFiniteMagnitude)
-            var visible = true
-            for corner in 0 ..< 8 {
-                let p = F3(corner & 1 == 0 ? n.lo.x : n.hi.x, corner & 2 == 0 ? n.lo.y : n.hi.y, corner & 4 == 0 ? n.lo.z : n.hi.z)
-                let c = viewProj * F4(p, 1)
-                guard c.w > 1e-3 else { visible = false; break }
-                let uv = SIMD2<Float>((c.x / c.w + 1) / 2, (1 - c.y / c.w) / 2)
-                lo = simd_min(lo, uv)
-                hi = simd_max(hi, uv)
-            }
-            guard visible, hi.x > 0, hi.y > 0, lo.x < 1, lo.y < 1 else { continue }
-            rects.append(SIMD4(lo.x, lo.y, hi.x, hi.y))
-            level = max(level, Int(n.asciiDetail))
-            if rects.count >= 32 { break }
-        }
-        return (rects, level)
+        scene.asciiDetailRects(viewProj)
     }
 
     var wantsClock: Bool {
