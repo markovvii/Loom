@@ -1,5 +1,6 @@
 import Foundation
 import LoomCore
+import LoomGame
 import LoomSIMD
 
 public final class SceneDriver3D {
@@ -9,6 +10,12 @@ public final class SceneDriver3D {
     let scene = Scene3DModel()
     private let raster = SceneRaster3D()
     private let tick: ((Double) -> Void)?
+    private var handlers: Set<String> = []
+    private var handle: (String, [Value]) -> Void = { _, _ in }
+    private var gravity = F3(0, -9.81, 0)
+    private var budget = LoomTickBudget()
+    private var physicsAwake = false
+    private(set) var physics: ScenePhysics?
     private weak var container: Element?
     private var spec = Value.null
     private var camera = SceneCamera3D()
@@ -30,7 +37,41 @@ public final class SceneDriver3D {
         self.tick = tick
         scene.trust = trust
         scene.limits = SceneLimits.forTrust(trust)
-        scene.allowsPhysics = false
+    }
+
+    public convenience init(trust: LoomTrust, handlers: Set<String>, handle: @escaping (String, [Value]) -> Void) {
+        self.init(trust: trust, tick: handlers.contains("tick") ? { handle("tick", [.double($0)]) } : nil)
+        self.handlers = handlers
+        self.handle = handle
+    }
+
+    deinit {
+        physics?.removeAll()
+    }
+
+    public static func installingPhysics(in libraries: LoomLibraries, for document: Document,
+                                         scenes: @escaping () -> [SceneDriver3D], redraw: @escaping () -> Void) -> LoomLibraries {
+        let names = document.functions.filter { ScenePhysics.actionNames.contains($0) || ScenePhysics.queryNames.contains($0) }
+        guard !names.isEmpty else { return libraries }
+        let result = LoomLibraries().merged(with: libraries)
+        func target(_ args: [Value]) -> SceneDriver3D? {
+            let drivers = scenes()
+            guard drivers.count > 1, let id = args.first?.asString, !id.isEmpty else { return drivers.first }
+            return drivers.first(where: { $0.scene.node(id) != nil }) ?? drivers.first
+        }
+        for name in names {
+            if ScenePhysics.actionNames.contains(name), result.function(name, kind: .action) != nil {
+                result.implementAction(name) { args, _ in
+                    if target(args)?.perform(name, args) == true { redraw() }
+                }
+            } else if ScenePhysics.queryNames.contains(name), result.function(name, kind: .pure) != nil {
+                result.implement(name) { args in
+                    guard let driver = target(args) else { return ScenePhysics.emptyQuery(name) }
+                    return driver.physics?.query(name, args, in: driver.scene) ?? ScenePhysics.emptyQuery(name)
+                }
+            }
+        }
+        return result
     }
 
     public static func applies(to document: Document) -> Bool {
@@ -38,12 +79,12 @@ public final class SceneDriver3D {
     }
 
     public var wantsClock: Bool {
-        scene.hasTerrainWork || !paused && (tick != nil && ticking || isLively)
+        scene.hasTerrainWork || !paused && (tick != nil && ticking || isLively || simulating)
     }
 
     private var isLively: Bool { scene.moving || scene.tweening || scene.animatingModels || scene.swaying || stirred || !settled }
 
-    public var ticks: Bool { tick != nil }
+    public var ticks: Bool { tick != nil || handlers.contains("fixedTick") }
     public var pixels: [UInt8] { raster.pixels }
     public var width: Int { raster.width }
     public var height: Int { raster.height }
@@ -58,6 +99,7 @@ public final class SceneDriver3D {
         if changed { configure(element.style.scene3d) }
         if scene.sync(element) { (needsUpdate, needsDraw, changed) = (true, true, true) }
         if scene.hasPendingModels, scene.refreshPendingModels() { (needsUpdate, needsDraw, changed) = (true, true, true) }
+        syncPhysics()
         if scene.batchesDirty { scene.rebuildBatches() }
         if changed, !scene.swayNodes.isEmpty { stirred = true }
         if element.frame.size != size {
@@ -67,6 +109,7 @@ public final class SceneDriver3D {
     }
 
     private func configure(_ value: Value) {
+        let previousFields = spec.asRecord?["fields"] ?? .null
         spec = value
         let fields = value.asRecord, followed = camera.follow
         camera = SceneCamera3D(fields?["camera"])
@@ -77,12 +120,81 @@ public final class SceneDriver3D {
         if let fog = fields?["fog"]?.asList, fog.count == 2 { view.fog = (Scene3DModel.float(fog[0], 10), Scene3DModel.float(fog[1], 40)) }
         view.triangles = scene.limits.triangles
         scene.wind = Scene3DModel.wind(fields?["fields"] ?? .null)
+        gravity = Scene3DModel.vec(fields?["gravity"], F3(0, -9.81, 0))
+        budget.configure(fields, trust: scene.trust)
+        if let physics {
+            configurePhysics(physics)
+            if previousFields != (fields?["fields"] ?? .null) { physics.wakeAll() }
+            physicsAwake = !physics.sleeping
+        }
         paused = fields?["paused"]?.isTruthy ?? false
         let ticked = ticking
         ticking = fields?["ticks"]?.isTruthy ?? true
         if ticking, !ticked { lastTick = scene.time }
         hoverPaused = fields?["hoverPaused"]?.isTruthy ?? false
         needsDraw = true
+    }
+
+    private var fixedTicks: Bool { handlers.contains("fixedTick") && !budget.frozen }
+
+    private var simulating: Bool {
+        guard let physics, !physics.clock.paused, physics.clock.timeScale > 0, !physics.world.watchdog.paused else { return false }
+        return !physics.sleeping || physics.followers > 0 || fixedTicks || !physics.navAgents.isEmpty
+    }
+
+    private func configurePhysics(_ ph: ScenePhysics) {
+        let fields = spec.asRecord
+        ph.applyTiming(fields, trust: scene.trust, fixedTicking: fixedTicks, ticksPerSecond: scene.limits.ticksPerSecond)
+        ph.fields = LoomPhysicsField.parse(fields?["fields"] ?? .null, dimensions: 3)
+        let seed = fields?["seed"]?.asDouble ?? 1
+        ph.seed = seed.isFinite ? UInt64(max(1, min(abs(seed), 9_007_199_254_740_991))) : 1
+        ph.setGravity(gravity)
+        ph.resume()
+    }
+
+    private func syncPhysics() {
+        guard scene.bodiesChanged || (fixedTicks && physics == nil) else { return }
+        scene.bodiesChanged = false
+        if physics == nil {
+            guard scene.hasBodies || fixedTicks else { return }
+            let ph = ScenePhysics(trust: scene.trust, gravity: gravity, handlers: handlers)
+            configurePhysics(ph)
+            if fixedTicks {
+                ph.fixedTick = { [weak self, weak ph] in
+                    guard let self, let ph, self.fixedTicks else { return }
+                    let start = DispatchTime.now().uptimeNanoseconds
+                    self.handle("fixedTick", [.double(Double(min(ph.tickEvery, ph.clock.hz)) / Double(ph.clock.hz))])
+                    let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+                    if self.budget.record(ms), self.handlers.contains("budget3d") {
+                        ph.notes.append(("budget3d", [.string(self.budget.diagnostic)]))
+                    }
+                }
+            }
+            physics = ph
+        }
+        guard let physics else { return }
+        scene.update()
+        physics.sync(scene)
+        physicsAwake = !physics.sleeping
+    }
+
+    private func physicsEvents() {
+        guard let physics else { return }
+        physics.dispatchEvents(in: scene, handle)
+        if physicsAwake && physics.sleeping && handlers.contains("settle3d") {
+            physicsAwake = false
+            handle("settle3d", [])
+        }
+        physicsAwake = !physics.sleeping
+    }
+
+    @discardableResult
+    func perform(_ name: String, _ args: [Value]) -> Bool {
+        guard let effect = physics?.applyBodyCommand(name, args, in: scene, gravity: &gravity) else { return false }
+        physicsAwake = effect.awake
+        needsUpdate = true
+        needsDraw = true
+        return true
     }
 
     public func advance(_ elapsed: Double) {
@@ -93,10 +205,16 @@ public final class SceneDriver3D {
         scene.time += step
         unseen += step
         if step > 0 { stirred = false }
+        if simulating, let physics {
+            physicsAwake = !physics.sleeping
+            if physics.advance(step) { needsDraw = true }
+        }
         scene.update(dt: Float(step))
+        if let physics, physics.staticTweens > 0 { physics.placeStaticTweens() }
         scene.modelEvents.removeAll(keepingCapacity: true)
         needsUpdate = false
         needsDraw = needsDraw || isLively
+        defer { physicsEvents() }
         guard ticking, let tick else { return }
         let rate = scene.limits.ticksPerSecond, passed = scene.time - lastTick
         guard rate <= 0 || passed >= 1 / rate * 0.999 else { return }
@@ -105,7 +223,9 @@ public final class SceneDriver3D {
     }
 
     private func mesh() {
-        guard scene.prepareTerrainHeights() else { return }
+        let ready = scene.prepareTerrainHeights()
+        syncPhysics()
+        guard ready else { return }
         scene.buildTerrainChunks()
         (needsUpdate, needsDraw) = (true, true)
     }

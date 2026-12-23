@@ -64,10 +64,16 @@ final class Scenes {
         shown.indices.contains(index) ? (shown[index].driver.width, shown[index].driver.height, shown[index].driver.pixels) : nil
     }
 
+    func install(in libraries: LoomLibraries) -> LoomLibraries {
+        SceneDriver3D.installingPhysics(in: libraries, for: screen.document, scenes: { [weak self] in
+            self?.shown.map(\.driver) ?? []
+        }, redraw: { loom_host_redraw() })
+    }
+
     private func driver(isMain: Bool) -> SceneDriver3D {
-        guard isMain, handlers.contains("tick") else { return SceneDriver3D(trust: screen.runtime.trust) }
-        return SceneDriver3D(trust: screen.runtime.trust) { [weak screen] step in
-            _ = screen?.runtime.handle("tick", [.double(step)])
+        let names = isMain ? handlers : handlers.subtracting(["tick", "fixedTick"])
+        return SceneDriver3D(trust: screen.runtime.trust, handlers: names) { [weak screen] name, args in
+            _ = screen?.runtime.handle(name, args)
         }
     }
 
@@ -78,8 +84,8 @@ final class Scenes {
         }
         if found.isEmpty, screen.runtime.root.kind == .scene3D { found = [screen.runtime.root] }
         shown = found.enumerated().map { index, element in
-            let isMain = index == 0 && handlers.contains("tick")
-            return shown.first { $0.element === element && $0.driver.ticks == isMain } ?? Shown(element, driver(isMain: index == 0))
+            let main = index == 0 && (handlers.contains("tick") || handlers.contains("fixedTick"))
+            return shown.first { $0.element === element && $0.driver.ticks == main } ?? Shown(element, driver(isMain: index == 0))
         }
         for (scene, element) in zip(shown, found) { scene.driver.sync(element) }
     }
