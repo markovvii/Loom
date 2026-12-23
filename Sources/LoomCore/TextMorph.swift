@@ -49,8 +49,6 @@ public struct LoomTextMorph {
         let to: Pose
         let move: LoomAnimationTiming
         let fade: LoomAnimationTiming
-
-        func pose(after seconds: Double) -> Pose { from.mixed(to, move: move.progress(at: seconds), fade: fade.progress(at: seconds)) }
     }
 
     public static var maxLetters: Int { 600 }
@@ -113,10 +111,18 @@ public struct LoomTextMorph {
     public func isRunning(at time: Double) -> Bool { time < start + duration }
 
     public func steps(at time: Double) -> [Step] {
-        tracks.compactMap { track in
-            let pose = track.pose(after: time - start)
-            return pose.opacity > 0 ? Step(letter: track.letter, isNew: track.isNew, pose: pose) : nil
+        let elapsed = time - start
+        var steps: [Step] = []
+        steps.reserveCapacity(tracks.count)
+        var move = 0.0, fade = 0.0
+        for i in tracks.indices {
+            let track = tracks[i]
+            if i == 0 || track.move != tracks[i - 1].move { move = track.move.progress(at: elapsed) }
+            if i == 0 || track.fade != tracks[i - 1].fade { fade = track.fade.progress(at: elapsed) }
+            let pose = track.from.mixed(track.to, move: move, fade: fade)
+            if pose.opacity > 0 { steps.append(Step(letter: track.letter, isNew: track.isNew, pose: pose)) }
         }
+        return steps
     }
 }
 
