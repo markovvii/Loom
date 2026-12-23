@@ -531,18 +531,19 @@ final class Painter {
     private func paint(_ e: Element, _ look: Look, _ shown: Moving?, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, resting: Affine, _ visible: Area) {
         let leaf = !e.hasChildren
         var paintBorder: (() -> Void)?
+        var blurred = false
         var plainBorder: (width: Double, ink: Ink)?
         var surface = c
         surface.blend = c.frame == nil && c.mixing !== e ? look.blend : nil
         switch look.surface {
-        case _ where shown != nil: paintBorder = box(e, surface, bounds, radii, shown, resting: resting, in: visible)
+        case _ where shown != nil: paintBorder = box(e, surface, bounds, radii, shown, resting: resting, in: visible, blurred: &blurred)
         case .none: break
         case let .plain(ink, border, line):
             surface.fill(bounds, radii, ink)
             if border > 0 { plainBorder = (border, line) }
-        case .custom: paintBorder = box(e, surface, bounds, radii, resting: resting, in: visible)
+        case .custom: paintBorder = box(e, surface, bounds, radii, resting: resting, in: visible, blurred: &blurred)
         }
-        if look.draws { content(e, look, c, shown == nil ? bounds : contentBounds(e, bounds), shown.flatMap { Self.stretches(e) ? $0.padding : nil } ?? look.padding, radii, visible, shown) }
+        if look.draws { content(e, look, c, shown == nil ? bounds : contentBounds(e, bounds), shown.flatMap { Self.stretches(e) ? $0.padding : nil } ?? look.padding, radii, visible, shown, blurred: blurred) }
         if look.hasParticleOverlay {
             if look.bounded {
                 c.clipping(bounds, radii) { particleOverlay(e, $0, bounds) }
@@ -823,7 +824,7 @@ final class Painter {
         }
     }
 
-    private func box(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, _ shown: Moving? = nil, resting: Affine, in visible: Area) -> (() -> Void)? {
+    private func box(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, _ shown: Moving? = nil, resting: Affine, in visible: Area, blurred: inout Bool) -> (() -> Void)? {
         let s = e.style
         if e.kind == .searchField, s.stripWheel { return nil }
         let radii = boxRadii(e, bounds, radii)
@@ -861,7 +862,7 @@ final class Painter {
             if let ink, stencil == nil { c.fill(bounds, radii, ink) }
             BakedGlass(backdrop, palette, corner: Double(s.cornerRadius), size: bounds.size).paint(c, bounds)
         } else if s.backdrop != .null, isFlat {
-            let blurred = Backdrop(s.backdrop, palette).map { c.backdrop($0, bounds, radii) } ?? false
+            blurred = Backdrop(s.backdrop, palette).map { c.backdrop($0, bounds, radii) } ?? false
             if !blurred, backdrop != .null { surface(backdrop, c, bounds, radii) }
         }
         if let ink, let mask = s.mask.fields, let id = stencil {
@@ -1043,7 +1044,7 @@ final class Painter {
         loom_path_stroke((shown?.edge.ink ?? palette.ink(s.borderColor, "separator")).faded(c.alpha).packed, Float(border * c.t.magnitude), UInt32(LoomStrokeCap(named: s.lineCap).rawValue), UInt32(LoomStrokeJoin(named: s.lineJoin).rawValue))
     }
 
-    private func content(_ e: Element, _ look: Look, _ c: Canvas, _ bounds: CGRect, _ padding: Insets, _ radii: Radii, _ visible: Area, _ shown: Moving?) {
+    private func content(_ e: Element, _ look: Look, _ c: Canvas, _ bounds: CGRect, _ padding: Insets, _ radii: Radii, _ visible: Area, _ shown: Moving?, blurred: Bool) {
         let s = e.style
         let inner = CGRect(x: padding.leading, y: padding.top, width: max(0, bounds.width - padding.horizontal), height: max(0, bounds.height - padding.top - padding.bottom))
         switch e.kind {
@@ -1060,7 +1061,7 @@ final class Painter {
         case .media: media(e, c, inner, radii)
         case .divider: divider(e, c, inner, shown?.dividerInk)
         case .toggle: toggle(e, look, c, bounds)
-        case .segments: if !drawGlassSegments(e, c) { segments(e, c) }
+        case .segments: if !drawGlassSegments(e, c) { segments(e, c, blurred: blurred) }
         case .slider where SeekBar.isLinear(e): linear(e, look, c, bounds, visible)
         case .slider: slider(e, c, e.style.vertical ? bounds : inner)
         case .stepSlider: steps(e, c)
