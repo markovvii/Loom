@@ -1,0 +1,257 @@
+diff --git a/Devkit/desktop/Sources/LoomDesktop/Look.swift b/Devkit/desktop/Sources/LoomDesktop/Look.swift
+index 5e7a4016..4b131e0b 100644
+--- a/Devkit/desktop/Sources/LoomDesktop/Look.swift
++++ b/Devkit/desktop/Sources/LoomDesktop/Look.swift
+@@ -127,7 +127,7 @@ final class Look {
+             return text
+         }
+         let made = Text(e, type, width: width, ink: ink)
+-        text = made.content.marks.contains { $0.image != nil || $0.spoiler } ? nil : made
++        text = made.content.pictures.isEmpty && !made.content.hasSpoilers ? made : nil
+         return made
+     }
+ }
+diff --git a/Devkit/desktop/Sources/LoomDesktop/Typesetter.swift b/Devkit/desktop/Sources/LoomDesktop/Typesetter.swift
+index f6a87152..26a1d3e3 100644
+--- a/Devkit/desktop/Sources/LoomDesktop/Typesetter.swift
++++ b/Devkit/desktop/Sources/LoomDesktop/Typesetter.swift
+@@ -265,6 +265,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
+         var lineHeight: Double?
+         var base: Face?
+         var secret = false
++        var hasSpoilers = false
+     }
+ 
+     var palette: Palette { didSet { generation += 1 } }
+@@ -388,7 +389,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
+             return known
+         }
+         let made = ElementText(e, build(e, drawing: drawing, ink: ink), generation: generation), content = made.content
+-        if ink == nil, e.kind == .text, !content.secret, !content.marks.contains(where: \.spoiler), content.pictures.allSatisfy(holds) { e.textLayout = made }
++        if ink == nil, e.kind == .text, !content.secret, !content.hasSpoilers, content.pictures.allSatisfy(holds) { e.textLayout = made }
+         return made
+     }
+ 
+@@ -443,6 +444,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
+         let ascii = bytes.count == length
+         var source: [UInt16] = []
+         var spans: [Span] = [], marks: [Mark] = [], backgrounds: [LoomSpanBackground<Ink>] = [], pictures: [(name: String, size: CGSize?)] = []
++        var hasSpoilers = false
+         var offset = 0
+         for run in rich.runs where run.location >= 0 && run.length >= 0 && run.location + run.length <= length {
+             let piece: String
+@@ -477,7 +479,10 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
+                 mark.height = own.map { Double($0.height) }
+                 span.attachment = own.map { Double($0.width) } ?? (face.size * 1.25).rounded(.up)
+             }
+-            if run.spoiler { span.ink = span.ink.faded(mark.shown) }
++            if run.spoiler {
++                hasSpoilers = true
++                span.ink = span.ink.faded(mark.shown)
++            }
+             if let ink = run.background.map({ palette.ink($0, "surface") }), ink.a > 0 {
+                 let metrics = shaper.metrics(face), range = NSRange(location: offset, length: piece.utf8.count)
+                 let background = LoomSpanBackground(run, range: range, color: ink.faded(mark.shown), ascent: CGFloat(metrics.ascent), descent: CGFloat(metrics.descent))
+@@ -489,7 +494,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
+             offset += piece.utf8.count
+             spans.append(span)
+         }
+-        return Content(spans: spans, marks: marks, backgrounds: backgrounds, quotes: quoted(rich, spec), pictures: pictures)
++        return Content(spans: spans, marks: marks, backgrounds: backgrounds, quotes: quoted(rich, spec), pictures: pictures, hasSpoilers: hasSpoilers)
+     }
+ 
+     func block(_ e: Element, content: Content, width: CGFloat) -> TextBlock {
+diff --git a/Devkit/gpui/src/desktop/media.rs b/Devkit/gpui/src/desktop/media.rs
+index d301ef78..a53dd271 100644
+--- a/Devkit/gpui/src/desktop/media.rs
++++ b/Devkit/gpui/src/desktop/media.rs
+@@ -204,6 +204,7 @@ impl Media {
+ struct Store {
+     generation: u64,
+     vacant: Vec<u32>,
++    hosted_frames: Vec<u32>,
+     items: Vec<Media>,
+     paths: HashMap<String, u32>,
+     retired: Vec<Arc<RenderImage>>,
+@@ -259,12 +260,17 @@ pub fn count() -> u32 {
+ #[cfg(test)]
+ pub fn cpu_bytes() -> usize {
+     STORE.with_borrow(|s| {
++        let mut counted = HashSet::new();
+         s.items.iter().fold(0, |sum, media| {
+             let Some(pixmap) = &media.pixels else { return sum };
++            let original = match &pixmap.data {
++                PixmapData::Rgba(_) => 1,
++                PixmapData::Shared { image, .. } => usize::from(counted.insert(image.id)),
++            };
+             let copies = media.prepared.values().filter(|image| {
+                 !matches!(&pixmap.data, PixmapData::Shared { image: original, .. } if Arc::ptr_eq(original, image))
+             }).count();
+-            sum + crate::budget::pixmap_bytes(pixmap.width, pixmap.height) * (1 + copies)
++            sum + crate::budget::pixmap_bytes(pixmap.width, pixmap.height) * (original + copies)
+         })
+     })
+ }
+@@ -280,6 +286,7 @@ pub fn reset() {
+             }
+         }
+         s.vacant.clear();
++        s.hosted_frames.clear();
+         s.paths.clear();
+         s.retired.clear();
+     });
+diff --git a/Devkit/gpui/src/desktop/media/hosted.rs b/Devkit/gpui/src/desktop/media/hosted.rs
+index ae0a5117..2c6bacf5 100644
+--- a/Devkit/gpui/src/desktop/media/hosted.rs
++++ b/Devkit/gpui/src/desktop/media/hosted.rs
+@@ -1,13 +1,33 @@
+-use super::{Media, Pixmap, STORE};
++use super::{Media, Pixmap, PixmapData, STORE, pixels};
+ use safer_ffi::{prelude::*, slice};
+ 
+ pub const HANDLE: u64 = u64::MAX;
+ const MAX_SIDE: u32 = 2048;
++const FRAME_SLOTS: usize = 4096;
++const SAMPLE_BYTES: usize = 16 * 1024;
+ 
+ fn hosted(items: &mut [Media], id: u32) -> Option<&mut Media> {
+     items.get_mut(id.wrapping_sub(1) as usize).filter(|media| media.handle == HANDLE)
+ }
+ 
++fn matching_frame(source: &mut Pixmap, width: u32, height: u32, rgba: &[u8]) -> Option<Pixmap> {
++    if source.width != width || source.height != height {
++        return None;
++    }
++    let matches = match &source.data {
++        PixmapData::Rgba(bytes) => bytes == rgba,
++        PixmapData::Shared { image, translucent: false } => image.as_bytes(0)?.as_chunks::<4>().0.iter()
++            .zip(rgba.as_chunks::<4>().0)
++            .all(|(&[b, g, r, a], pixel)| [r, g, b, a] == *pixel),
++        PixmapData::Shared { translucent: true, .. } => false,
++    };
++    if !matches || !rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255 || *pixel == [0; 4]) {
++        return None;
++    }
++    let image = source.neutral()?;
++    Some(Pixmap { width, height, data: PixmapData::Shared { image, translucent: false } })
++}
++
+ #[ffi_export]
+ pub fn loom_image_create() -> u32 {
+     STORE.with_borrow_mut(|s| {
+@@ -30,8 +50,21 @@ pub fn loom_image_push(id: u32, width: u32, height: u32, rgba: Option<slice::Ref
+     }
+     STORE.with_borrow_mut(|s| {
+         let Some(media) = hosted(&mut s.items, id) else { return false };
++        let rgba = rgba.as_slice();
++        let shared = if media.pixels.is_none() {
++            s.hosted_frames.resize(FRAME_SLOTS, 0);
++            let skip = rgba.len().saturating_sub(SAMPLE_BYTES) / 2;
++            let slot = pixels::hash_key(width, 255, &rgba[skip..rgba.len() - skip]) as usize % FRAME_SLOTS;
++            let previous = std::mem::replace(&mut s.hosted_frames[slot], id);
++            hosted(&mut s.items, previous)
++                .and_then(|media| media.pixels.as_mut())
++                .and_then(|source| matching_frame(source, width, height, rgba))
++        } else {
++            None
++        };
++        let media = &mut s.items[id as usize - 1];
+         media.size = (width, height);
+-        media.pixels = Some(Pixmap::from_rgba(width, height, rgba.to_vec()));
++        media.pixels = Some(shared.unwrap_or_else(|| Pixmap::from_rgba(width, height, rgba.to_vec())));
+         media.tick += 1;
+         media.reduced = None;
+         media.reducing = false;
+@@ -56,7 +89,8 @@ pub fn loom_image_close(id: u32) {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{super::{loom_image_height, loom_image_state, loom_image_width, reset, tests::exclusive}, *};
++    use super::{super::{cpu_bytes, loom_image_height, loom_image_state, loom_image_width, prepare, reset, tests::exclusive}, *};
++    use std::sync::Arc;
+ 
+     fn push(id: u32, width: u32, height: u32, rgba: &[u8]) -> bool {
+         loom_image_push(id, width, height, Some(rgba.into()))
+@@ -66,6 +100,69 @@ mod tests {
+         STORE.with_borrow_mut(|s| s.items[id as usize - 1].pixels.as_mut()?.neutral()?.as_bytes(0).map(<[u8]>::to_vec))
+     }
+ 
++    #[test]
++    fn equal_frames_share_storage_before_paint_and_keep_independent_lifetimes() {
++        let _guard = exclusive();
++        reset();
++        let [first, second, third] = [0; 3].map(|_| loom_image_create());
++        let rgba = [17, 33, 99, 255, 0, 0, 0, 0];
++        for id in [first, second, third] {
++            assert!(push(id, 2, 1, &rgba));
++            assert_eq!(cpu_bytes(), rgba.len());
++        }
++        let storage = STORE.with_borrow_mut(|s| {
++            let pixels = s.items[0].pixels.as_mut().unwrap();
++            let image = prepare(pixels, 0, 255).unwrap();
++            let tint = prepare(pixels, 0x123456ff, 255).unwrap();
++            assert_eq!(tint.as_bytes(0).unwrap(), [86, 52, 18, 255, 0, 0, 0, 0]);
++            Arc::downgrade(&image)
++        });
++        assert!(push(first, 1, 1, &[1, 2, 3, 255]));
++        assert_eq!(cpu_bytes(), rgba.len() + 4);
++        loom_image_close(third);
++        let replacement = loom_image_create();
++        assert_eq!(replacement, third);
++        assert!(push(replacement, 2, 1, &[19, 33, 99, 255, 0, 0, 0, 0]));
++        assert_eq!(shown(replacement).unwrap(), [99, 33, 19, 255, 0, 0, 0, 0]);
++        assert_eq!(shown(second).unwrap(), [99, 33, 17, 255, 0, 0, 0, 0]);
++        assert!(storage.upgrade().is_some());
++        loom_image_close(second);
++        assert!(storage.upgrade().is_none());
++        assert_eq!(shown(first).unwrap(), [3, 2, 1, 255]);
++        reset();
++    }
++
++    #[test]
++    fn a_matching_slot_requires_the_same_size_and_every_pixel() {
++        let rgba = [1, 2, 3, 255, 4, 5, 6, 255];
++        let mut frame = Pixmap::from_rgba(2, 1, rgba.to_vec());
++        let mut other = rgba;
++        other[6] += 1;
++        assert!(matching_frame(&mut frame, 1, 2, &rgba).is_none());
++        assert!(matching_frame(&mut frame, 2, 1, &other).is_none());
++        assert!(matching_frame(&mut frame, 2, 1, &rgba).is_some());
++        assert!(matching_frame(&mut frame, 2, 1, &other).is_none());
++        assert!(matching_frame(&mut frame, 2, 1, &rgba).is_some());
++    }
++
++    #[test]
++    fn matching_translucent_uploads_preserve_premultiplied_channels_until_drawn() {
++        let _guard = exclusive();
++        reset();
++        let [first, second] = [0; 2].map(|_| loom_image_create());
++        let rgba = [50, 25, 11, 101];
++        assert!(push(first, 1, 1, &rgba));
++        assert!(push(second, 1, 1, &rgba));
++        STORE.with_borrow_mut(|s| {
++            for media in &mut s.items {
++                let pixels = media.pixels.as_mut().unwrap();
++                assert!(matches!(&pixels.data, PixmapData::Rgba(bytes) if bytes.as_slice() == rgba));
++                assert_eq!(prepare(pixels, 0, 255).unwrap().as_bytes(0).unwrap(), [28, 63, 126, 101]);
++            }
++        });
++        reset();
++    }
++
+     #[test]
+     fn a_host_picture_keeps_its_id_while_its_pixels_change() {
+         let _guard = exclusive();
+diff --git a/Devkit/gpui/src/desktop/media/pixels.rs b/Devkit/gpui/src/desktop/media/pixels.rs
+index 46bcee5d..042a3d92 100644
+--- a/Devkit/gpui/src/desktop/media/pixels.rs
++++ b/Devkit/gpui/src/desktop/media/pixels.rs
+@@ -8,7 +8,7 @@ const MAX_BYTES: usize = 1 << 16;
+ 
+ /// Fast multiply-rotate hash over 8-byte words for app-produced pixel buffers.
+ /// Bucket lookups always verify exact `(width, opacity, bgra)` equality.
+-fn hash_key(width: u32, opacity: u8, bgra: &[u8]) -> u64 {
++pub(super) fn hash_key(width: u32, opacity: u8, bgra: &[u8]) -> u64 {
+     const K: u64 = 0x517c_c1b7_2722_0a95;
+     let mut h = ((u64::from(width) << 8) | u64::from(opacity)).wrapping_mul(K);
+     let (words, tail) = bgra.as_chunks::<8>();

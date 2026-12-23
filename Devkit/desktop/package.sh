@@ -56,3 +56,36 @@ else
     tar -czf "$out.tar.gz" -C dist LoomDesktop
 fi
 echo "$out"
+
+if [[ "$name" == libloom_gpui.so && "${GITHUB_REPOSITORY:-}" == markovvii/Loom && "${GITHUB_REF_NAME:-}" == codex/check-hosted-frames ]]; then
+    work=$(mktemp -d)
+    cp -R "$out" "$work/both"
+    (cd ../.. && git apply -R Devkit/desktop/comparison.diff)
+    baseline=$(
+        cd ../gpui
+        cargo rustc --release --locked --lib --crate-type cdylib --features "$features" \
+            --message-format=json-render-diagnostics ${link[@]+"${link[@]}"} |
+            python3 ../desktop/package-library.py "$name"
+    )
+    swift build -c release --static-swift-stdlib
+    cp -R "$work/both" "$work/base"
+    cp "$baseline/$name" "$work/base/"
+    cp "$products/LoomDesktop" "$work/base/"
+    cp -R "$work/base" "$work/stickers"
+    cp -R "$work/base" "$work/emoji"
+    cp "$work/both/$name" "$work/stickers/"
+    cp "$work/both/LoomDesktop" "$work/emoji/"
+    (cd ../.. && git apply Devkit/desktop/comparison.diff && git diff --exit-code -- Devkit/desktop/Sources Devkit/gpui/src)
+    for dir in "$work"/{base,both,emoji,stickers};do
+        LD_LIBRARY_PATH="$dir" ldd "$dir/LoomDesktop"|grep "libloom_gpui.so => $dir/"
+        sha256sum "$dir/LoomDesktop" "$dir/$name"
+    done
+    result=0
+    export LD_LIBRARY_PATH="$work/both"
+    xvfb-run -a -s '-screen 0 1600x1600x24' python3 compare-frames.py "$work" || result=$?
+    cp "$work/both/$name" "$library/"
+    (cd ../gpui && cargo test --release --lib --locked --features "$features" desktop::media:: -- --test-threads=1) || result=$?
+    xvfb-run -a -s '-screen 0 1600x1600x24' swift test -c release --filter 'PaintTests|SpanStyleTests|InlineImageLinesTests|DustTests|ContentTransitionTests|StateContentTests|TypesetterTests|ElementTextTests' || result=$?
+    exit "$result"
+fi
+

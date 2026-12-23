@@ -8,7 +8,7 @@ const MAX_BYTES: usize = 1 << 16;
 
 /// Fast multiply-rotate hash over 8-byte words for app-produced pixel buffers.
 /// Bucket lookups always verify exact `(width, opacity, bgra)` equality.
-fn hash_key(width: u32, opacity: u8, bgra: &[u8]) -> u64 {
+pub(super) fn hash_key(width: u32, opacity: u8, bgra: &[u8]) -> u64 {
     const K: u64 = 0x517c_c1b7_2722_0a95;
     let mut h = ((u64::from(width) << 8) | u64::from(opacity)).wrapping_mul(K);
     let (words, tail) = bgra.as_chunks::<8>();
