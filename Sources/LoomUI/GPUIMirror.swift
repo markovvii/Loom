@@ -782,11 +782,18 @@ final class GPUIMirror {
             grouped(opacity) { children(of: node, sublayers: sublayers) }
             return
         }
-        guard needsPush(node) || node.state.animatesTransform && !sublayers.isEmpty else {
+        let pushed: (transform: CGAffineTransform, space: GPUIMirrorSpace)?
+        if needsPush(node) || node.state.animatesTransform && !sublayers.isEmpty {
+            pushed = node.space.pushed()
+        } else if !sublayers.isEmpty, node.state.geometry.anchor == .zero, let parent = node.state.parent, parent.masksToBounds,
+                  (parent.layer as? ScrollLayer)?.content === node.layer, !node.state.isAnimated,
+                  let scroll = node.space.scrolling(scale: scale) {
+            pushed = scroll
+        } else {
             return masked(node, opacity: opacity, sublayers: sublayers)
         }
         node.state.pushesTransform = true
-        guard let pushed = node.space.pushed() else { return }
+        guard let pushed else { return }
         node.space = pushed.space
         let outer = extent
         extent = .null

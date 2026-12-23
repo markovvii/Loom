@@ -303,6 +303,85 @@ final class GPUIMirrorReuseTests: XCTestCase {
         }
     }
 
+    func testScrollingKeepsVisiblePicturesAndSendsOneTranslation() throws {
+        let root = makeRoot()
+        let scroll = ScrollLayer()
+        scroll.frame = CGRect(x: 10, y: 10, width: 180, height: 140)
+        scroll.contentsScale = 2
+        scroll.showsIndicator = false
+        root.addSublayer(scroll)
+        let icon = try picture(0.4)
+        for index in 0 ..< 8 {
+            box(CGRect(x: 6, y: CGFloat(30 + index * 14), width: 10, height: 10), nil, in: scroll.content).contents = icon
+        }
+        let mirror = GPUIMirror()
+        func move(_ offset: CGFloat) -> [[UInt8]] {
+            scroll.apply(offset: CGPoint(x: 0, y: offset), contentSize: CGSize(width: 180, height: 900))
+            CATransaction.flush()
+            return records(mirror.frame(root: root, size: size, scale: 2, time: 1).data)
+        }
+        XCTAssertEqual(move(20).filter { $0[0] == 5 }.count, 8)
+        let shifted = move(21.5)
+        XCTAssertEqual(shifted.filter { $0[0] == 11 }.count, 1)
+        XCTAssertTrue(shifted.contains { $0[0] == 32 && word($0, 20) >= 8 })
+        XCTAssertFalse(shifted.contains { $0[0] == 5 || $0[0] == 13 })
+    }
+
+    func testScrollContentMatchesOrdinaryLayersAcrossClipEdgesAndChanges() {
+        let root = makeRoot(), reference = makeRoot()
+        let scroll = ScrollLayer()
+        scroll.frame = CGRect(x: 10, y: 10, width: 180, height: 140)
+        scroll.showsIndicator = false
+        root.addSublayer(scroll)
+        let viewport = box(scroll.frame, nil, in: reference)
+        viewport.masksToBounds = true
+        let content = box(.zero, nil, in: viewport)
+        content.anchorPoint = .zero
+        for layer in [scroll.content, content] {
+            layer.bounds = CGRect(x: 0, y: 0, width: 320, height: 10_000_000)
+            for y in [12.0, 72, 152, 2064, 300_024, 300_112, 4_194_304.25, 9_000_020] {
+                box(CGRect(x: 35, y: CGFloat(y), width: 64, height: 20), color(1, 0, 0), in: layer)
+            }
+        }
+        func rows(_ items: [GPUIItem]) -> [CGRect] {
+            var transform = CGAffineTransform.identity
+            var rects: [CGRect] = []
+            for item in items {
+                switch item {
+                case let .pushTransform(value): transform = value
+                case .popTransform: transform = .identity
+                case let .quad(quad) where quad.rect.width == 64:
+                    var rect = quad.rect
+                    rect.origin.y = CGFloat(Float(rect.origin.y))
+                    rects.append(rect.applying(transform))
+                default: break
+                }
+            }
+            return rects
+        }
+        let mirror = GPUIMirror()
+        for offset in [0.0, -5, 17.5, 28.25, 30, 2047.5, 2048, 300_000.5, 300_011, 4_194_250, 9_000_000, 0] {
+            let position = CGPoint(x: -8.5, y: -offset)
+            if offset == 30 {
+                scroll.content.sublayers?[1].position.x += 3
+                content.sublayers?[1].position.x += 3
+            }
+            scroll.content.position = position
+            content.position = position
+            check(mirror, root, "scroll \(offset)")
+            let plain = GPUIRecordingSink()
+            _ = GPUIMirror().frame(root: reference, size: size, scale: 2, time: 1, sink: plain)
+            XCTAssertFalse(rows(plain.items).isEmpty)
+            XCTAssertEqual(rows(mirror.items), rows(plain.items))
+            if offset == 28.25 || offset < 0 {
+                XCTAssertFalse(mirror.items.contains {
+                    if case .pushTransform = $0 { return true }
+                    return false
+                })
+            }
+        }
+    }
+
     func testScrollingMatchesAFreshWalkAndReusesTheRows() throws {
         let icon = try picture(0.5)
         for seed in 1 ... 8 {
