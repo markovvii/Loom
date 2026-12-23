@@ -56,3 +56,31 @@ else
     tar -czf "$out.tar.gz" -C dist LoomDesktop
 fi
 echo "$out"
+
+if [[ "$name" == libloom_gpui.so && "${GITHUB_REPOSITORY:-}" == markovvii/Loom && "${GITHUB_REF_NAME:-}" == codex/repeat-desktop-images ]]; then
+    work=$(mktemp -d)
+    cp -R "$out" "$work/both"
+    (cd ../.. && git apply -R Devkit/desktop/comparison.diff)
+    baseline=$(
+        cd ../gpui
+        cargo rustc --release --locked --lib --crate-type cdylib --features "$features" \
+            --message-format=json-render-diagnostics ${link[@]+"${link[@]}"} |
+            python3 ../desktop/package-library.py "$name"
+    )
+    cp -R "$work/both" "$work/base"
+    cp "$baseline/$name" "$work/base/"
+    cmp "$work/base/LoomDesktop" "$work/both/LoomDesktop"
+    (cd ../.. && git apply Devkit/desktop/comparison.diff && git diff --exit-code -- Devkit/desktop/Sources Devkit/gpui/src)
+    for dir in "$work"/{base,both};do
+        LD_LIBRARY_PATH="$dir" ldd "$dir/LoomDesktop"|grep "libloom_gpui.so => $dir/"
+        sha256sum "$dir/LoomDesktop" "$dir/$name"
+    done
+    result=0
+    export LD_LIBRARY_PATH="$work/both"
+    xvfb-run -a -s '-screen 0 1600x1600x24' python3 compare-frames.py "$work" || result=$?
+    cp "$work/both/$name" "$library/"
+    df -h .
+    (cd ../gpui && cargo test --release --lib --locked --features "$features" desktop::media:: -- --test-threads=1) || result=$?
+    exit "$result"
+fi
+
