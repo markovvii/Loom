@@ -219,6 +219,7 @@ impl Media {
 struct Store {
     generation: u64,
     vacant: Vec<u32>,
+    hosted_frames: Vec<u32>,
     items: Vec<Media>,
     paths: HashMap<String, u32>,
     retired: Vec<Arc<RenderImage>>,
@@ -274,12 +275,15 @@ pub fn count() -> u32 {
 #[cfg(test)]
 pub fn cpu_bytes() -> usize {
     STORE.with_borrow(|s| {
+        let mut counted = HashSet::new();
         s.items.iter().fold(0, |sum, media| {
             let Some(pixmap) = &media.pixels else { return sum };
-            let copies = media.prepared.values().filter(|image| {
-                !matches!(&pixmap.data, PixmapData::Shared(original) if Arc::ptr_eq(original, image))
-            }).count();
-            sum + crate::budget::pixmap_bytes(pixmap.width, pixmap.height) * (1 + copies)
+            let original = match &pixmap.data {
+                PixmapData::Rgba(_) => 1,
+                PixmapData::Shared(image) => usize::from(counted.insert(image.id)),
+            };
+            let copies = media.prepared.values().filter(|image| counted.insert(image.id)).count();
+            sum + crate::budget::pixmap_bytes(pixmap.width, pixmap.height) * (original + copies)
         })
     })
 }
@@ -295,6 +299,7 @@ pub fn reset() {
             }
         }
         s.vacant.clear();
+        s.hosted_frames.clear();
         s.paths.clear();
         s.retired.clear();
     });
