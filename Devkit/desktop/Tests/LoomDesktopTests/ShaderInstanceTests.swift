@@ -118,11 +118,11 @@ final class ShaderInstanceTests: XCTestCase {
         XCTAssertEqual(try shot(source, state: ["sampler": "trilinear"]), empty)
     }
 
-    private func animated(_ parameters: String) throws -> (LoomRuntime, Painter, (Double) -> Double?) {
+    private func animated(_ parameters: String, speed: Double = 1) throws -> (LoomRuntime, Painter, (Double) -> Double?) {
         let source = """
         state position = 12
         MetalView("quad", "red", instances: [["x": position, "y": 30, "width": 10, "height": 10]])
-            .frame(width: 96, height: 96).animation(\(parameters))
+            .frame(width: 96, height: 96).animation(\(parameters)).speed(\(speed))
         """
         let images = try Images(icons: nil, media: nil)
         let type = Typesetter(palette: try Palette(file: nil, name: "Day"), images: images)
@@ -147,6 +147,22 @@ final class ShaderInstanceTests: XCTestCase {
         XCTAssertNotNil(frame(3))
         painter.reducesMotion = true
         XCTAssertNil(frame(3.1))
+    }
+
+    func testInstancesFollowTheClockOfTheirView() throws {
+        let parameters = #"duration: 1, curve: "linear""#
+        let (stopped, _, still) = try animated(parameters, speed: 0)
+        XCTAssertNil(still(0))
+        stopped.set("position", 48)
+        XCTAssertNil(still(1))
+        XCTAssertNil(still(1.5))
+
+        let (fast, _, tick) = try animated(parameters, speed: 2)
+        XCTAssertNil(tick(0))
+        fast.set("position", 48)
+        XCTAssertNotNil(tick(1))
+        XCTAssertNotNil(tick(1.25))
+        XCTAssertNil(tick(1.6))
     }
 
     func testSpringsDoNotIntegrateTheirDelayOrKeepRedrawingForever() throws {

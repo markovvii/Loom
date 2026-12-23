@@ -631,7 +631,7 @@ final class Animations {
         return sequence(first: e, next: { $0.layoutParent }).contains { timed.contains($0.node) && ViewClock.stands($0.style) }
     }
 
-    private func local(_ e: Element, _ time: Double) -> Double {
+    func local(_ e: Element, _ time: Double) -> Double {
         guard !timed.isEmpty else { return time }
         let outer = e.layoutParent.map { local($0, time) } ?? time
         guard timed.contains(e.node), let timing = timings[ObjectIdentifier(e)], timing.element === e else { return outer }
