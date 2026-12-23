@@ -271,7 +271,89 @@ pub(super) struct Glyph {
     pub mask: Rc<Texture>,
     pub x: f32,
     pub y: f32,
-    pub color: Hsla,
+}
+
+pub(super) struct InkRuns {
+    glyphs: Vec<Glyph>,
+    inks: Vec<(usize, Hsla)>,
+}
+
+#[derive(Clone)]
+pub(super) enum Text {
+    Single(Rc<(Glyph, Hsla)>),
+    Solid(Rc<(Box<[Glyph]>, Hsla)>),
+    Runs(Rc<InkRuns>),
+    Colored(Rc<Vec<(Glyph, Hsla)>>),
+}
+
+impl Text {
+    fn read(spots: &[[u8; 20]], mut glyph: impl FnMut(&[u8; 20]) -> Result<Glyph>) -> Result<Self> {
+        let ink = |spot: &[u8; 20]| word(spot, 16);
+        if let [spot] = spots {
+            return Ok(Self::Single(Rc::new((glyph(spot)?, rgba(ink(spot)).into()))));
+        }
+        let changes = spots.windows(2).filter(|w| ink(&w[0]) != ink(&w[1])).count();
+        if changes == 0 {
+            let mut glyphs = Vec::with_capacity(spots.len());
+            for spot in spots {
+                glyphs.push(glyph(spot)?);
+            }
+            let color = rgba(spots.first().map_or(0, ink)).into();
+            return Ok(Self::Solid(Rc::new((glyphs.into_boxed_slice(), color))));
+        }
+        if (changes + 1) * 2 >= spots.len() {
+            let mut glyphs = Vec::with_capacity(spots.len());
+            let mut previous = None;
+            for spot in spots {
+                let next = ink(spot);
+                let color = match previous {
+                    Some((last, color)) if last == next => color,
+                    _ => {
+                        let color = rgba(next).into();
+                        previous = Some((next, color));
+                        color
+                    }
+                };
+                glyphs.push((glyph(spot)?, color));
+            }
+            return Ok(Self::Colored(Rc::new(glyphs)));
+        }
+        let mut glyphs = Vec::with_capacity(spots.len());
+        let mut runs = Vec::with_capacity(changes + 1);
+        for run in spots.chunk_by(|a, b| ink(a) == ink(b)) {
+            for spot in run {
+                glyphs.push(glyph(spot)?);
+            }
+            runs.push((glyphs.len(), rgba(ink(&run[0])).into()));
+        }
+        Ok(Self::Runs(Rc::new(InkRuns { glyphs, inks: runs })))
+    }
+
+    pub fn for_each(&self, mut draw: impl FnMut(&Glyph, Hsla)) {
+        match self {
+            Self::Single(spot) => draw(&spot.0, spot.1),
+            Self::Solid(text) => {
+                let (glyphs, color) = text.as_ref();
+                for glyph in glyphs {
+                    draw(glyph, *color);
+                }
+            }
+            Self::Runs(text) => {
+                let mut start = 0;
+                for &(end, color) in &text.inks {
+                    for glyph in &text.glyphs[start..end] {
+                        draw(glyph, color);
+                    }
+                    start = end;
+                }
+            }
+            Self::Colored(glyphs) => {
+                for (glyph, color) in glyphs.iter() {
+                    draw(glyph, *color);
+                }
+            }
+        }
+    }
 }
 
 type Table<T> = paint::Map<u64, (u64, T)>;
@@ -281,7 +363,7 @@ pub(super) struct Resources {
     pub images: Table<Option<Rc<Texture>>>,
     paths: Table<Rc<[u8]>>,
     glyphs: Table<Rc<Texture>>,
-    texts: Table<Rc<[Glyph]>>,
+    texts: Table<Text>,
     uploads: usize,
     uploaded_bytes: usize,
 }
@@ -348,7 +430,7 @@ pub(super) struct Changes {
     images: Edits<Option<Rc<Texture>>>,
     paths: Edits<Rc<[u8]>>,
     glyphs: Edits<Rc<Texture>>,
-    texts: Edits<Rc<[Glyph]>>,
+    texts: Edits<Text>,
     uploads: usize,
     uploaded_bytes: usize,
 }
@@ -391,7 +473,7 @@ pub(super) struct Record<'a> {
     pub split: usize,
     pub image: Option<&'a Rc<Texture>>,
     pub path: Option<&'a Rc<[u8]>>,
-    pub text: Option<&'a Rc<[Glyph]>>,
+    pub text: Option<&'a Text>,
 }
 
 impl<'a> Record<'a> {
@@ -583,30 +665,17 @@ pub(super) fn read(
                 let Changes { glyphs, texts, .. } = changes;
                 texts.replace(&resources.texts, p, || {
                     let spots = p[20..].as_chunks::<20>().0;
-                    let mut run = Vec::with_capacity(spots.len());
-                    let mut previous = None;
-                    for spot in spots {
+                    Text::read(spots, |spot| {
                         check_floats(&spot[8..16])?;
                         let (_, mask) = glyphs
                             .get(&resources.glyphs, wide(spot, 0))
                             .context("missing glyph")?;
-                        let ink = word(spot, 16);
-                        let color = match previous {
-                            Some((last, color)) if last == ink => color,
-                            _ => {
-                                let color = rgba(ink).into();
-                                previous = Some((ink, color));
-                                color
-                            }
-                        };
-                        run.push(Glyph {
+                        Ok(Glyph {
                             mask: mask.clone(),
                             x: scalar(spot, 8),
                             y: scalar(spot, 12),
-                            color,
-                        });
-                    }
-                    Ok(run.into())
+                        })
+                    })
                 })?;
                 continue;
             }

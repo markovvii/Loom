@@ -3130,6 +3130,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_renderer_metal",
+ "icu_properties",
  "icu_segmenter",
  "image",
  "log",

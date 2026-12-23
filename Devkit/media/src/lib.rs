@@ -90,9 +90,16 @@ fn decode_opaque_rgb(decoder: impl ImageDecoder, size: Size) -> Option<Vec<u8>> 
 }
 
 fn premultiply(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
-        let alpha = u16::from(pixel[3]);
-        if alpha < 255 {
+    let opaque = |pixels: &[[u8; 4]]| {
+        let all = |all, &pixel| all & u32::from_ne_bytes(pixel);
+        pixels.iter().fold(u32::MAX, all).to_ne_bytes()[3] == 255
+    };
+    for block in pixels.as_chunks_mut::<4>().0.chunks_mut(32) {
+        if opaque(block) {
+            continue;
+        }
+        for pixel in block {
+            let alpha = u16::from(pixel[3]);
             for c in &mut pixel[..3] {
                 *c = ((u16::from(*c) * alpha + 127) / 255) as u8;
             }

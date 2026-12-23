@@ -132,4 +132,32 @@ final class DirectionalShadow3DTests: XCTestCase {
         driver.release()
         XCTAssertLessThan(driver.bufferBytes, 1000)
     }
+
+    func testLookupsThatAgreeSkipTheFilterWithoutChangingIt() {
+        let side = SceneShadows3D.mapSize
+        let depth = (0..<side * side).map { i -> Float in
+            let block = i / side / 5 * 31 + i % side / 7 * 17
+            return Float(block % 4) / 4 + (block % 3 == 0 ? Float(i % 8) / 64 : 0)
+        }
+        var lit = 0, shaded = 0, mixed = 0
+        for step in 0..<40_000 {
+            let edge = step % 4 == 0
+            let x = edge ? Float(step % 60) / 8 : Float(step * 37 % (side * 8)) / 8, y = Float(step * 101 % (side * 8)) / 8
+            let z = Float(step % 9) / 8
+            for (x, y) in [(x, y), (Float(side) - x, y), (y, x)] {
+                let share = RasterShadow3D.filtered(depth, x, y, z)
+                switch RasterShadow3D.evenly(depth, x - 1.25, y - 1.25, z) {
+                case true?:
+                    XCTAssertEqual(share, 1)
+                    lit += 1
+                case false?:
+                    XCTAssertEqual(share, 0)
+                    shaded += 1
+                case nil:
+                    mixed += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(min(lit, shaded, mixed), 1000)
+    }
 }

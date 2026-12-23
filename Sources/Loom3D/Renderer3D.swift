@@ -576,7 +576,7 @@ final class Metal3D {
         let cacheKey = "\(key ?? 0):\(name)"
         if let p = materialPipelines[cacheKey] { return p }
         guard !materialFailures.contains(cacheKey), let fragment = LoomShaders.materialFunction(name, library: key),
-              let vertex = library.makeFunction(name: "loom3dVertex") else { return nil }
+              let vertex = library.makeFunction(name: "loom3dMaterialVertex") else { return nil }
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = vertex
         d.fragmentFunction = fragment
@@ -812,6 +812,14 @@ final class Metal3D {
         return vertices[vid];
     }
 
+    static float3x3 loom3dInverse(float3x3 m) {
+        float3 a = m[0], b = m[1], c = m[2];
+        float3 r0 = cross(b, c), r1 = cross(c, a), r2 = cross(a, b);
+        float d = dot(a, r0);
+        float k = abs(d) > 1e-12 ? 1.0 / d : 0.0;
+        return transpose(float3x3(r0 * k, r1 * k, r2 * k));
+    }
+
     static VO loom3dMake(V v, Inst i, constant U &u) {
         float4 w = i.m * float4(float3(v.p), 1.0);
         float3 c0 = i.m[0].xyz, c1 = i.m[1].xyz, c2 = i.m[2].xyz;
@@ -832,6 +840,23 @@ final class Metal3D {
     vertex VO loom3dVertex(uint vid [[vertex_id]], uint iid [[instance_id]], const device V *verts [[buffer(0)]], const device Inst *inst [[buffer(1)]], constant U &u [[buffer(2)]], const device V *original [[buffer(3)]]) {
         Inst i = inst[iid];
         return loom3dMake(sceneVertex(verts, original, i, vid), i, u);
+    }
+
+    struct VOM { float4 position [[position]]; float3 world; float3 normal; float4 color; float4 lightPos; uint params [[flat]]; float3 local; float3 localNormal; float3 localCamera [[flat]]; float3 modelX [[flat]]; float3 modelY [[flat]]; float3 modelZ [[flat]]; };
+
+    vertex VOM loom3dMaterialVertex(uint vid [[vertex_id]], uint iid [[instance_id]], const device V *verts [[buffer(0)]], const device Inst *inst [[buffer(1)]], constant U &u [[buffer(2)]], const device V *original [[buffer(3)]]) {
+        Inst i = inst[iid];
+        V v = sceneVertex(verts, original, i, vid);
+        VO b = loom3dMake(v, i, u);
+        float3x3 linear = float3x3(i.m[0].xyz, i.m[1].xyz, i.m[2].xyz);
+        float3x3 back = loom3dInverse(linear);
+        VOM o;
+        o.position = b.position; o.world = b.world; o.normal = b.normal; o.color = b.color; o.lightPos = b.lightPos; o.params = b.params;
+        o.local = float3(v.p);
+        o.localNormal = float3(v.n.xyz) / 127.0;
+        o.localCamera = back * (u.camPos.xyz - i.m[3].xyz);
+        o.modelX = linear[0]; o.modelY = linear[1]; o.modelZ = linear[2];
+        return o;
     }
 
     vertex float4 loom3dShadowVertex(uint vid [[vertex_id]], uint iid [[instance_id]], const device V *verts [[buffer(0)]], const device Inst *inst [[buffer(1)]], constant U &u [[buffer(2)]], const device V *original [[buffer(3)]]) {

@@ -1178,8 +1178,9 @@ public final class P3World {
         contacts.swapRemove(i)
     }
 
-    func localManifold(_ a: Int32, _ xfA: P3Transform, _ b: Int32, _ xfB: P3Transform, _ rows: P3GeometryRows, _ scratch: inout P3Scratch, _ cache: inout P3SatCache) -> P3LocalManifold {
-        let sa = shapes[a], sb = shapes[b]
+    func localManifold(_ a: Int32, _ xfA: P3Transform, _ b: Int32, _ xfB: P3Transform, _ world: P3ContactRows, _ scratch: inout P3Scratch, _ cache: inout P3SatCache) -> P3LocalManifold {
+        let sa = world.shapes[a], sb = world.shapes[b]
+        let polys = world.polys, rows = world.geometry
         let xf = xfA.invMul(xfB)
         switch (sa.kind, sb.kind) {
         case (_, .heightfield):
@@ -1208,11 +1209,12 @@ public final class P3World {
         }
     }
 
-    func updateContact(_ i: Int, _ rows: P3GeometryRows, _ scratch: inout P3Scratch) -> UInt8 {
+    func updateContact(_ i: Int, _ world: P3ContactRows, _ scratch: inout P3Scratch) -> UInt8 {
+        let contacts = world.contacts
         let c = contacts[i]
-        let sh = shapes
+        let sh = world.shapes
         if !sh[Int(c.shapeA)].fat.overlaps(sh[Int(c.shapeB)].fat) { return P3Collided.processed | P3Collided.disjoint }
-        let sm = sims
+        let sm = world.sims
         let near = sh[Int(c.shapeA)].tight.inflated(p3SpeculativeDistance).overlaps(sh[Int(c.shapeB)].tight)
         guard near else {
             if c.manifold.count != 0 { contacts[i].manifold = P3Manifold() }
@@ -1220,7 +1222,7 @@ public final class P3World {
         }
         let xfA = sh[c.shapeA].worldTransform
         let xfB = sh[c.shapeB].worldTransform
-        let lm = localManifold(c.shapeA, xfA, c.shapeB, xfB, rows, &scratch, &contacts[i].sat)
+        let lm = localManifold(c.shapeA, xfA, c.shapeB, xfB, world, &scratch, &contacts[i].sat)
         if lm.count == 0 && c.manifold.count == 0 { return P3Collided.processed }
         if c.flags & P3ContactFlags.sensor != 0 {
             var touching = false
@@ -1270,12 +1272,12 @@ public final class P3World {
         let count = contacts.count
         collideResults.resize(count, 0)
         let results = collideResults
-        let rows = geometryRows
+        let world = P3ContactRows(contacts: contacts, shapes: shapes, sims: sims, polys: polys, geometry: geometryRows)
         @inline(__always) func run(_ lo: Int, _ hi: Int, _ scratch: inout P3Scratch) {
-            let cs = contacts, st = states
+            let cs = world.contacts, st = states
             for i in lo..<hi {
                 let flags = st[cs[i].bodyA].flags | st[cs[i].bodyB].flags
-                results[i] = flags & P3BodyFlags.awake == 0 ? 0 : updateContact(i, rows, &scratch)
+                results[i] = flags & P3BodyFlags.awake == 0 ? 0 : updateContact(i, world, &scratch)
             }
         }
         let workers = count >= 256 ? max(1, min(def.workers, p3Workers.maxWorkers)) : 1

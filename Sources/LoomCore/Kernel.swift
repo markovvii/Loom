@@ -103,7 +103,7 @@ enum KOp: UInt8 {
     case jmp, jmpF, jmpFV, jmpT, jmpTV
     case listLoad, listCount, rangeInit, loopTest, loopNext, rangeItem
     case listReserve, listAppend, listAppendItem, listFinish, sinc, minmax, sumV, sortList
-    case sumSlotFieldS, sumSlotFieldV, sortSlotFieldV, filterSlotFieldDistanceS
+    case sumSlotFieldS, sumSlotFieldV, sortSlotFieldV, filterSlotFieldDistanceS, scanFieldV, scanFieldS
     case slotIndexV, slotElemFieldV, slotElemFieldS, stIndex, stField, astep, lhead, listIndexV, listIndexS
     case elemColS, cltF, cleF, cgtF, cgeF
     case mulAddL, mulAddR, mulSubL, mulSubR, subMulL, subMulR, addMulL, addMulR, mulMulL, mulMulR, smov2, smovJ
@@ -465,6 +465,8 @@ final class Kernel {
             case .sumSlotFieldV, .sortSlotFieldV: ok = V(i.d) && i.a >= 0 && K(i.c) && N(i.e)
             case .filterSlotFieldDistanceS:
                 ok = V(i.d) && i.a >= 0 && K(i.c) && N(i.e) && OL(i.b, 2) && operands[Int(i.b)] < 0 && operands[Int(i.b) + 1] < 0
+            case .scanFieldV, .scanFieldS:
+                ok = L(i.a) && O(i.b) && N(i.e) && (KFieldScan(i.c).map { K($0.cache) && ($0.op == .find || $0.op == .filter ? i.op == .scanFieldV && V(i.d) : i.op == .scanFieldS && S(i.d)) } ?? false)
             case .slotIndexV: ok = V(i.d) && O(i.b)
             case .slotElemFieldV: ok = V(i.d) && O(i.b) && K(i.c) && N(i.e)
             case .slotElemFieldS: ok = S(i.d) && O(i.b) && K(i.c) && N(i.e)
@@ -1286,6 +1288,16 @@ final class Kernel {
             default: l[d] = []
             }
             KArr.loaded(d, &g, &f)
+        case .scanFieldV, .scanFieldS:
+            guard let scan = KFieldScan(i.c) else { return false }
+            let key = KArr.operand(i.b, s, v)
+            guard let found = scan.run(l[Int(i.a)], key, &cache[Int(scan.cache)], f.names, i.e, &st) else { return false }
+            if i.op == .scanFieldV {
+                v[d] = found
+            } else {
+                guard let x = KS(found) else { return false }
+                s[d] = x
+            }
         case .listCount:
             s[d] = .int(l[Int(i.b)].count)
         case .rangeInit:
@@ -1427,6 +1439,81 @@ final class Kernel {
             return false
         }
         return true
+    }
+}
+
+struct KFieldScan {
+    static let operations: Set<EachOp> = [.find, .findIndex, .any, .all, .count, .filter]
+
+    let op: EachOp
+    let negated: Bool
+    let readsKeyField: Bool
+    let cache: Int32
+
+    init(op: EachOp, negated: Bool, readsKeyField: Bool, cache: Int32) {
+        self.op = op
+        self.negated = negated
+        self.readsKeyField = readsKeyField
+        self.cache = cache
+    }
+
+    init?(_ packed: Int32) {
+        guard packed >= 0, let op = EachOp(rawValue: UInt8(packed & 15)), KFieldScan.operations.contains(op) else { return nil }
+        self.init(op: op, negated: packed & 16 != 0, readsKeyField: packed & 32 != 0, cache: packed >> 6)
+    }
+
+    var packed: Int32 { cache << 6 | (readsKeyField ? 32 : 0) | (negated ? 16 : 0) | Int32(op.rawValue) }
+
+    var rowCost: Int { readsKeyField ? 6 : 5 }
+
+    @inline(never)
+    func run(_ rows: [Value], _ key: Value, _ cache: inout UInt64, _ names: [String], _ name: Int32, _ steps: inout Int) -> Value? {
+        var hits = 0
+        var kept: [Value] = []
+        var at = 0
+        while at < rows.count {
+            if KFieldScan.equal(rows[at], key, &cache, names, name, &steps) != negated {
+                switch op {
+                case .find: return rows[at]
+                case .findIndex: return .int(at)
+                case .any: return .bool(true)
+                case .filter: kept.append(rows[at])
+                default: hits += 1
+                }
+            } else if op == .all {
+                return .bool(false)
+            }
+            steps += rowCost
+            if steps > VM.stepLimit { return nil }
+            at += 1
+        }
+        switch op {
+        case .findIndex: return .int(-1)
+        case .any: return .bool(false)
+        case .all: return .bool(true)
+        case .count: return .int(hits)
+        case .filter: return .list(kept)
+        default: return .null
+        }
+    }
+
+    @inline(__always)
+    private static func equal(_ row: Value, _ key: Value, _ cache: inout UInt64, _ names: [String], _ name: Int32, _ steps: inout Int) -> Bool {
+        if case let .record(record) = row, UInt32(truncatingIfNeeded: cache >> 32) == record.shape.id {
+            let i = Int(UInt32(truncatingIfNeeded: cache))
+            if i < record.values.count {
+                switch (record.values[i], key) {
+                case let (.int(x), .int(y)): return x == y
+                case let (.string(x), .string(y)):
+                    steps += (x.utf8.count >> 5) + (y.utf8.count >> 5)
+                    return x == y
+                default: break
+                }
+            }
+        }
+        let field = KMath.field(row, &cache, names, name)
+        steps += VM.binaryCost(.eq, field, key)
+        return VM.equal(field, key)
     }
 }
 

@@ -64,14 +64,14 @@ GPUI gives a host no way to run its own shaders on Windows, so LoomDesktop draws
 
 Animated built-in fills and moving content effects honor `clock:` (speed, named phase and media-time anchors). A phase clock at zero speed holds the current phase without requesting animation frames. Without a clock, animation runs at normal speed, including in Low Power Mode, and stands still with Reduce Motion. Fills ignore `passes:` and `animatesArgs:`. With `.mask(image:)` a fill is not drawn. LoomDesktop supports solid `quad` instances and glyph `atlas` instances with the [limits below](#instances). Custom Metal leaves the view plain.
 
-The built-in shaders over a view's content (`grayscale`, `tint`, `shimmer`, `noise`, `wave`, `ripple`, `pixellate`, `mosaic`, `glow`) also run on the CPU. The host draws the view into a bitmap at the window's scale and applies the shader's formula to it. The view's own shadow and `.blur` stay outside the effect, and a shadow with `path: false` has the shape of the effect's result.
+The built-in shaders over a view's content (`grayscale`, `tint`, `shimmer`, `noise`, `wave`, `ripple`, `pixellate`, `mosaic`, `glow`, `scatter`) also run on the CPU. The host draws the view into a bitmap at the window's scale and applies the shader's formula to it. The view's own shadow and `.blur` stay outside the effect, and a shadow with `path: false` has the shape of the effect's result.
 
 Blur passes run after the shader over a view's content, also after `identity`, with `edge`, `within` and `linear`. The bitmap has fewer pixels when the blur is wide, and `scale` is ignored. A changed radius jumps. A chain with a custom pass is not drawn: the view stays plain.
 
 - A still effect is computed once and kept while neither the content nor the arguments change. A moving one keeps the bitmap and computes only its pixels in each frame. Its bitmap has at most half a megapixel, so a larger moving view gets softer. One megapixel takes from 6 ms (`tint`) to 55 ms (`ripple`).
 - The effect is drawn only where the view is visible, with a margin for the pixels that it moves. In a turned view and under a shadow with `path: false` it is drawn whole.
 - `.alphaMorphology` is drawn by the same code and has the same limits. It is applied after the shader of the view, and computed again only when something in it changes.
-- With Reduce Motion a moving effect stands still, and `mosaic` shows the sharp view. `mosaic` asks for no more frames once every cell is sharp.
+- With Reduce Motion a moving effect stands still, and `mosaic` shows the sharp view. `mosaic` asks for no more frames once every cell is sharp, and `scatter` once the last block's life is over.
 - The view stays plain with `passes:`, and when it contains an emoji, an inner shadow, glass or a `.blend(...)`. Scroll views, text fields and media stay plain too. A rotated, mirrored or skewed view keeps its effect where the renderer can turn a bitmap, else it stays plain.
 
 ## Watchdog

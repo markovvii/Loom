@@ -408,6 +408,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
     }
     var grown: [(field: Element, untouched: Bool, end: CGFloat)] = []
     private(set) var blocks: [Key: TextBlock] = [:]
+    var recorded: [TextBlock]?
     private struct PieceKey: Hashable {
         let id: UInt32
         let from: Int
@@ -465,14 +466,18 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
     }
 
     func block(_ key: Key) -> TextBlock {
-        if key.secret { return shaper.withoutRemembering { TextBlock(key, layout: TextLayout(key.unpainted, type: self), shaper: shaper) } }
+        if key.secret {
+            let made = shaper.withoutRemembering { TextBlock(key, layout: TextLayout(key.unpainted, type: self), shaper: shaper) }
+            keep(made)
+            return made
+        }
         if let known = blocks[key] {
-            known.stamp = frame
+            keep(known)
             return known
         }
         let titles = key.quotes.map { $0.title.map { block(Key(spans: [$0], width: .infinity, limit: 1)) } }
         let made = TextBlock(key, titles: titles, layout: layout(key.unpainted, titles.map { $0?.size.width }), shaper: shaper)
-        made.stamp = frame
+        keep(made)
         blocks[key] = made
         return made
     }
@@ -494,7 +499,10 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         return made
     }
 
-    func keep(_ block: TextBlock) { block.stamp = frame }
+    func keep(_ block: TextBlock) {
+        block.stamp = frame
+        recorded?.append(block)
+    }
 
     func piece(_ value: Value, of placed: Placed) -> LoomTextPiece? {
         guard case let .list(bounds) = value, bounds.count == 2,
@@ -623,7 +631,8 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
 
     func loomSpanTextSize(_ spans: Value, style s: Style, maxWidth: CGFloat, lineLimit: Int?) -> (size: CGSize, lines: Int)? {
         guard let laid = laid(spans, style: s, maxWidth: maxWidth, lineLimit: lineLimit) else { return (.zero, 0) }
-        return (laid.block.size, laid.block.lines)
+        guard let block = laid.block as? TextBlock, block.quotes.isEmpty, let width = block.widths.max() else { return (laid.block.size, laid.block.lines) }
+        return (CGSize(width: min(width, Double(maxWidth)), height: block.size.height), block.lines)
     }
 
     func richPlaced(_ spans: Value, style: FontSpec = .init(), ink: Ink, width: Double, lines: Int) -> Placed {
@@ -798,7 +807,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             let width = maxWidth.isFinite ? maxWidth : 200
             return CGSize(width: width, height: min(tokens(element, width: width).height, TokenList.tallest))
         case .textField where s.lineLimit > 1 || Field.wrapsPlaceholder(element):
-            let width = maxWidth.isFinite ? maxWidth : 200, inner = width - Field.inset(element) - 8
+            let width = maxWidth.isFinite ? maxWidth : 200, inner = width + s.padding.horizontal - Field.inset(element) - Field.edge(element)
             let field = Field.block(element, self, width: inner)
             var lines = min(field.lines, max(1, s.lineLimit))
             if Field.wrapsPlaceholder(element) { lines = max(lines, Field.block(element, self, width: inner, text: "").lines) }

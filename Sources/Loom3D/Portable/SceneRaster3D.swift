@@ -1,4 +1,5 @@
 import Foundation
+import LoomCore
 import LoomSIMD
 
 struct SceneView3D {
@@ -23,6 +24,7 @@ final class SceneRaster3D {
 
     private var frame = RasterFrame3D()
     private var lanes: [RasterLane3D] = []
+    private let materials = RasterMaterials3D()
     private(set) var pixels: [UInt8] = []
 
     var width: Int { frame.width }
@@ -43,7 +45,7 @@ final class SceneRaster3D {
         var view = view
         if view.shadow != nil && !needsShadows(scene, ambient: view.shadows.ambient) { view.shadow = nil }
         guard begin(view, width: width, height: height) else { return false }
-        frame.add(scene, view)
+        frame.add(scene, view, materials)
         if !sprites.isEmpty { frame.addEmitters(scene, view, sprites) }
         finish()
         return true
@@ -133,27 +135,75 @@ extension RasterFrame3D {
         self.light = light
     }
 
-    mutating func add(_ scene: Scene3DModel, _ view: SceneView3D) {
+    mutating func add(_ scene: Scene3DModel, _ view: SceneView3D, _ materials: RasterMaterials3D) {
         let planes = M3D.frustumPlanes(view.viewProj)
         var fringe: [Node3D] = []
         for node in scene.nodes where node.hasBounds && node.visible && node.shown && node.lo.x <= node.hi.x {
             if M3D.boxVisible(planes, node.lo, node.hi, margin: 0) {
-                add(node, view)
+                add(node, view, scene, materials)
             } else if view.shadow != nil, node.castShadow, M3D.boxVisible(planes, node.lo, node.hi, margin: 2) {
                 fringe.append(node)
             }
         }
-        for node in fringe where drawnTriangles < view.triangles { add(node, view) }
+        for node in fringe where drawnTriangles < view.triangles { add(node, view, scene, materials) }
     }
 
-    private mutating func add(_ node: Node3D, _ view: SceneView3D) {
+    private mutating func add(_ node: Node3D, _ view: SceneView3D, _ scene: Scene3DModel, _ materials: RasterMaterials3D) {
         if node.kind == .model {
             addModel(node, view)
         } else if node.kind == .mesh || node.kind == .voxels, node.material != RasterSurface3D.glyphs,
                   let mesh = node.deformedMesh ?? node.mesh, mesh.triangles <= view.triangles - drawnTriangles, let data = mesh.rasterData {
             drawnTriangles += mesh.triangles
-            add(data, node, view)
+            if node.material == SceneMaterialShader.kind, let shader = node.materialShader, let machine = materials.machine(shader.name, in: scene) {
+                addShaded(data, node, shader, machine, view, scene)
+            } else {
+                add(data, node, view)
+            }
         }
+    }
+
+    private mutating func addShaded(_ data: MeshData, _ node: Node3D, _ shader: SceneMaterialShader, _ machine: LoomShaderMachine, _ view: SceneView3D, _ scene: Scene3DModel) {
+        let instance = node.instance, base = vertices.count, whole = view.viewProj * instance, tint = Self.unpacked(node.color), turn = Self.normals(instance)
+        let (c0, c1, c2, c3) = whole.columns, (m0, m1, m2, m3) = instance.columns
+        let linear = (F3(m0.x, m0.y, m0.z), F3(m1.x, m1.y, m1.z), F3(m2.x, m2.y, m2.z)), back = RasterMaterials3D.inverse(linear)
+        let offset = view.eye - F3(m3.x, m3.y, m3.z), localEye = back.0 * offset.x + back.1 * offset.y + back.2 * offset.z
+        machine.set(.camera, SIMD4(view.eye.x, view.eye.y, view.eye.z, 1))
+        let towards = -view.lighting.direction
+        machine.set(.light, SIMD4(towards.x, towards.y, towards.z, 1))
+        machine.set(.viewport, SIMD4(Float(width), Float(height), 0, 0))
+        machine.set(.time, SIMD4(Float(scene.time.truncatingRemainder(dividingBy: 3600)), 0, 0, 0))
+        machine.set(.scale, SIMD4(scene.scale, 0, 0, 0))
+        machine.set(.surfaceModel, [linear.0.x, linear.0.y, linear.0.z, linear.1.x, linear.1.y, linear.1.z, linear.2.x, linear.2.y, linear.2.z])
+        for (i, v) in RasterMaterials3D.arguments(shader.args).enumerated() { machine.setArgument(i, v) }
+        func unit(_ v: F3) -> F3 {
+            let l = (v * v).sum().squareRoot()
+            return l > 0 ? v / l : v
+        }
+        for v in data.vertices {
+            let clip = c0 * v.x + c1 * v.y + c2 * v.z + c3, world4 = m0 * v.x + m1 * v.y + m2 * v.z + m3
+            let world = F3(world4.x, world4.y, world4.z), local = F3(v.x, v.y, v.z)
+            let packed = MeshEntry.unpackedNormal(v.normal)
+            let normal = unit(turn.0 * packed.x + turn.1 * packed.y + turn.2 * packed.z)
+            var color = Self.unpacked(v.color)
+            color = F4(color.x * tint.x, color.y * tint.y, color.z * tint.z, color.w)
+            let view3 = unit(view.eye - world), localView = unit(localEye - local)
+            let screen = clip.w != 0 ? SIMD2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5) : SIMD2<Float>(0.5, 0.5)
+            machine.set(.surfaceWorld, SIMD4(world.x, world.y, world.z, 0))
+            machine.set(.surfaceNormal, SIMD4(normal.x, normal.y, normal.z, 0))
+            machine.set(.surfaceColor, color)
+            machine.set(.surfaceView, SIMD4(view3.x, view3.y, view3.z, 0))
+            machine.set(.surfaceScreen, SIMD4(screen.x, screen.y, 0, 0))
+            machine.set(.surfaceLocal, SIMD4(local.x, local.y, local.z, 0))
+            machine.set(.surfaceLocalNormal, SIMD4(packed.x, packed.y, packed.z, 0))
+            machine.set(.surfaceLocalView, SIMD4(localView.x, localView.y, localView.z, 0))
+            let out = machine.run()
+            let shaded = F4(out.x.isFinite ? out.x : 0, out.y.isFinite ? out.y : 0, out.z.isFinite ? out.z : 0, 1)
+            vertices.append(RasterVertex3D(clip: clip, world: world, normal: normal, color: shaded, half: half))
+        }
+        var surface = RasterSurface3D(material: RasterSurface3D.unlit, roughness: node.roughness, metalness: node.metalness)
+        surface.casts = node.castShadow
+        surface.receives = false
+        add(data.indices[...], base: base, surface)
     }
 
     private static func unpacked(_ color: UInt32) -> F4 {

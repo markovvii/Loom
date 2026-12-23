@@ -188,6 +188,38 @@ final class TextQueriesTests: XCTestCase {
                        [["text": "a", "size": 20], ["text": "b", "size": 11, "weight": "bold"], ["text": "c", "mono": true]])
     }
 
+    func testTextSizeKeepsTheFractionalWidthThatTextMeasureRoundsUp() throws {
+        prepareDesktopText()
+        let size = CGSize(width: 300, height: 100)
+        let document = try LoomCompiler.compile("""
+        import text
+        VStack {
+            Text(str(text.size("End-to-end Encrypted", 13)[0])).id("size")
+            Text(str(text.measure("End-to-end Encrypted", 13)[0])).id("measure")
+            Text(str(text.size([["text": "Two lines of "], ["text": "words", "weight": "bold"]], 13, 60)[0])).id("wrapped")
+            Text(str(text.size("Hi\\nwonderful\\nok", 13)[0])).id("middle")
+            Text(str(text.measure("W", 13, 5)[0])).id("narrow")
+            Text(str(text.measure("WWWW", 13, 8)[0])).id("narrower")
+        }
+        """)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        screen.frame(size, scale: 1, time: 0)
+        var shown: [String: Double] = [:]
+        screen.runtime.root.forEachDescendant { if !$0.style.id.isEmpty { shown[$0.style.id] = Double($0.style.text) } }
+        let face = screen.type.palette.face(FontSpec(size: 13))
+        let line = screen.type.block(.init(spans: [Span(text: "End-to-end Encrypted", face: face)], width: .infinity)).widths[0]
+        XCTAssertNotEqual(line, line.rounded(.up))
+        XCTAssertEqual(try XCTUnwrap(shown["size"]), line, accuracy: 1e-4)
+        XCTAssertEqual(shown["measure"], line.rounded(.up))
+        let wrapped = try XCTUnwrap(shown["wrapped"])
+        XCTAssertLessThanOrEqual(wrapped, 60)
+        XCTAssertNotEqual(wrapped, wrapped.rounded())
+        let widest = screen.type.block(.init(spans: [Span(text: "wonderful", face: face)], width: .infinity)).widths[0]
+        XCTAssertEqual(try XCTUnwrap(shown["middle"]), widest, accuracy: 1e-4)
+        XCTAssertEqual(shown["narrow"], 5)
+        XCTAssertEqual(shown["narrower"], 8)
+    }
+
     func testEmptyTextHasNoSize() {
         let empty = queries(Grid(ranges: [])), font: Value = ["name": "Menlo", "size": 12]
         XCTAssertEqual(empty.again("text.measure", ["", font]), [0.0, 0.0, 0])

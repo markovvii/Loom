@@ -128,6 +128,37 @@ final class AudioMixerTests: XCTestCase {
         XCTAssertEqual(level(render(0.1).left), 0)
     }
 
+    func testCloseClearsPlaybackAndAllowsANewSessionOnTheSameMixer() {
+        let clip = tone("song")
+        XCTAssertTrue(session.play(tone("effect"), loop: true))
+        session.playMusic(clip, fade: 1)
+        XCTAssertTrue(session.hasActivity)
+        XCTAssertTrue(session.needsUpdates)
+        XCTAssertGreaterThan(level(render(0.1).left), 0.1)
+        session.reapIdle()
+
+        session.close()
+        XCTAssertFalse(session.isPlaying("song"))
+        XCTAssertFalse(session.isPlaying("effect"))
+        XCTAssertEqual(session.currentMusic, "")
+        XCTAssertEqual(session.activeVoices, 0)
+        XCTAssertEqual(session.stats.activeVoices, 0)
+        XCTAssertFalse(session.hasActivity)
+        XCTAssertFalse(session.needsUpdates)
+        XCTAssertFalse(session.play(tone("late")))
+        session.playMusic(clip, fade: 0)
+        XCTAssertFalse(session.isPlaying("late"))
+        XCTAssertFalse(session.isPlaying("song"))
+        XCTAssertEqual(session.streamBufferBytes, 0)
+        XCTAssertEqual(level(render(0.1).left), 0)
+
+        let reopened = LoomAudioSession(engine: engine)
+        defer { reopened.close() }
+        reopened.playMusic(clip, fade: 0)
+        XCTAssertEqual(reopened.currentMusic, "song")
+        XCTAssertGreaterThan(level(render(0.1).left), 0.3)
+    }
+
     private func withSlowOutput(_ body: (SlowOutput, LoomAudioSession) -> Void) {
         let output = SlowOutput()
         LoomAudioMixer.makeDevice = { _ in output }

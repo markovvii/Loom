@@ -44,13 +44,6 @@ struct Radii: Equatable {
         return r
     }
 
-    func turned(_ t: Affine) -> Radii {
-        var r = self
-        if t.a < 0 { (r.tl, r.tr, r.br, r.bl) = (r.tr, r.tl, r.bl, r.br) }
-        if t.d < 0 { (r.tl, r.tr, r.br, r.bl) = (r.bl, r.br, r.tr, r.tl) }
-        return r
-    }
-
     var isZero: Bool { tl == 0 && tr == 0 && br == 0 && bl == 0 }
 }
 
@@ -85,6 +78,11 @@ struct Canvas {
     #else
     var supportsBlendCapture = true
     #endif
+
+    func scrolled(_ offset: CGPoint, slid: CGPoint) -> Affine {
+        func snapped(_ length: Double, _ scale: Double) -> Double { scale > 0 && t.isStraight ? (length * scale).rounded() / scale : length }
+        return t.moved(-snapped(offset.x.native, t.a * scale) - slid.x.native, -snapped(offset.y.native, t.d * scale) - slid.y.native)
+    }
 
     func moved(_ x: Double, _ y: Double, opacity: Double) -> Canvas {
         var canvas = self
@@ -464,7 +462,13 @@ struct Canvas {
 
     func shadow(_ rect: CGRect, _ radii: Radii, dx: Double, dy: Double, blur: Double, _ ink: Ink) {
         guard ink.a * alpha > 0, rect.width > 0, rect.height > 0 else { return }
-        let r = t.bounds(rect), k = t.magnitude, c = radii.turned(t).map { $0 * k }
+        guard t.isStraight else {
+            loom_blur_begin()
+            moved(dx, dy, opacity: 1).fill(rect, radii, ink)
+            _ = loom_blur_end(Float(blur * t.magnitude))
+            return
+        }
+        let r = t.bounds(rect), k = t.magnitude, c = radii.map { $0 * k }
         if radii.isSmooth { loom_smooth_corners(true) }
         loom_shadow(Float(r.minX), Float(r.minY), Float(r.width), Float(r.height), Float(c.tl), Float(c.tr), Float(c.br), Float(c.bl),
                     Float(dx * k), Float(dy * k), Float(blur * k), 0, false, ink.faded(alpha).packed)

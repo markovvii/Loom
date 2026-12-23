@@ -66,6 +66,14 @@ struct P3GeometryRows {
 
 }
 
+struct P3ContactRows {
+    let contacts: P3Buffer<P3Contact>
+    let shapes: P3Buffer<P3ShapeData>
+    let sims: P3Buffer<P3BodySim>
+    let polys: P3Buffer<P3PolyData>
+    let geometry: P3GeometryRows
+}
+
 struct P3PolyView {
     var verts: P3Rows<V3>
     var planes: P3Rows<SIMD4<Float>>

@@ -31,6 +31,7 @@ extension LoomView {
     public func focus(_ e: Element?) {
         let request = FocusPlan.request(e, isPassive: isPassivePreview)
         if request == .ignore { return }
+        let announces = focused !== e && window?.firstResponder === self
         focused = e
         defer { publishFocusedField() }
         guard let e else {
@@ -43,6 +44,8 @@ extension LoomView {
             return
         }
         revealFocused()
+        if announces, window?.firstResponder === self, readsSensitive || !accessibilityElements.isEmpty,
+           let ax = accessibilityFocusedUIElement as? LoomAccessibilityElement { focusAnnouncer(ax) }
     }
 
     func holdsFirstResponder(for e: Element) -> Bool {

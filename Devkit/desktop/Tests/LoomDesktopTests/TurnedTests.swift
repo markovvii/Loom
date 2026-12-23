@@ -26,6 +26,63 @@ final class TurnedTests: XCTestCase {
         XCTAssertNotEqual(try shot("ZStack { \(plate) }.rotation(30)"), try shot("Rect().fill(\"red\").frame(width: 80, height: 20).rotation(30)"))
     }
 
+    private static var draw: () -> Void = {}
+
+    private static func paint() {
+        Canvas().fill(CGRect(x: 0, y: 0, width: 100, height: 100), Ink(1, 1, 1))
+        draw()
+    }
+
+    private func capture(_ drawing: @escaping () -> Void) throws -> Data {
+        Self.draw = drawing
+        defer { Self.draw = {} }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertTrue(loom_host_capture(file.path, 100, 100, 1, { _, _, _, _ in TurnedTests.paint() },
+                                       { _, _, _, _, _, _ in }, { _, _, _, _, _ in }, { _, _, _ in }, { _ in false }))
+        return try Data(contentsOf: file)
+    }
+
+    func testAShadowDrawnWithoutABitmapTurnsWithItsShape() throws {
+        let box = CGRect(x: 0, y: 0, width: 30, height: 20), black = Ink(0, 0, 0)
+        for turn in [Affine.scale(-1, 1).then(.translation(60, 30)), Affine.rotation(.pi / 4).then(.translation(50, 20)), Affine.rotation(.pi).then(.translation(70, 70))] {
+            var c = Canvas()
+            c.t = turn
+            let hard = try capture { c.shadow(box, Radii(4), dx: 12, dy: 6, blur: 0, black) }
+            XCTAssertEqual(hard, try capture { c.moved(12, 6, opacity: 1).fill(box, Radii(4), black) })
+            let soft = try capture { c.shadow(box, Radii(4), dx: 12, dy: 6, blur: 3, black) }
+            XCTAssertNotEqual(soft, hard)
+            XCTAssertNotEqual(soft, try capture {})
+        }
+    }
+
+    private func pixels(_ drawing: @escaping () -> Void) throws -> [UInt8] {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try capture(drawing).write(to: file)
+        let id = loom_image_open(file.path)
+        defer { loom_image_close(id) }
+        var bytes = [UInt8](repeating: 0, count: 100 * 100 * 4), read = false
+        _ = try capture { if !read { read = loom_image_copy(id, &bytes, bytes.count) } }
+        XCTAssertTrue(read)
+        return bytes
+    }
+
+    func testATurnedShadowIsAsSoftAsAnUprightOne() throws {
+        let box = CGRect(x: 0, y: 0, width: 30, height: 20)
+        func shadow(_ turn: Affine, dx: Double, dy: Double) throws -> [UInt8] {
+            var c = Canvas()
+            c.t = turn
+            return try pixels { c.shadow(box, Radii(4), dx: dx, dy: dy, blur: 3, Ink(0, 0, 0)) }
+        }
+        let pairs = [(try shadow(Affine.rotation(.pi).then(.translation(70, 70)), dx: 12, dy: 6), try shadow(.translation(40, 50), dx: -12, dy: -6)),
+                     (try shadow(Affine.scale(-2, 2).then(.translation(80, 10)), dx: 0, dy: 6), try shadow(Affine.scale(2, 2).then(.translation(20, 10)), dx: 0, dy: 6))]
+        for (turned, upright) in pairs {
+            XCTAssertTrue(upright.contains { $0 > 20 && $0 < 235 })
+            XCTAssertLessThanOrEqual(zip(turned, upright).map { abs(Int($0) - Int($1)) }.max() ?? 255, 32)
+        }
+    }
+
     func testARoundedClipTurnsWithItsChildren() throws {
         let clipped = "ZStack { Rect().fill(\"red\").frame(width: 80, height: 80) }.cornerRadius(20).clip().rotation(45)"
         let square = "ZStack { Rect().fill(\"red\").frame(width: 80, height: 80) }.clip().rotation(45)"

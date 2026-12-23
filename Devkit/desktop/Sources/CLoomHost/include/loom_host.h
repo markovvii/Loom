@@ -77,6 +77,11 @@ uint32_t loom_text_extents(uint32_t id, uint32_t line, uint32_t from, uint32_t t
 float loom_text_extent_edge(uint32_t id, uint32_t line, uint32_t from, uint32_t to, uint32_t index, bool end);
 void loom_text_paint(uint32_t id, uint32_t line, float x, float baseline, float scale, float opacity, bool tinted, uint32_t color);
 
+typedef struct { uint32_t start; uint32_t end; bool whole; } LoomStretch;
+uint32_t loom_replay_number(void);
+void loom_record_begin(void);
+LoomStretch loom_record_end(void);
+LoomStretch loom_replay(uint32_t number, uint32_t start, uint32_t end, float dx, float dy);
 void loom_clip_push(float x, float y, float w, float h);
 void loom_clip_pop(void);
 void loom_smooth_corners(bool on);
@@ -196,6 +201,7 @@ static inline bool loom_image_show(uint32_t id, uint32_t width, uint32_t height,
     return loom_image_push(id, width, height, (LoomImageBytes){rgba, length});
 }
 void loom_image_close(uint32_t id);
+uint32_t loom_image_keep(uint32_t id);
 uint32_t loom_image_state(uint32_t id);
 uint32_t loom_image_width(uint32_t id);
 uint32_t loom_image_height(uint32_t id);
@@ -295,6 +301,17 @@ void loom_host_wake(double seconds);
 void loom_host_pace(double seconds);
 void loom_host_shield(bool wanted);
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+typedef struct { uint32_t width, height, rotation; bool bt601, full; int64_t time; } LoomCameraFrame;
+#ifdef _WIN32
+void loom_camera_start(uint32_t id, const char *_Nonnull link, bool (*_Nonnull active)(uint32_t), void (*_Nonnull frame)(uint32_t, LoomCameraFrame), void (*_Nonnull finish)(uint32_t, uint32_t));
+#else
+bool loom_camera_pipewire(void);
+uint32_t loom_camera_run(uint32_t id, uint32_t node, bool direct, bool (*_Nonnull active)(uint32_t), void (*_Nonnull frame)(uint32_t, LoomCameraFrame));
+#endif
+bool loom_camera_read(LoomMaskBuffer pixels);
+static inline bool loom_camera_copy(uint8_t *_Nonnull data, size_t length) {
+    return length > 0 && loom_camera_read((LoomMaskBuffer){data, length});
+}
 typedef struct { const float *_Nonnull data; size_t length; } LoomAudioSamples;
 bool loom_audio_start(void (*_Nonnull fill)(uint32_t frames), void (*_Nonnull lost)(void));
 void loom_audio_pause(void);

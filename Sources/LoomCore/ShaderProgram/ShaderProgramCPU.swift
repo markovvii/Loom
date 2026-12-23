@@ -42,8 +42,15 @@ public final class LoomShaderMachine {
 
     public func set(_ input: LoomShaderInput, _ v: SIMD4<Float>) {
         guard let at = inputs[input] else { return }
-        for k in 0 ..< input.type.size { registers[at + k] = v[k] }
+        for k in 0 ..< min(4, input.type.components) { registers[at + k] = v[k] }
     }
+
+    public func set(_ input: LoomShaderInput, _ values: [Float]) {
+        guard let at = inputs[input] else { return }
+        for k in 0 ..< min(values.count, input.type.components) { registers[at + k] = values[k] }
+    }
+
+    public func uses(_ input: LoomShaderInput) -> Bool { inputs[input] != nil }
 
     public func setArgument(_ index: Int, _ v: SIMD4<Float>) {
         guard (0 ..< 8).contains(index) else { return }
@@ -100,7 +107,7 @@ struct LoomShaderMachineBuilder {
         try program.validate()
         arguments = try alloc(32)
         for input in LoomShaderInput.allCases where input.available(in: program.kind) {
-            inputs[input] = try alloc(input.type.size)
+            inputs[input] = try alloc(input.type.components)
         }
         for (i, t) in program.globals.enumerated() {
             let at = try alloc(t.components)

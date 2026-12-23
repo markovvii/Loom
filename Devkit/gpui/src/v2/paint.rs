@@ -153,7 +153,7 @@ impl State {
         state.sprite(scene, tile, shape, opacity);
     }
 
-    fn text(self, scene: &mut Scene, item: &Record, retained: &mut Vec<Rc<[Glyph]>>) {
+    fn text(self, scene: &mut Scene, item: &Record, retained: &mut Vec<Text>) {
         let p = item.p;
         let m = self.matrix;
         let [x, y, w, h, wide, tall, opacity] = floats(p, 16);
@@ -167,18 +167,18 @@ impl State {
             return;
         }
         let content_mask = self.mask();
-        let glyphs = item.text.unwrap();
+        let text = item.text.unwrap();
         let mut opened = false;
         let mut highest_color_page = 0;
         let mut color_right = f32::NEG_INFINITY;
         let mut color_left = f32::INFINITY;
         let mut separate_colors = false;
         let limit = self.clip.bottom_right();
-        for glyph in glyphs.iter() {
+        text.for_each(|glyph, color| {
             let x = left + glyph.x * sx;
             let y = top + glyph.y * sy;
             if Px(x) >= limit.x || Px(y) >= limit.y {
-                continue;
+                return;
             }
             let tile = glyph.mask.tile;
             let bounds = rect(
@@ -188,7 +188,7 @@ impl State {
                 tile.bounds.size.height.0 as f32 * sy,
             );
             if bounds.right() <= self.clip.left() || bounds.bottom() <= self.clip.top() {
-                continue;
+                return;
             }
             if !opened {
                 scene.push_layer();
@@ -210,7 +210,7 @@ impl State {
                 if separate_colors {
                     scene.push_layer();
                 }
-                self.sprite(scene, tile, shape, glyph.color.a * opacity);
+                self.sprite(scene, tile, shape, color.a * opacity);
                 if separate_colors {
                     scene.pop_layer();
                 }
@@ -221,14 +221,14 @@ impl State {
                     tile,
                     bounds,
                     content_mask,
-                    color: glyph.color.opacity(alpha),
+                    color: color.opacity(alpha),
                     transformation: Default::default(),
                 });
             }
-        }
+        });
         if opened {
             scene.pop_layer();
-            retained.push(glyphs.clone());
+            retained.push(text.clone());
         }
     }
 

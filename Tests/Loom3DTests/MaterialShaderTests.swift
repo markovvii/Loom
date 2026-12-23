@@ -28,7 +28,15 @@ final class MaterialShaderTests: XCTestCase {
     func testAdmission() throws {
         let scene = #"Scene3D { Mesh(.box).material(.shader("screenLens", args: [0, 0.1], textures: [["asset": "pair"]])) }.frame(width: 40, height: 40)"#
         XCTAssertNoThrow(try LoomCompiler.compile(Self.shaders + scene, trust: .app))
-        XCTAssertThrowsError(try LoomCompiler.compile(Self.shaders + scene, trust: .user))
+        XCTAssertNoThrow(try LoomCompiler.compile(Self.shaders + scene, trust: .user))
+        let metal = #"""
+        shader rawLens """
+        LOOM_MATERIAL(rawLens) { thread half4 *p = nullptr; return half4(1); }
+        """
+        Scene3D { Mesh(.box).material(.shader("rawLens")) }
+        """#
+        XCTAssertNoThrow(try LoomCompiler.compile(metal, trust: .app))
+        XCTAssertThrowsError(try LoomCompiler.compile(metal, trust: .user))
         XCTAssertThrowsError(try LoomCompiler.compile(Self.shaders + #"Scene3D { Mesh(.box).material(.shader("flatFill")) }"#, trust: .app))
         XCTAssertThrowsError(try LoomCompiler.compile(Self.shaders + #"Scene3D { Mesh(.box).material(.shader("screenLens", ink: 2)) }"#, trust: .app))
         XCTAssertThrowsError(try LoomCompiler.compile(Self.shaders + #"MetalView("screenLens")"#, trust: .app))
@@ -84,5 +92,42 @@ final class MaterialShaderTests: XCTestCase {
         XCTAssertEqual(px(p, 40, 40), [0, 0, 255])
         XCTAssertEqual(px(p, 200, 40), [255, 0, 0])
         XCTAssertEqual(px(p, 120, 124), [0, 255, 0])
+    }
+
+    @MainActor func testLocalInputsMatchTheCPUOnCustomGeometry() throws {
+        var document = try LoomCompiler.compile(#"""
+        shader sides """
+        LOOM_MATERIAL(sides) {
+            float3 tint = surface.local.x < 0 ? float3(1, 0, 0) : loom_color(u.args[0]).rgb;
+            float facing = dot(surface.localNormal, float3(0, 0, 1)) * step(0.5, dot(surface.localView, float3(0, 0, 1)));
+            float3 axis = surface.model * float3(1, 0, 0);
+            return half4(half3(tint * facing * axis.x), 1);
+        }
+        """
+        Scene3D(camera: .ortho(size: 4, position: [0, 0, 10], target: [0, 0, 0]), background: "#000000", shadows: false) {
+            Mesh(geometry: ["positions": [-1, -1, 0, -0.2, -1, 0, -0.2, 1, 0, -1, 1, 0, 0.2, -1, 0, 1, -1, 0, 1, 1, 0, 0.2, 1, 0], "indices": [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]])
+                .material(.shader("sides", args: ["#00FF00"]))
+        }.frame(width: 100, height: 100)
+        """#, trust: .app)
+        try LoomShaderBuild.embedLibrary(&document, file: "sides.loom")
+        let view = LoomView(document: document, theme: .light, frame: NSRect(x: 0, y: 0, width: 100, height: 100), trust: .app)
+        let window = SnapshotWindow(hosting: view)
+        defer { window.close() }
+        view.startSources()
+        view.updateNow()
+        guard let plugin = view.plugin(LoomScenePlugin.self), let renderer = plugin.renderer else { throw XCTSkip("Metal unavailable") }
+        guard renderer.metal.materialPipeline("sides", library: plugin.scene.shaderLibrary) != nil else { throw XCTSkip("LoomUI shader library unavailable") }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 200, height: 200, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .shared
+        let target = try XCTUnwrap(renderer.metal.device.makeTexture(descriptor: d))
+        plugin.render(dt: 0, snapshot: target)
+        renderer.waitIdle()
+        var p = [UInt8](repeating: 0, count: 200 * 200 * 4)
+        target.getBytes(&p, bytesPerRow: 800, from: MTLRegionMake2D(0, 0, 200, 200), mipmapLevel: 0)
+        func px(_ x: Int, _ y: Int) -> [UInt8] { Array(p[(y * 400 + x * 2) * 4 ..< (y * 400 + x * 2) * 4 + 3]) }
+        XCTAssertEqual(px(35, 50), [0, 0, 255])
+        XCTAssertEqual(px(65, 50), [0, 255, 0])
+        XCTAssertEqual(px(5, 5), [0, 0, 0])
     }
 }

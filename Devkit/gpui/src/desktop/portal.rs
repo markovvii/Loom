@@ -412,6 +412,15 @@ pub fn loom_portal_inhibit(id: u32, token: char_p::Ref<'_>, reason: char_p::Ref<
     call(id, INHIBIT, "Inhibit", &(parent::or_window(""), IDLE, options));
 }
 
+#[cfg(feature = "pipewire-camera")]
+pub(super) fn camera_remote() -> Option<std::os::fd::OwnedFd> {
+    let (connection, owner) = portal(|p| (p.connection.clone(), p.owner.clone()))?;
+    if owner.is_empty() { return None; }
+    let options = HashMap::<&str, Value<'_>>::new();
+    let reply = connection.call_method(Some(owner.as_str()), PATH, Some(CAMERA), "OpenPipeWireRemote", &(options,)).ok()?;
+    reply.body().deserialize::<zbus::zvariant::OwnedFd>().ok().map(Into::into)
+}
+
 #[ffi_export]
 pub fn loom_portal_access_camera(id: u32, token: char_p::Ref<'_>) {
     let options = HashMap::from([("handle_token", Value::from(token.to_str()))]);

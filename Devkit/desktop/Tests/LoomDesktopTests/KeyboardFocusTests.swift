@@ -51,14 +51,14 @@ final class KeyboardFocusTests: XCTestCase {
         }
         """)
         var visited: [String?] = []
-        for _ in 0..<5 {
+        for _ in 0..<6 {
             _ = press(screen, "tab")
             visited.append(screen.editing ? "field" : focusedID(screen))
         }
-        XCTAssertEqual(visited, ["button", "field", "row", "toggle", "button"])
+        XCTAssertEqual(visited, ["button", "field", "row", "inner", "toggle", "button"])
         _ = press(screen, "shift+tab")
         XCTAssertEqual(focusedID(screen), "toggle")
-        _ = press(screen, "shift+tab", "shift+tab")
+        _ = press(screen, "shift+tab", "shift+tab", "shift+tab")
         XCTAssertTrue(screen.editing)
         XCTAssertNil(screen.focused)
     }
@@ -190,6 +190,45 @@ final class KeyboardFocusTests: XCTestCase {
         let screen = try open("VStack { Button(\"One\") { }; Button(\"Two\") { } }")
         _ = press(screen, "tab", "tab")
         XCTAssertEqual(screen.accessNodes().filter(\.focused).map(\.label), ["Two"])
+    }
+
+    func testAScreenReaderHearsAndPressesTheFocusedControlInsideARow() throws {
+        let screen = try open("""
+        state on = true
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text("Anna")
+                Button("Accept") { emit("accept") }
+                Text("Decline").onTap { emit("decline") }
+                Toggle(isOn: $on)
+                TextField("Note")
+                Text("Hold").onLongPress { emit("hold") }
+                Text("Hidden").accessibility(role: "none").onTap { }
+            }.onTap { emit("row") }
+            Button("Last") { }
+        }
+        """)
+        func heard(among labels: [String]) throws -> Access.Node {
+            _ = press(screen, "tab")
+            let nodes = screen.accessNodes(), focused = nodes.filter(\.focused)
+            XCTAssertEqual(nodes.map(\.label), labels)
+            XCTAssertEqual(focused.count, 1)
+            return try XCTUnwrap(focused.first)
+        }
+        let row = try heard(among: ["Anna", "Last"])
+        XCTAssertEqual(row.label, "Anna")
+        for (label, role, event) in [("Accept", Access.Role.button, "accept"), ("Decline", .button, "decline"), ("Anna", .toggle, nil), ("Note", .field, nil), ("Hold", .text, nil)] as [(String, Access.Role, String?)] {
+            let control = try heard(among: ["Anna", label, "Last"])
+            XCTAssertEqual(control.label, label)
+            XCTAssertEqual(control.role, role)
+            XCTAssertNotEqual(control.id, row.id)
+            events = []
+            screen.perform(control, .press, value: .nan, text: "")
+            XCTAssertEqual(events, event.map { [$0] } ?? [])
+        }
+        XCTAssertEqual(screen.runtime.value(of: "on"), .bool(false))
+        XCTAssertEqual(try heard(among: ["Anna", "Last"]).label, "Last")
+        XCTAssertEqual(try heard(among: ["Anna", "Last"]).id, row.id)
     }
 
     func testAScreenReaderHearsTheSelectedSegment() throws {

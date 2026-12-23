@@ -24,6 +24,9 @@ public final class LinuxPlatform: PlatformServicing {
     public let network: PlatformNetwork
     public var application: PlatformApplication { linux }
     public let capturePermissions: PlatformCapturePermissions
+    private let devices = LinuxCaptureDevices()
+    private let camera: HostCamera
+    public var captureDevices: PlatformCaptureDevices { devices }
     public let accessibility: PlatformAccessibility
     public let sounds: PlatformSounds
     public let secrets: PlatformSecrets
@@ -54,6 +57,7 @@ public final class LinuxPlatform: PlatformServicing {
         location = portal.map { PortalLocation(bus: $0) } ?? base.location
         network = portal.map { PortalNetwork(bus: $0) } ?? base.network
         capturePermissions = portal.map { PortalCapturePermissions(bus: $0) } ?? base.capturePermissions
+        camera = HostCamera(portal: portal != nil)
         self.notifications = notifications.map { DesktopNotificationCenter(bus: $0) } ?? base.notifications
         screens = monitors.map { LinuxScreens(source: $0) } ?? base.screens
         input = HostInput(base: base.input, idle: { idle.current }, languages: keyboard?.languages ?? { nil })
@@ -71,6 +75,10 @@ public final class LinuxPlatform: PlatformServicing {
     public static func run(_ loop: @escaping () -> Bool) -> Bool {
         guard let platform = Platform.current as? LinuxPlatform else { return loop() }
         return platform.host.run(platform.linux, loop)
+    }
+
+    public func makeCameraSession(uniqueID: String) -> PlatformCameraSession? {
+        devices.makeCameraSession(uniqueID: uniqueID, permissions: capturePermissions, host: camera)
     }
 
     public func pasteboard(named name: String) -> PlatformPasteboard { base.pasteboard(named: name) }

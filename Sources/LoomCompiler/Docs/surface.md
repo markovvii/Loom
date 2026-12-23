@@ -74,7 +74,7 @@ Fills the background with a gradient, following `cornerRadius`. `angle` is in de
 ### shader
 
 `shader("name", a, b, …, animated: true)` (also `colorEffect`, `distortionEffect`, `layerEffect`) runs a Metal function over the view's rendered content. Up to 8 arguments: numbers, colour tokens or lists of up to 4 numbers; a change redraws without layout.
-Built-ins: `identity`, `grayscale(amount)`, `tint(color, amount)`, `shimmer(color, width, period)`, `wave(amplitude, wavelength, speed)`, `ripple([x, y, 1], amplitude, frequency, decay, speed, period)`, `pixellate(cell)`, `mosaic([columns, rows], step, [coarse, fine], [x, y])` (a cell-by-cell staged reveal, the `shaders` topic), `glow(color, radius, strength)`, `noise(amount)`.
+Built-ins: `identity`, `grayscale(amount)`, `tint(color, amount)`, `shimmer(color, width, period)`, `wave(amplitude, wavelength, speed)`, `ripple([x, y, 1], amplitude, frequency, decay, speed, period)`, `pixellate(cell)`, `mosaic([columns, rows], step, [coarse, fine], [x, y])` (a cell-by-cell staged reveal, the `shaders` topic), `glow(color, radius, strength)`, `noise(amount)`, `scatter(…)` (blocks that fly off in a sweeping front, the `shaders` topic).
 `animated: true` gives the function a running `time`. App documents can write their own (the `shaders` topic). Without Metal the plain view shows.
 
 ### stroke

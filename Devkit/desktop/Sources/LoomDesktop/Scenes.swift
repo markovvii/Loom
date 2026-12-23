@@ -95,8 +95,11 @@ final class Scenes {
     private let handlers: Set<String>
     private let handlesKeys: Bool
 
+    private let materials: [String: LoomShaderProgram]
+
     init(_ screen: Screen) {
         self.screen = screen
+        materials = SceneDriver3D.materials(in: screen.document)
         handlers = Set(screen.document.handlers.map(\.name))
         handlesKeys = handlers.contains("key")
     }
@@ -111,8 +114,8 @@ final class Scenes {
     }
 
     private func driver(isMain: Bool) -> SceneDriver3D {
-        guard isMain, handlers.contains("tick") else { return SceneDriver3D(trust: screen.runtime.trust) }
-        return SceneDriver3D(trust: screen.runtime.trust) { [weak screen] step in
+        guard isMain, handlers.contains("tick") else { return SceneDriver3D(trust: screen.runtime.trust, materials: materials) }
+        return SceneDriver3D(trust: screen.runtime.trust, materials: materials) { [weak screen] step in
             _ = screen?.runtime.handle("tick", [.double(step)])
         }
     }

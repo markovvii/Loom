@@ -208,20 +208,29 @@ extension GLTFPNG.Image {
         let rows = Self.shares(height, max(1, Int((Double(height) * scale).rounded())))
         var result = Self(width: columns.count, height: rows.count, pixels: [])
         result.pixels.reserveCapacity(columns.count * rows.count * 4)
+        var line = [SIMD4<Float>](repeating: .zero, count: columns.count)
         for row in rows {
-            var line = [Float](repeating: 0, count: columns.count * 4)
+            for index in line.indices { line[index] = .zero }
             for (y, height) in row {
                 if current != y {
                     draw(y, &pixels, 0)
                     current = y
                 }
                 for (x, column) in columns.enumerated() {
+                    var sum = line[x]
                     for (source, width) in column {
-                        for channel in 0..<4 { line[x * 4 + channel] += Float(pixels[source * 4 + channel]) * width * height }
+                        let pixel = SIMD4(pixels[source * 4], pixels[source * 4 + 1], pixels[source * 4 + 2], pixels[source * 4 + 3])
+                        sum += SIMD4<Float>(pixel) * width * height
                     }
+                    line[x] = sum
                 }
             }
-            result.pixels += line.map { UInt8(min(255, max(0, $0.rounded()))) }
+            for sum in line {
+                for channel in 0..<4 {
+                    let whole = Int(sum[channel]), level = sum[channel] - Float(whole) >= 0.5 ? whole + 1 : whole
+                    result.pixels.append(UInt8(min(255, max(0, level))))
+                }
+            }
         }
         return result
     }

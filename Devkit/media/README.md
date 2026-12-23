@@ -15,7 +15,7 @@ PNG, JPEG and WebP produce still frames. GIF playback uses composited frames and
 
 ## Sounds
 
-`decode_sound` returns a sound as interleaved stereo samples at 48 kHz. It is a Rust function without a C interface. The format comes from the bytes: WAV, Ogg with Vorbis, Opus or FLAC, MP3, AAC or ALAC in MP4, FLAC, CAF and AIFF. Plain WAV with one or two channels is read without FFmpeg. The limit is three minutes.
+`decode_sound` returns a sound as interleaved stereo samples at 48 kHz. It is a Rust function without a C interface. The format comes from the bytes: WAV, Ogg with Vorbis, Opus or FLAC, MP3, AAC on its own (ADTS), AAC or ALAC in MP4, FLAC, CAF and AIFF. Plain WAV with one or two channels is read without FFmpeg. The limit is three minutes.
 
 ## Limits
 

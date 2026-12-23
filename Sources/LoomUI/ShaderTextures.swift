@@ -570,7 +570,7 @@ enum LoomShaderChain {
         [Float(size.width), Float(size.height), time, Float(scale)] + args + [Float(contentScale), Float(sourceScale), Float(target.width), Float(target.height)]
     }
 
-    static func draw(_ buffer: MTLCommandBuffer, _ pipeline: MTLRenderPipelineState, into target: MTLTexture, uniforms: [Float], content: MTLTexture?, source: MTLTexture?, inputs: [LoomShaderTexture?], blur: [Float]? = nil) -> Bool {
+    static func draw(_ buffer: MTLCommandBuffer, _ pipeline: MTLRenderPipelineState, into target: MTLTexture, uniforms: [Float], content: MTLTexture?, source: MTLTexture?, inputs: [LoomShaderTexture?], blur: [Float]? = nil, grid: LoomScatterGrid? = nil) -> Bool {
         let shaders = LoomShaders.shared
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
@@ -591,7 +591,7 @@ enum LoomShaderChain {
             encoder.setFragmentSamplerState(input?.sampler ?? shaders.defaultSampler, index: index)
         }
         encoder.setFragmentTexture(source ?? shaders.placeholder, index: 3)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        LoomScatterDraw.draw(encoder, grid: grid, uniforms: values, content: content)
         encoder.endEncoding()
         return true
     }

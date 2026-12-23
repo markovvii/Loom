@@ -33,8 +33,11 @@ public struct LoomShaderInfo: Equatable {
 }
 
 public enum LoomShaderCode {
-    public static let curated: Set<String> = ["identity", "grayscale", "tint", "shimmer", "wave", "pixellate", "mosaic", "ripple", "aurora", "meshGradient", "blob", "glow", "noise", "gradient", "atlas", "quad"]
+    public static let curated: Set<String> = ["identity", "grayscale", "tint", "shimmer", "wave", "pixellate", "mosaic", "ripple", "aurora", "meshGradient", "blob", "glow", "noise", "gradient", "atlas", "quad", "scatter"]
     public static let instanced: Set<String> = ["atlas", "quad"]
+    public static let scattered: Set<String> = ["scatter"]
+    public static let maxScatterBlocks = 65536
+    public static let maxAppScatterBlocks = 1_048_576
     public static let kinds: [String: String] = ["COLOR_EFFECT": "color", "DISTORTION_EFFECT": "distortion", "LAYER_EFFECT": "layer", "FILL": "fill", "INSTANCE": "instance", "MATERIAL": "material"]
     public static let modifierKinds: [String: String] = ["colorEffect": "color", "distortionEffect": "distortion", "layerEffect": "layer"]
     public static let maxUntrustedArgument: Float = 64
@@ -411,6 +414,12 @@ struct LoomSceneVertex {
     float4 color;
     float4 lightPos;
     uint params [[flat]];
+    float3 local;
+    float3 localNormal;
+    float3 localCamera [[flat]];
+    float3 modelX [[flat]];
+    float3 modelY [[flat]];
+    float3 modelZ [[flat]];
 };
 
 struct LoomSceneUniforms {
@@ -428,6 +437,10 @@ struct LoomSurface {
     float4 color;
     float3 view;
     float2 screen;
+    float3 local;
+    float3 localNormal;
+    float3 localView;
+    float3x3 model;
 };
 
 #define LOOM_INPUTS LoomShaderInputs{loom_first, loom_second, loom_sampler0, loom_sampler1, loom_source, u.sourceScale}
@@ -491,10 +504,40 @@ static half4 NAME##_body(float2 position, LoomInstance instance, constant LoomUn
 #define LOOM_MATERIAL(NAME) \\
 static half4 NAME##_body(LoomSurface surface, constant LoomSceneUniforms &u, LoomShaderInputs inputs); \\
 fragment half4 NAME(LoomSceneVertex loom_in [[stage_in]], constant LoomSceneUniforms &u [[buffer(4)]], texture2d<half> loom_first [[texture(5)]], texture2d<half> loom_second [[texture(6)]], texture2d<half> loom_source [[texture(7)]], sampler loom_sampler0 [[sampler(4)]], sampler loom_sampler1 [[sampler(5)]]) { \\
-    LoomSurface s = { loom_in.world, normalize(loom_in.normal), loom_in.color, normalize(u.camera.xyz - loom_in.world), loom_in.position.xy / u.viewport }; \\
+    LoomSurface s = { loom_in.world, normalize(loom_in.normal), loom_in.color, normalize(u.camera.xyz - loom_in.world), loom_in.position.xy / u.viewport, loom_in.local, normalize(loom_in.localNormal), normalize(loom_in.localCamera - loom_in.local), float3x3(loom_in.modelX, loom_in.modelY, loom_in.modelZ) }; \\
     return NAME##_body(s, u, LoomShaderInputs{loom_first, loom_second, loom_sampler0, loom_sampler1, loom_source, 1.0}); \\
 } \\
 static half4 NAME##_body(LoomSurface surface, constant LoomSceneUniforms &u, LoomShaderInputs inputs)
 #endif
 """
+}
+
+public struct LoomScatterGrid: Equatable {
+    public let columns: Int
+    public let rows: Int
+    public let block: Double
+
+    public var count: Int { columns * rows }
+    public var slot: [Float] { [Float(columns), Float(rows), Float(block), 0] }
+
+    public init?(width: Double, height: Double, block requested: Double, limit: Int) {
+        guard width.isFinite, height.isFinite, width > 0, height > 0, width <= 65536, height <= 65536, limit > 0 else { return nil }
+        let base = requested.isFinite && requested >= 1 ? min(requested, 4096) : 2
+        func dimensions(_ step: Double) -> (Int, Int) {
+            let side = base + step
+            return (max(1, Int((width / side).rounded(.up))), max(1, Int((height / side).rounded(.up))))
+        }
+        var step = 0.0
+        if dimensions(0).0 * dimensions(0).1 > limit {
+            var low = 0.0, high = max(width, height).rounded(.up)
+            while low < high {
+                let middle = ((low + high) / 2).rounded(.down)
+                let (x, y) = dimensions(middle)
+                if x * y > limit { low = middle + 1 } else { high = middle }
+            }
+            step = low
+        }
+        (columns, rows) = dimensions(step)
+        block = base + step
+    }
 }

@@ -434,6 +434,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     private var boundFieldTexts: [ObjectIdentifier: String] = [:]
     private(set) var pressed: Element?
     public internal(set) var focused: Element?
+    var focusAnnouncer: (LoomAccessibilityElement) -> Void = { NSAccessibility.post(element: $0, notification: .focusedUIElementChanged) }
     let focusRing: CALayer = {
         let l = CALayer()
         l.borderWidth = 2

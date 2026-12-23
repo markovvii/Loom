@@ -2,6 +2,7 @@ use gpui::{
     Bounds, Font, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, Hsla, LineLayout, Pixels, Point, ShapedGlyph, ShapedRun, SharedString,
     TextRun, UnderlineStyle, StrikethroughStyle, Window, WindowTextSystem, font, point, px, rgba, size,
 };
+use icu_properties::{CodePointMapData, props::BidiMirroringGlyph};
 use icu_segmenter::{GraphemeClusterSegmenter, LineSegmenter};
 use safer_ffi::prelude::*;
 use std::{
@@ -304,7 +305,7 @@ fn right_to_left(text: &str) -> bool {
     if text.is_ascii() {
         return false;
     }
-    text.chars().any(|c| matches!(c as u32, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfefc))
+    text.chars().any(|c| matches!(c as u32, 0x590..=0x8ff | 0x200f | 0xfb1d..=0xfdff | 0xfe70..=0xfefc | 0x10800..=0x10fff | 0x1e800..=0x1efff))
 }
 
 struct Shaper<'a> {
@@ -691,8 +692,7 @@ fn clean_line(text: &str) -> Cow<'_, str> {
 }
 
 fn mirrored(c: char) -> char {
-    const PAIRS: [(char, char); 5] = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>'), ('\u{ab}', '\u{bb}')];
-    PAIRS.iter().find_map(|&(a, b)| if c == a { Some(b) } else if c == b { Some(a) } else { None }).unwrap_or(c)
+    CodePointMapData::<BidiMirroringGlyph>::new().get(c).mirroring_glyph.filter(|glyph| glyph.len_utf8() == c.len_utf8()).unwrap_or(c)
 }
 
 fn plain_run(len: usize, font: &Font) -> TextRun {
@@ -975,10 +975,10 @@ impl Line {
                 return if (local * 2. < s.width) != s.rtl { s.start } else { s.start + s.len };
             };
             if s.rtl {
-                return s.start + s.nearest(local);
+                return s.start + s.beside_letter(s.nearest(local), local);
             }
             let index = layout.index_for_x(px(local)).and_then(|glyph| s.ligature(glyph + 1)).map(|ligature| ligature.index(local));
-            return s.start + index.unwrap_or_else(|| layout.closest_index_for_x(px(local))).min(s.len);
+            return s.start + s.beside_letter(index.unwrap_or_else(|| layout.closest_index_for_x(px(local))).min(s.len), local);
         }
         if self.x(start) > self.x(end) { start } else { end }
     }
@@ -1084,6 +1084,21 @@ impl Segment {
         }
         let begins = (x < (cluster.left + cluster.right) / 2.) != cluster.backward;
         if begins { cluster.index } else { end }
+    }
+
+    fn beside_letter(&self, index: usize, x: f32) -> usize {
+        if self.text.is_ascii() && !self.text.as_bytes().contains(&b'\r') {
+            return index;
+        }
+        let mut start = 0;
+        for end in GraphemeClusterSegmenter::new().segment_str(&self.text) {
+            if end > index && start < index {
+                let away = |edge| (self.offset(edge) - x).abs();
+                return if away(start) < away(end) { start } else { end };
+            }
+            start = end;
+        }
+        index
     }
 
     fn ligature(&self, index: usize) -> Option<Ligature> {
@@ -1743,7 +1758,7 @@ pub fn loom_text_extent_edge(id: u32, line: u32, from: u32, to: u32, index: u32,
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use gpui::{TestAppContext, TestDispatcher};
 
@@ -1873,6 +1888,23 @@ mod tests {
     }
 
     #[test]
+    fn signs_between_numbers_face_the_way_they_do_between_hebrew_words() {
+        let system = system();
+        let sign = |text: &str, sign: char| {
+            let spans = sized(text, &[(text.len(), 13.)]);
+            let line = Shaper::new(&system, text, &spans).shape(0..text.len());
+            let index = text.find(sign).unwrap();
+            let glyphs = line.segments.iter().flat_map(|s| s.layout.iter().flat_map(|l| &l.runs).flat_map(|r| &r.glyphs).map(|g| (s.start + g.index, g.id)));
+            glyphs.into_iter().find(|(at, _)| *at == index).map(|(_, id)| id)
+        };
+        for c in ['(', '<', '\u{ab}', '‹', '›', '≤', '≥', '⟨', '4'] {
+            let between_words = sign(&format!("אב {c} גד"), c);
+            assert!(between_words.is_some());
+            assert_eq!(sign(&format!("אב 3 {c} 5"), c), between_words, "{c}");
+        }
+    }
+
+    #[test]
     fn a_wrapped_right_to_left_text_keeps_its_direction_and_hides_the_space() {
         let system = system();
         let text = "שלום לכולם one two";
@@ -1898,6 +1930,38 @@ mod tests {
         let dots = line.segments.iter().find(|s| s.len == 0).unwrap();
         assert!(dots.x == 0. && line.segments[0].x >= dots.width);
         assert_eq!(line.x(text.len()), 0.);
+    }
+
+    #[test]
+    fn a_point_in_every_right_to_left_script_finds_the_letter_under_it() {
+        let system = system();
+        for text in ["שלום a", "\u{1e900}\u{1e901}\u{1e902} a", "\u{10d00}\u{10d01} a", "\u{10900}\u{10901} a", "\u{200f}Hello"] {
+            let spans = sized(text, &[(text.len(), 13.)]);
+            let line = Shaper::new(&system, text, &spans).shape(0..text.len());
+            for (index, c) in text.char_indices().filter(|(_, c)| c.is_alphabetic()) {
+                let (next, glyph) = (index + c.len_utf8(), line.glyph(index));
+                let quarter = (glyph.right - glyph.left) / 4.;
+                let (left, right) = (line.index(glyph.left + quarter), line.index(glyph.right - quarter));
+                assert_eq!((left, right), if c.is_ascii() { (index, next) } else { (next, index) }, "{text:?} {c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_never_splits_a_letter_of_several_glyphs() {
+        let system = system();
+        for text in ["नमस्ते", "क्\u{200d}ष a", "a 😀\u{200d}😁 b", "ab\r\ncd", "אב 😀\u{200d}😁 ג"] {
+            let spans = sized(text, &[(text.len(), 13.)]);
+            let line = Shaper::new(&system, text, &spans).shape(0..text.len());
+            let letters: Vec<usize> = GraphemeClusterSegmenter::new().segment_str(text).collect();
+            for step in 0..=(line.width * 4.) as usize {
+                let x = step as f32 / 4.;
+                let found = line.index(x);
+                let nearest = letters.iter().map(|&letter| (line.x(letter) - x).abs()).fold(f32::MAX, f32::min);
+                assert!(letters.contains(&found), "{text:?} at {x} is split at {found}");
+                assert!((line.x(found) - x).abs() <= nearest + 0.01, "{text:?} at {x} is nearer to another letter than {found}");
+            }
+        }
     }
 
     #[test]
@@ -2620,7 +2684,7 @@ mod tests {
         }
     }
 
-    fn bundled() -> Rc<WindowTextSystem> {
+    pub fn bundled() -> Rc<WindowTextSystem> {
         let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, gpui_platform::current_text_system());
         cx.update(super::super::window::load_fonts);
         cx.add_empty_window().update(|window, _| window.text_system().clone())

@@ -5,6 +5,18 @@ import XCTest
 @testable import WindowsClipboard
 
 final class PlatformTests: XCTestCase {
+    #if os(Windows)
+    func testCameraSessionsWaitForStartBeforeRequestingAccess() throws {
+        let platform = WindowsPlatform(FakeOwner())
+        XCTAssertTrue(platform.captureDevices === platform.captureDevices)
+        let first = try XCTUnwrap(platform.makeCameraSession(uniqueID: "missing"))
+        let second = try XCTUnwrap(platform.makeCameraSession(uniqueID: "missing"))
+        XCTAssertFalse(first === second)
+        first.stop()
+        second.stop()
+    }
+    #endif
+
     func testRegistryAndNamedBoards() {
         let saved = Platform.current
         defer { Platform.install(saved) }

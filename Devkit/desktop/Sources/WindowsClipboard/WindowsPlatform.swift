@@ -36,6 +36,14 @@ public final class WindowsPlatform: PlatformServicing {
     public var glass: PlatformGlassFactory { base.glass }
     public var mapSnapshots: PlatformMapSnapshots { base.mapSnapshots }
     public let capturePermissions: PlatformCapturePermissions
+    #if os(Windows)
+    private let devices = WindowsCaptureDevices()
+    public var captureDevices: PlatformCaptureDevices { devices }
+
+    public func makeCameraSession(uniqueID: String) -> PlatformCameraSession? {
+        devices.makeCameraSession(uniqueID: uniqueID, permissions: capturePermissions, host: HostCapture())
+    }
+    #endif
     public let location: PlatformLocation
     public var userVerification: PlatformUserVerification { base.userVerification }
     public var fonts: PlatformFonts { base.fonts }

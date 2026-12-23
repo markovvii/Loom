@@ -4,7 +4,7 @@ import LoomSIMD
 final class RasterShadow3D {
     private static let side = SceneShadows3D.mapSize
     private static let maxOverdraw = 16
-    private var x = F3.zero, y = F3.zero, z = F3.zero, origin = F3.zero
+    private var x = F4.zero, y = F4.zero, z = F4.zero, origin = F4.zero
     private var offset: Float = 0
     private var bias: Float = 0
     private var depth: [Float] = []
@@ -14,9 +14,9 @@ final class RasterShadow3D {
 
     func begin(_ projection: SceneShadows3D.Projection) {
         let half = Float(Self.side) * 0.5
-        func column(_ v: F4) -> F3 { F3(v.x * half, v.y * -half, v.z) }
+        func column(_ v: F4) -> F4 { F4(v.x * half, v.y * -half, v.z, 0) }
         let m = projection.matrix.columns
-        (x, y, z, origin) = (column(m.0), column(m.1), column(m.2), column(m.3) + F3(half, half, 0))
+        (x, y, z, origin) = (column(m.0), column(m.1), column(m.2), column(m.3) + F4(half, half, 0, 0))
         offset = projection.texel * 1.5
         bias = projection.bias
         remaining = Self.side * Self.side * Self.maxOverdraw
@@ -28,7 +28,7 @@ final class RasterShadow3D {
     }
 
     @inline(__always)
-    private func project(_ point: F3) -> F3 {
+    private func project(_ point: F3) -> F4 {
         x * point.x + y * point.y + z * point.z + origin
     }
 
@@ -96,6 +96,48 @@ final class RasterShadow3D {
         }
     }
 
+    func visibility(_ world: F3, _ normal: F3) -> Float {
+        guard remaining >= 0 else { return 1 }
+        let p = project(world + normal * offset), side = Float(Self.side)
+        guard p.x > 0, p.x < side, p.y > 0, p.y < side, p.z < 1 else { return 1 }
+        let reference = p.z - bias, isShaded: Bool
+        switch Self.evenly(depth, p.x - 1.25, p.y - 1.25, reference) {
+        case true?: return 1
+        case false?: isShaded = true
+        case nil: isShaded = false
+        }
+        let fade = min(1, min(min(p.x, side - p.x), min(p.y, side - p.y)) * (24 / side))
+        return 1 + ((isShaded ? 0 : Self.filtered(depth, p.x, p.y, reference)) - 1) * fade
+    }
+
+    @inline(__always)
+    static func evenly(_ depth: [Float], _ x: Float, _ y: Float, _ z: Float) -> Bool? {
+        guard x >= 0, y >= 0 else { return nil }
+        let column = Int(x), row = Int(y)
+        guard column + 3 < side, row + 3 < side else { return nil }
+        let start = row &* side &+ column
+        guard start >= 0, start &+ 3 &* side &+ 3 < depth.count else { return nil }
+        @inline(__always)
+        func nearer(_ line: Int) -> SIMDMask<SIMD4<Int32>> {
+            let first = start &+ line &* side
+            return SIMD4(repeating: z) .< SIMD4(depth[first], depth[first &+ 1], depth[first &+ 2], depth[first &+ 3])
+        }
+        let a = nearer(0), b = nearer(1), c = nearer(2), d = nearer(3)
+        if a[0] {
+            let all = a .& b .& c .& d
+            return all[0] && all[1] && all[2] && all[3] ? true : nil
+        }
+        let any = a .| b .| c .| d
+        return any[0] || any[1] || any[2] || any[3] ? nil : false
+    }
+
+    static func filtered(_ depth: [Float], _ x: Float, _ y: Float, _ z: Float) -> Float {
+        let left = x - 1.25, right = x + 0.25, top = y - 1.25, bottom = y + 0.25
+        let upper = compare(depth, left, top, z) + compare(depth, right, top, z)
+        let lower = compare(depth, left, bottom, z) + compare(depth, right, bottom, z)
+        return (upper + lower) * 0.25
+    }
+
     @inline(__always)
     private static func compare(_ depth: [Float], _ x: Float, _ y: Float, _ z: Float) -> Float {
         let left = x.rounded(.down), top = y.rounded(.down)
@@ -106,17 +148,5 @@ final class RasterShadow3D {
         let c: Float = z < depth[y1 + x0] ? 1 : 0, d: Float = z < depth[y1 + x1] ? 1 : 0
         let upper = a + (b - a) * (x - left), lower = c + (d - c) * (x - left)
         return upper + (lower - upper) * (y - top)
-    }
-
-    func visibility(_ world: F3, _ normal: F3) -> Float {
-        guard remaining >= 0 else { return 1 }
-        let p = project(world + normal * offset), side = Float(Self.side)
-        guard p.x > 0, p.x < side, p.y > 0, p.y < side, p.z < 1 else { return 1 }
-        let fade = min(1, min(min(p.x, side - p.x), min(p.y, side - p.y)) * (24 / side))
-        let left = p.x - 1.25, right = p.x + 0.25, top = p.y - 1.25, bottom = p.y + 0.25
-        let reference = p.z - bias
-        let upper = Self.compare(depth, left, top, reference) + Self.compare(depth, right, top, reference)
-        let lower = Self.compare(depth, left, bottom, reference) + Self.compare(depth, right, bottom, reference)
-        return 1 + ((upper + lower) * 0.25 - 1) * fade
     }
 }

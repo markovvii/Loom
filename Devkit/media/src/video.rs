@@ -19,6 +19,7 @@ const MAX_CLIP_FRAMES: usize = 18_000;
 const MAX_TIMELINE: usize = 2 << 20;
 const MAX_SKIP: usize = 60;
 const MIN_SHOWN: usize = 16;
+const MAX_REORDERED: usize = 16;
 const DISCARDED: u32 = 4;
 const IDLE: Duration = Duration::from_secs(2);
 
@@ -225,10 +226,14 @@ impl Clip {
         });
         seats.push(Arc::downgrade(&self.player));
         drop(seats);
-        let from = index
+        let seek = index
             .checked_sub(1)
-            .map(|before| self.first + starts[before].midpoint(starts[index]) as i64);
+            .map(|before| (starts[index.saturating_sub(MAX_REORDERED)], starts[before].midpoint(starts[index])));
+        let from = seek.map(|(from, _)| self.first + from as i64);
         let mut command = self.input.command(from, starts.len() - index);
+        if let Some((from, shown)) = seek {
+            command.args(["-ss", &format!("{}us", shown - from)]);
+        }
         command.args(["-f", "rawvideo", "pipe:1"]);
         Some(Player {
             frames: process::Frames::start(command, bytes)?,
@@ -651,6 +656,30 @@ mod tests {
             }
         }
         assert!(taken.take(f64::NAN).is_none());
+    }
+
+    #[test]
+    fn a_fragmented_clip_starts_before_a_key_frame_at_the_asked_frame() {
+        let mut command = process::command();
+        command
+            .args(["-i", "fixtures/long.mp4", "-c", "copy"])
+            .args(["-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"]);
+        let (data, _) = process::run(
+            command,
+            |output| read_bounded(output, MAX_OUTPUT),
+            |info| read_bounded(info, MAX_INFO),
+        )
+        .unwrap();
+        let whole = Media::open(include_bytes!("../fixtures/long.mp4")).unwrap();
+        let fragmented = Media::open(&data.unwrap()).unwrap();
+        assert_eq!(fragmented.starts, whole.starts);
+        let (mut expected, mut out) = (vec![0; whole.size.bytes], vec![0; whole.size.bytes]);
+        for index in [359, 119, 239, 118, 480, 121, 658] {
+            let seconds = whole.starts[index] as f64 / SECOND as f64;
+            whole.render(seconds, &mut expected).unwrap();
+            fragmented.render(seconds, &mut out).unwrap();
+            assert!(out == expected, "{index}");
+        }
     }
 
     #[test]

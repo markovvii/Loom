@@ -77,7 +77,7 @@ extension LoomAccessibilityHost {
     func accessibilityInfo(for e: Element, prefix: String) -> LoomAccessibilityInfo {
         let style = e.style, explicit = style.accessibilityValue, help = style.accessibilityHelp
         var parsedText: NSString?
-        let role = reader.role(of: e, parsedText: &parsedText) ?? .group
+        let role = reader.role(of: e, parsedText: &parsedText) ?? (style.onTap == nil ? .group : .button)
         var info = LoomAccessibilityInfo(role: role, label: style.accessibilityLabel, help: help.isEmpty ? nil : help, enabled: !style.disabled)
         switch e.kind {
         case .text where style.accessibilityRole == "staticTextValue":

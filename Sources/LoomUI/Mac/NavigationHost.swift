@@ -1,7 +1,6 @@
 import AppKit
 import LoomCore
 import LoomNavigation
-@_exported import struct LoomNavigation.LoomSectionStack
 
 public protocol TrailingOverlayAdaptable: AnyObject {
     func setTrailingOverlayMode(_ overlay: Bool)

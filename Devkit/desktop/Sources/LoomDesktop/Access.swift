@@ -107,6 +107,7 @@ struct Access {
     let type: Typesetter
     let field: Field?
     let timeEntry: TimeEntry?
+    var focus: Element?
     let texts: FieldTexts
     let strings: [String: String]
     let place: (Element) -> Affine
@@ -151,7 +152,13 @@ struct Access {
             if node.link != nil, !s.disabled { node.allowed.insert(.press) }
             found.append(node)
             if node.link == nil, text?.links.isEmpty == false { found.append(contentsOf: links(e)) }
-            guard Self.exposesChildren(e) else { return }
+            guard Self.exposesChildren(e) else {
+                guard let focus, LoomFocusTraversal.speaks(focus, inside: e, readsSensitive: false) else { return }
+                let first = found.count
+                visit(focus, &found)
+                for i in first..<found.count where found[i].label.isEmpty && found[i].role != .button { found[i].label = node.label }
+                return
+            }
         }
         if e.isPager {
             let pages = e.layoutChildren
@@ -198,7 +205,8 @@ struct Access {
         if let role = Role(named: s.accessibilityRole) { return role }
         switch e.kind {
         case .text:
-            guard let role = role(of: e), role == .button || role == .slider || !text(of: e).isEmpty else { return nil }
+            let held: LoomAccessibilityRole? = e !== focus ? nil : pressAction(for: e) != nil ? .button : e.singleLink(in: styledText(e)) == nil ? .staticText : .link
+            guard let role = role(of: e) ?? held, role == .button || role == .slider || !text(of: e).isEmpty else { return nil }
             return role == .group ? .text : Role(role)
         case .toggle: return .toggle
         case .image where s.checkmark.isEmpty && s.onTap != nil: return .button

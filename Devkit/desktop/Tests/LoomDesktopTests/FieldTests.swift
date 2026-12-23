@@ -492,6 +492,26 @@ final class FieldTests: XCTestCase {
         return CGPoint(x: left.minX + (right.minX - left.minX) * part, y: left.midY)
     }
 
+    func testAGrowingFieldIsAsTallAsTheLinesItDraws() throws {
+        try startTextSystem()
+        let size = CGSize(width: 300, height: 200)
+        for padding in ["", ".padding(leading: 30)", ".padding(h: 16)"] {
+            for width in stride(from: 120, through: 200, by: 2) {
+                let document = try LoomCompiler.compile("""
+                state note = "hello wonderful world of things"
+                VStack { TextField("Note", text: $note).lineLimit(4)\(padding).id("note").frame(width: \(width)) }
+                """)
+                let screen = try Screen(document: document, title: "", size: size, state: [:])
+                screen.frame(size, scale: 1, time: 0)
+                var found: Element?
+                screen.runtime.root.forEachDescendant { if $0.kind == .textField { found = $0 } }
+                let field = try XCTUnwrap(found), layout = FieldLayout(field, screen.type, field: nil, texts: screen.painter.texts)
+                XCTAssertEqual(layout.overflow, 0, "\(width) \(padding)")
+                XCTAssertEqual(Double(field.frame.height), max(28, Double(layout.block.lines) * layout.block.height + Field.margin * 2), "\(width) \(padding)")
+            }
+        }
+    }
+
     func testTheCaretStaysInViewAfterTrailingSpaces() throws {
         try startTextSystem()
         for (kind, text, rightToLeft) in [("TextField", "a line that is longer than its field     ", false), ("SearchField", "one     ", true)] {

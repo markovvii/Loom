@@ -843,6 +843,61 @@ fn a_refused_list_drops_its_unpublished_pictures() -> Result<()> {
 }
 
 #[test]
+fn text_inks_keep_their_order_and_alpha_when_a_handle_is_reused() -> Result<()> {
+    let mut s = surface(32, 4);
+    let half = 0xff000080;
+    let rows: &[&[u32]] = &[
+        &[],
+        &[BLUE],
+        &[GREEN; 8],
+        &[RED, RED, RED, half, half, RED, RED, RED],
+        &[RED, GREEN, BLUE, half, BLUE, GREEN, RED, half],
+    ];
+    for (i, &inks) in rows.iter().enumerate() {
+        let generation = i as u32 + 1;
+        let mut list = List::new();
+        list.push(17, &[1, 0, 1, 0, 4, 4, WHITE, WHITE, WHITE, WHITE]);
+        let mut text = vec![1, 0, generation, 0, inks.len() as u32];
+        for (x, &ink) in inks.iter().enumerate() {
+            text.extend([1, 0, F(x as f32 * 4.), 0, ink]);
+        }
+        list.push(19, &text);
+        list.push(21, &[1, 0, generation, 0, 0, 0, F(32.), F(4.), F(32.), F(4.), F(1.)]);
+        let pixels = s.read(&list.finish())?;
+        for x in 0..8 {
+            let ink = inks.get(x).copied().unwrap_or(0);
+            check(&pixels, 32, 4 * x + 2, 2, ink.to_be_bytes());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bad_glyph_in_the_last_ink_run_does_not_replace_the_text() -> Result<()> {
+    let mut s = surface(8, 4);
+    let draw = [1, 0, 1, 0, 0, 0, F(8.), F(4.), F(8.), F(4.), F(1.)];
+    let mut first = List::new();
+    first.push(17, &[1, 0, 1, 0, 4, 4, WHITE, WHITE, WHITE, WHITE]);
+    first.push(19, &[1, 0, 1, 0, 1, 1, 0, 0, 0, GREEN]);
+    first.push(21, &draw);
+    let expected = s.read(&first.finish())?;
+    for (id, x) in [(2, F(4.)), (1, F(f32::NAN))] {
+        let mut next = List::new();
+        let mut text = vec![1, 0, 2, 0, 5];
+        for _ in 0..4 {
+            text.extend([1, 0, 0, 0, RED]);
+        }
+        text.extend([id, 0, x, 0, BLUE]);
+        next.push(19, &text);
+        assert!(s.stage(&[&next.finish()]).is_err());
+        let mut again = List::new();
+        again.push(21, &draw);
+        assert_eq!(s.read(&again.finish())?, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn color_glyphs_keep_paint_order_when_a_picture_page_is_reused() -> Result<()> {
     let color_glyph = |list: &mut List, id, bgra| {
         let mut glyph = vec![id, 0, 1, 0, 640, 4];

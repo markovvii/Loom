@@ -73,4 +73,5 @@ A disabled view refuses increment and decrement. The modifier adds no Tab stop a
 ## VoiceOver for rows
 
 A tappable view is one element: its label is the first text inside (or its own label), the other texts are its value, a descendant's `help:` is its help. It is a check box or radio button with a 0/1 value when it holds a `Toggle` or a view with that role, and `disabled(true)` reports it disabled. Press runs `onTap`, show menu runs `onMenu`.
+While a control inside it has the keyboard focus, that control is an element of its own with its own name, role and Press.
 Two rows with the same label get the preceding header as a prefix; trailing chevrons are dropped. A markdown text that is one link is a link; other links are its children. Movable rows get Move Up and Move Down actions.

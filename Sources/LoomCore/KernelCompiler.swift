@@ -1074,6 +1074,72 @@ struct KCompiler {
         }
     }
 
+    private mutating func loadList(_ source: KV) throws -> Int32 {
+        let src = try toBox(source)
+        guard nest > 0, loopInvariant(source), baseKey(source) != nil else {
+            let list = try newL()
+            try emit(KI(op: .listLoad, d: list, b: src))
+            return list
+        }
+        let key = KMemo(base: 10, a: src, b: 0, access: 0, param: 0, scalar: false)
+        if let list = recall(key) { return list }
+        let list = try newL()
+        try hoist(key, KI(op: .listLoad, d: list, b: src))
+        return list
+    }
+
+    private mutating func fieldScan(_ op: EachOp, _ body: [Instr], _ base: Int, _ source: KV, _ env: KEnv) throws -> KV? {
+        guard KFieldScan.operations.contains(op), !looping, inPlaceSlot == nil else { return nil }
+        if case .range = source { return nil }
+        var rest = body[...]
+        let field: LoomFieldSite
+        switch rest.popFirst() {
+        case let .localField(local, site)? where Int(local) == base:
+            field = site
+        case let .local(local)? where Int(local) == base:
+            guard case let .field(site)? = rest.popFirst() else { return nil }
+            field = site
+        default: return nil
+        }
+        let negated: Bool
+        switch rest.popLast() {
+        case .binary(.eq)?: negated = false
+        case .binary(.ne)?: negated = true
+        default: return nil
+        }
+        var key: KV
+        var keyField: LoomFieldSite?
+        switch rest.popFirst() {
+        case let .push(value)?: key = .c(value)
+        case let .slot(slot)?: key = .slot(slot)
+        case let .local(local)? where Int(local) < base: key = env.get(local)
+        case let .localField(local, site)? where Int(local) < base:
+            key = env.get(local)
+            keyField = site
+        default: return nil
+        }
+        if keyField == nil, case let .field(site)? = rest.first {
+            keyField = site
+            rest.removeFirst()
+        }
+        guard rest.isEmpty, !aggregate(key) else { return nil }
+        if let keyField { key = try self.field(key, keyField) }
+        guard !aggregate(key) else { return nil }
+        let keyOperand = try operand(key)
+        let list = try loadList(source)
+        let scan = KFieldScan(op: op, negated: negated, readsKeyField: keyField != nil, cache: newCache())
+        let name = site(field)
+        cost += 2
+        if op == .find || op == .filter {
+            let result = try newV()
+            try emit(KI(op: .scanFieldV, d: result, a: list, b: keyOperand, c: scan.packed, e: name))
+            return .v(result)
+        }
+        let result = try newS()
+        try emit(KI(op: .scanFieldS, d: result, a: list, b: keyOperand, c: scan.packed, e: name))
+        return .s(result)
+    }
+
     private mutating func each(_ op: EachOp, _ f: Int32, _ base: Int, _ source: KV, _ initial: KV?, _ env: KEnv) throws -> KV {
         guard f >= 0, Int(f) < program.count, op != .groupBy else { throw KFail() }
         guard depth % VM.tailDepthUnit + 1 < VM.callDepthLimit else { throw KFail() }
@@ -1119,6 +1185,7 @@ struct KCompiler {
                 return .v(result)
             }
         }
+        if let result = try fieldScan(op, program[Int(f)].code, base, source, env) { return result }
         // sortBy collects the keys like map, then sorts the loaded source list by them (`sortList`), so it needs that list.
         if op == .sortBy, case .range = source { throw KFail() }
         let i = try newS()
@@ -1136,20 +1203,8 @@ struct KCompiler {
             inPlaceList = list
             try emit(KI(op: .takeList, d: list))
             try emit(KI(op: .listCount, d: n, b: list))
-        } else if nest > 0, loopInvariant(source), baseKey(source) != nil {
-            let src = try toBox(source)
-            let key = KMemo(base: 10, a: src, b: 0, access: 0, param: 0, scalar: false)
-            if let r = recall(key) {
-                list = r
-            } else {
-                list = try newL()
-                try hoist(key, KI(op: .listLoad, d: list, b: src))
-            }
-            try emit(KI(op: .listCount, d: n, b: list))
         } else {
-            let src = try toBox(source)
-            list = try newL()
-            try emit(KI(op: .listLoad, d: list, b: src))
+            list = try loadList(source)
             try emit(KI(op: .listCount, d: n, b: list))
         }
         try emit(KI(op: .smov, d: i, a: try constS(.int(0))))

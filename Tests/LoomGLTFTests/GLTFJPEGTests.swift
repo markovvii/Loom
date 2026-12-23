@@ -36,6 +36,44 @@ final class GLTFJPEGTests: XCTestCase {
         }
     }
 
+    private func turned(_ v: [Int], scale: Int) -> [Int] {
+        let shared: Int = (v[2] + v[6]) * 4433, mix: Int = (v[7] + v[3] + v[5] + v[1]) * 9633
+        let even2: Int = shared - v[6] * 15137, even3: Int = shared + v[2] * 6270
+        let even0: Int = (v[0] + v[4]) << 13, even1: Int = (v[0] - v[4]) << 13
+        let z1: Int = (v[7] + v[1]) * -7373, z2: Int = (v[5] + v[3]) * -20995
+        let z3: Int = (v[7] + v[3]) * -16069 + mix, z4: Int = (v[5] + v[1]) * -3196 + mix
+        let even: [Int] = [even0 + even3, even1 + even2, even1 - even2, even0 - even3]
+        let b0: Int = v[7] * 2446 + z1 + z3, b1: Int = v[5] * 16819 + z2 + z4
+        let b2: Int = v[3] * 25172 + z2 + z3, b3: Int = v[1] * 12299 + z1 + z4
+        let odd: [Int] = [b3, b2, b1, b0]
+        let sums: [Int] = (0..<4).map { even[$0] + odd[$0] } + (0..<4).reversed().map { even[$0] - odd[$0] }
+        return sums.map { ($0 + (1 << (scale - 1))) >> scale }
+    }
+
+    func testBlocksOfEveryLoudnessMatchTheTransformWithWideNumbers() {
+        var random = SystemRandomNumberGenerator(), block = GLTFJPEGBlock()
+        for loudest in [0, 1, 40, 900, 16_000, 32_768, 40_000, 2_000_000, Int(Int16.max) * 65_535] {
+            for filled in [1, 2, 6, 64] {
+                var values = [Int](repeating: 0, count: 64)
+                for index in 0..<filled {
+                    let place = filled == 2 && index == 1 ? 63 : index
+                    values[place] = index == 0 ? -loudest : Int.random(in: -loudest...loudest, using: &random)
+                    block.put(values[place], at: place)
+                }
+                var samples = [UInt8](repeating: 7, count: 10 * 9)
+                block.draw(to: &samples, at: 11, stride: 10)
+                let columns = (0..<8).map { x in turned((0..<8).map { values[$0 * 8 + x] }, scale: 11) }
+                let rows = (0..<8).map { y in turned(columns.map { $0[y] }, scale: 18) }
+                for y in 0..<9 {
+                    for x in 0..<10 {
+                        let isInside = y > 0 && x > 0 && x < 9
+                        XCTAssertEqual(Int(samples[y * 10 + x]), isInside ? min(255, max(0, rows[y - 1][x - 1] + 128)) : 7, "\(values) at \(x), \(y)")
+                    }
+                }
+            }
+        }
+    }
+
     func testRejectsImagesOverThePixelLimitAndCutFiles() throws {
         for sample in samples {
             let jpeg = try bytes(sample)

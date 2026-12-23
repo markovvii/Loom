@@ -60,7 +60,16 @@ final class ShaderLanguageTests: XCTestCase {
         let update = ProcessInfo.processInfo.environment["LOOM_UPDATE_SHADER_FIXTURES"] != nil
         if update { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         var expected: Set<String> = []
-        for (name, source) in try Self.builtInCorpus() {
+        let material = ("material_surface", """
+        LOOM_MATERIAL(material_surface) {
+            float3 axis = surface.model * normalize(surface.localNormal);
+            float facing = saturate(dot(surface.normal, surface.view)) + saturate(dot(surface.localNormal, surface.localView));
+            half4 behind = inputs.sample0(surface.screen);
+            float3 tint = surface.color.rgb * 0.5 + surface.local * 0.25 + surface.world * 0.25 + axis * 0.1;
+            return mix(behind, half4(half3(tint * facing + u.camera.xyz * 0.0 + u.light.xyz * u.light.w * 0.0), 1), half(loom_arg(u, 0, 0.5)));
+        }
+        """)
+        for (name, source) in try Self.builtInCorpus() + [material] {
             guard let program = try? LoomShaderLanguage.compile(source, name: name) else { continue }
             let file = dir.appendingPathComponent("\(name).wgsl")
             expected.insert(file.lastPathComponent)

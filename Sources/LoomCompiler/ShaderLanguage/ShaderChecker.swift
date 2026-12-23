@@ -683,6 +683,10 @@ private struct ShaderChecker {
         case (.surface, "color"): input = .surfaceColor
         case (.surface, "view"): input = .surfaceView
         case (.surface, "screen"): input = .surfaceScreen
+        case (.surface, "local"): input = .surfaceLocal
+        case (.surface, "localNormal"): input = .surfaceLocalNormal
+        case (.surface, "localView"): input = .surfaceLocalView
+        case (.surface, "model"): input = .surfaceModel
         case (.uniforms, "args"): throw fail("read an argument as u.args[i]", e)
         default: input = nil
         }

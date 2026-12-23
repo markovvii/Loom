@@ -69,7 +69,7 @@ final class HostTextShaper: LoomTextShaper {
         if let index = indices[cut] { return index }
         let face = cut.face
         if let tags = LoomFontFeatures.tags(of: face.features) { loom_text_features(UInt32(face.features), tags) }
-        let made = loom_text_face(face.family, Float(face.size), Float(face.weight), Self.flags(cut))
+        let made = Self.lineMetrics(loom_text_face(face.family, Float(face.size), Float(face.weight), Self.flags(cut)), for: face)
         #if canImport(AppKit)
         let font = LoomFont.systemFont(ofSize: CGFloat(face.size))
         #else
@@ -80,6 +80,18 @@ final class HostTextShaper: LoomTextShaper {
         metrics.append(Metrics(ascent: Double(made.ascent), descent: Double(made.descent), font: font))
         indices[cut] = cuts.count - 1
         return cuts.count - 1
+    }
+
+    private static func lineMetrics(_ host: LoomTextFace, for face: Face) -> LoomTextFace {
+        #if !os(macOS)
+        if face.family == Palette.system {
+            var measured = host
+            measured.ascent = Float(face.size * 1950 / 2048)
+            measured.descent = Float(face.size * 494 / 2048)
+            return measured
+        }
+        #endif
+        return host
     }
 
     func metrics(_ face: Face) -> Metrics { metrics[index(Cut(face: face, italic: false))] }

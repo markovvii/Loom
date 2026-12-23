@@ -1,4 +1,4 @@
-use super::frame::{Glyph, Record, Texture, floats, scalar, word};
+use super::frame::{Record, Text, Texture, floats, scalar, word};
 use anyhow::{Context, Result, ensure};
 use gpui::{CornerCurve, DevicePixels, Size};
 use std::rc::Rc;
@@ -15,7 +15,7 @@ pub(super) enum Content {
     Group { end: usize, split: usize },
     Image(Rc<Texture>),
     Path { commands: Rc<[u8]>, local: Option<Area> },
-    Text(Rc<[Glyph]>),
+    Text(Text),
 }
 
 #[derive(Clone)]
@@ -696,12 +696,12 @@ mod tests {
     fn record_borrows_kept_payload_and_resources_without_the_curve_word() {
         let mut original = List::default();
         let commands: Rc<[u8]> = Rc::from([1, 2, 3, 4]);
-        let glyphs: Rc<[Glyph]> = Rc::from([]);
+        let glyphs = Rc::new(Vec::new());
         let mut words = [0; 17];
         words[16] = 1;
         original.push(3, &raw(3, &words), Some(CornerCurve::Continuous), Content::Plain).unwrap();
         original.push(6, &raw(6, &[0; 12]), None, Content::Path { commands: commands.clone(), local: None }).unwrap();
-        original.push(21, &raw(21, &[0; 8]), None, Content::Text(glyphs.clone())).unwrap();
+        original.push(21, &raw(21, &[0; 8]), None, Content::Text(Text::Colored(glyphs.clone()))).unwrap();
         let mut kept = List::default();
         kept.push(9, &raw(9, &[1f32.to_bits()]), None, Content::Plain).unwrap();
         kept.keep(&original, 0, 3).unwrap();
@@ -714,7 +714,8 @@ mod tests {
         assert_eq!(record.curve, CornerCurve::Continuous);
         assert!(std::ptr::eq(record.p, &kept.raw(1)[8..72]));
         assert!(Rc::ptr_eq(kept.record(2).path.unwrap(), &commands));
-        assert!(Rc::ptr_eq(kept.record(3).text.unwrap(), &glyphs));
+        let Some(Text::Colored(kept_glyphs)) = kept.record(3).text else { panic!() };
+        assert!(Rc::ptr_eq(kept_glyphs, &glyphs));
     }
 
     #[test]

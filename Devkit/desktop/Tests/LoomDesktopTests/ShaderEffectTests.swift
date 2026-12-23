@@ -109,7 +109,7 @@ final class ShaderEffectTests: XCTestCase {
     }
 
     func testOnlyAMovingEffectAsksForFrames() throws {
-        for (effect, moves) in [("grayscale", false), ("tint", false), ("pixellate", false), ("glow", false), ("shimmer", true), ("noise", true), ("wave", true), ("ripple", true)] {
+        for (effect, moves) in [("grayscale", false), ("tint", false), ("pixellate", false), ("glow", false), ("shimmer", true), ("noise", true), ("wave", true), ("ripple", true), ("scatter", true)] {
             func view(_ animated: Bool) throws -> Stage { try Stage("\(square).shader(\"\(effect)\", animated: \(animated))") }
             XCTAssertNil(try view(false).nextFrame(at: 0), effect)
             let moving = try view(true)
@@ -164,6 +164,15 @@ final class ShaderEffectTests: XCTestCase {
         XCTAssertNotNil(stage.nextFrame(at: 10.1875))
         XCTAssertNotNil(stage.nextFrame(at: 10.25))
         XCTAssertNil(stage.nextFrame(at: 10.3125))
+    }
+
+    func testAScatterStopsWhenEveryBlockIsGone() throws {
+        let effect = ".layerEffect(\"scatter\", [4], [0.5], [1, 0], [40], null, [0.2, 0.3], animated: true)"
+        let stage = try Stage(square + effect)
+        XCTAssertNotNil(stage.nextFrame(at: 3))
+        XCTAssertNotNil(stage.nextFrame(at: 3.5))
+        XCTAssertNil(stage.nextFrame(at: 3.9))
+        XCTAssertEqual(try shot(square + effect), try shot(square))
     }
 
     func testAClockLivesAsLongAsItsEffect() throws {

@@ -85,6 +85,12 @@ struct LoomSceneVertex {
     float4 color;
     float4 lightPos;
     uint params [[flat]];
+    float3 local;
+    float3 localNormal;
+    float3 localCamera [[flat]];
+    float3 modelX [[flat]];
+    float3 modelY [[flat]];
+    float3 modelZ [[flat]];
 };
 
 struct LoomSceneUniforms {
@@ -102,6 +108,10 @@ struct LoomSurface {
     float4 color;
     float3 view;
     float2 screen;
+    float3 local;
+    float3 localNormal;
+    float3 localView;
+    float3x3 model;
 };
 
 #define LOOM_INPUTS LoomShaderInputs{loom_first, loom_second, loom_sampler0, loom_sampler1, loom_source, u.sourceScale}
@@ -165,7 +175,7 @@ static half4 NAME##_body(float2 position, LoomInstance instance, constant LoomUn
 #define LOOM_MATERIAL(NAME) \
 static half4 NAME##_body(LoomSurface surface, constant LoomSceneUniforms &u, LoomShaderInputs inputs); \
 fragment half4 NAME(LoomSceneVertex loom_in [[stage_in]], constant LoomSceneUniforms &u [[buffer(4)]], texture2d<half> loom_first [[texture(5)]], texture2d<half> loom_second [[texture(6)]], texture2d<half> loom_source [[texture(7)]], sampler loom_sampler0 [[sampler(4)]], sampler loom_sampler1 [[sampler(5)]]) { \
-    LoomSurface s = { loom_in.world, normalize(loom_in.normal), loom_in.color, normalize(u.camera.xyz - loom_in.world), loom_in.position.xy / u.viewport }; \
+    LoomSurface s = { loom_in.world, normalize(loom_in.normal), loom_in.color, normalize(u.camera.xyz - loom_in.world), loom_in.position.xy / u.viewport, loom_in.local, normalize(loom_in.localNormal), normalize(loom_in.localCamera - loom_in.local), float3x3(loom_in.modelX, loom_in.modelY, loom_in.modelZ) }; \
     return NAME##_body(s, u, LoomShaderInputs{loom_first, loom_second, loom_sampler0, loom_sampler1, loom_source, 1.0}); \
 } \
 static half4 NAME##_body(LoomSurface surface, constant LoomSceneUniforms &u, LoomShaderInputs inputs)

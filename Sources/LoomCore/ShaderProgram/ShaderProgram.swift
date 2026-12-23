@@ -87,13 +87,15 @@ public enum LoomShaderInput: Int, CaseIterable, Sendable {
     case instanceUV, instanceCellUV, instanceOpacity, instanceCell, instanceIndex, instanceArgs, instanceCellRect, instanceCellBox
     case surfaceWorld, surfaceNormal, surfaceColor, surfaceView, surfaceScreen
     case camera, light, viewport
+    case surfaceLocal, surfaceLocalNormal, surfaceLocalView, surfaceModel
 
     public var type: LoomShaderType {
         switch self {
         case .position, .size, .targetSize, .instanceUV, .instanceCellUV, .surfaceScreen, .viewport: .float2
         case .time, .scale, .instanceOpacity, .instanceCell, .instanceIndex: .float
+        case .surfaceModel: .matrix(3)
         case .color, .instanceArgs, .instanceCellRect, .instanceCellBox, .surfaceColor, .camera, .light: .float4
-        case .surfaceWorld, .surfaceNormal, .surfaceView: .float3
+        case .surfaceWorld, .surfaceNormal, .surfaceView, .surfaceLocal, .surfaceLocalNormal, .surfaceLocalView: .float3
         }
     }
 
@@ -104,7 +106,7 @@ public enum LoomShaderInput: Int, CaseIterable, Sendable {
         case .size, .targetSize: kind != .material
         case .time, .scale: true
         case .instanceUV, .instanceCellUV, .instanceOpacity, .instanceCell, .instanceIndex, .instanceArgs, .instanceCellRect, .instanceCellBox: kind == .instance
-        case .surfaceWorld, .surfaceNormal, .surfaceColor, .surfaceView, .surfaceScreen, .camera, .light, .viewport: kind == .material
+        case .surfaceWorld, .surfaceNormal, .surfaceColor, .surfaceView, .surfaceScreen, .camera, .light, .viewport, .surfaceLocal, .surfaceLocalNormal, .surfaceLocalView, .surfaceModel: kind == .material
         }
     }
 }

@@ -87,6 +87,136 @@ LOOM_LAYER_EFFECT(loom_mosaic) {
     return layer.sample((floor((position - shift) / block) + 0.5) * block + shift);
 }
 
+struct LoomScatterOut {
+    float4 position [[position]];
+    float2 source;
+    float alpha;
+    float glow;
+};
+
+static float loom_scatter_hash(uint n) {
+    n = (n << 13U) ^ n;
+    n = n * (n * n * 15731U + 789221U) + 1376312589U;
+    return float(n & 0x7fffffffU) / float(0x7fffffff);
+}
+
+static float loom_scatter_noise(float x, uint salt) {
+    float cell = floor(x);
+    float f = x - cell;
+    uint i = uint(int(cell) + 4096);
+    float a = loom_scatter_hash(i * 7U + salt);
+    float b = loom_scatter_hash((i + 1U) * 7U + salt);
+    return mix(a, b, f * f * (3.0 - 2.0 * f));
+}
+
+static bool loom_scatter_empty(texture2d<half> content, float2 origin, float block, float scale) {
+    constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_zero);
+    half alpha = 0;
+    for (int i = 0; i < 5; i++) {
+        float2 at = i == 0 ? float2(0.5) : float2(i & 1 ? 0.25 : 0.75, i < 3 ? 0.25 : 0.75);
+        alpha = max(alpha, content.sample(s, (origin + at * block) * scale).a);
+    }
+    return alpha <= 0;
+}
+
+vertex LoomScatterOut loom_scatter_vertex(uint vid [[vertex_id]], constant LoomUniforms &u [[buffer(0)]], constant float4 &grid [[buffer(1)]], texture2d<half> content [[texture(0)]]) {
+    LoomScatterOut out;
+    out.position = float4(-2, -2, 0, 1);
+    out.source = float2(0);
+    out.alpha = 0;
+    out.glow = 0;
+    uint columns = uint(grid.x), rows = uint(grid.y), index = vid / 6;
+    float block = grid.z;
+    if (columns == 0 || rows == 0 || block <= 0 || index >= columns * rows) return out;
+    uint corners[6] = { 0, 1, 2, 1, 2, 3 };
+    uint c = corners[vid % 6];
+    float2 corner = float2(float(c & 1), float(c >> 1));
+    float2 cell = float2(float(index % columns), float(index / columns));
+    float2 origin = cell * block;
+    if (loom_scatter_empty(content, origin, block, u.contentScale)) return out;
+    float2 n = (cell + 0.5) / grid.xy;
+    uint salt = u.args[0].y != 0 ? uint(max(u.args[0].y, 0.0)) : (columns * 257U + rows * 131U) % 60000U;
+    uint key = index * 8U + salt;
+    float r0 = loom_scatter_hash(key), r1 = loom_scatter_hash(key + 1U), r2 = loom_scatter_hash(key + 2U);
+    float r3 = loom_scatter_hash(key + 3U), r4 = loom_scatter_hash(key + 4U), r5 = loom_scatter_hash(key + 5U);
+    bool speck = loom_scatter_hash(key + 6U) >= 1.0 - u.args[7].x;
+
+    float sweep = max(u.args[1].x, 0.0), ragged = max(u.args[1].y, 0.0), jitter = max(u.args[1].z, 0.0), swayAmount = u.args[1].w;
+    float kick = u.args[3].x, kickFloor = clamp(u.args[3].y, 0.0, 1.0);
+    float spread = clamp(u.args[4].z, 0.0, 2.0), drag = max(u.args[4].w, 0.0);
+    float lifeLow = u.args[5].x > 0 ? u.args[5].x : 0.5, lifeHigh = max(u.args[5].y, lifeLow);
+    float fadeFrom = clamp(u.args[5].z, 0.0, 0.99), ramp = max(u.args[5].w, 0.0);
+    float scaleFrom = u.args[6].x > 0 ? u.args[6].x : 1.0, scaleTo = u.args[6].y > 0 ? u.args[6].y : 1.0;
+    float glowAmount = u.args[6].z, glowUntil = u.args[6].w > 0 ? u.args[6].w : 1.0;
+
+    float front, wave;
+    float2 wind, bias;
+    if (u.args[2].z > 0) {
+        float2 center = u.args[2].xy;
+        float2 rel = (cell + 0.5) * block - center;
+        float far = max(max(length(center), length(center - float2(u.size.x, 0))), max(length(center - float2(0, u.size.y)), length(center - u.size)));
+        float distance = length(rel);
+        float2 outward = distance > 0.001 ? rel / distance : float2(0, 1);
+        float turn = atan2(rel.y, rel.x) / 6.2831853 + 0.5;
+        front = distance / max(far, 1.0);
+        wave = loom_scatter_noise(turn * 11.0, salt + 41U) * 0.6 + loom_scatter_noise(turn * 37.0 + front * 4.0, salt + 53U) * 0.4 - 0.5;
+        wind = outward * u.args[4].x;
+        bias = outward * u.args[3].z;
+    } else {
+        float2 direction = length(u.args[2].xy) > 0 ? normalize(u.args[2].xy) : float2(1, 0);
+        front = (dot(n - 0.5, direction) / (0.5 * (abs(direction.x) + abs(direction.y))) + 1.0) * 0.5;
+        float across = 1.0 - front, along = n.x * abs(direction.y) + n.y * abs(direction.x);
+        wave = loom_scatter_noise((along + across * 0.35) * 5.0, salt + 11U) * 0.65 + loom_scatter_noise(along * 19.0 - across * 3.0, salt + 29U) * 0.35 - 0.5;
+        wind = u.args[4].xy;
+        bias = u.args[3].zw;
+    }
+    float moment = clamp((0.64 * front + ragged * (wave + 0.5) + jitter * r0) / (0.64 + ragged + jitter), 0.0, 1.0);
+    float age = u.time - sweep * moment;
+    float own = age <= 0 ? 0 : (ramp > 0 && age < ramp ? age * age / (2.0 * ramp) : age - ramp * 0.5);
+
+    float2 center = origin + 0.5 * block;
+    float scale = 1, alpha = 1, glow = 0;
+    if (own > 0 && speck) {
+        float progress = own / (max(u.args[7].y, 0.001) * (0.7 + 0.6 * r1));
+        if (progress >= 1) return out;
+        if (length(wind) > 0) center += normalize(wind) * (4.0 * progress * progress);
+        scale = 1 - progress * progress;
+        alpha = 1 - progress;
+        glow = (1 - progress) * glowAmount * 0.55;
+    } else if (own > 0) {
+        float progress = own / mix(lifeLow, lifeHigh, r1);
+        if (progress >= 1) return out;
+        float angle = r2 * 6.2831853;
+        float2 push = float2(cos(angle), sin(angle)) * kick * (kickFloor + (1 - kickFloor) * r3) + bias * kick;
+        float2 pull = wind * (1 - spread * 0.5 + spread * r4);
+        float2 drift;
+        if (drag > 0.0001) {
+            float2 terminal = pull / drag;
+            drift = terminal * own + (push - terminal) * ((1 - exp(-drag * own)) / drag);
+        } else {
+            drift = push * own + 0.5 * pull * own * own;
+        }
+        drift += float2(sin(own * 5.3 + r5 * 6.2831853), cos(own * 4.1 + r1 * 6.2831853)) * (swayAmount * progress * progress);
+        center += drift;
+        scale = mix(scaleFrom, scaleTo, smoothstep(0.0, 1.0, progress));
+        alpha = 1 - smoothstep(fadeFrom, 1.0, progress);
+        glow = (1 - smoothstep(0.0, glowUntil, progress)) * glowAmount;
+    }
+    float2 p = center + (corner - 0.5) * block * scale;
+    out.position = float4(p.x / u.size.x * 2.0 - 1.0, 1.0 - p.y / u.size.y * 2.0, 0, 1);
+    out.source = origin + corner * block;
+    out.alpha = alpha;
+    out.glow = glow;
+    return out;
+}
+
+fragment half4 loom_scatter(LoomScatterOut in [[stage_in]], constant LoomUniforms &u [[buffer(0)]], texture2d<half> loom_texture [[texture(0)]]) {
+    LoomContent layer = { loom_texture, u.contentScale };
+    half4 color = layer.sample(in.source);
+    color.rgb = min(color.rgb + half3(half(in.glow)) * color.a, half3(color.a));
+    return color * half(in.alpha);
+}
+
 constant float2 loom_mesh_base[8] = {
     float2(0.80, 0.10), float2(0.60, 0.20), float2(0.35, 0.25), float2(0.25, 0.60),
     float2(0.20, 0.90), float2(0.40, 0.80), float2(0.65, 0.75), float2(0.75, 0.40)

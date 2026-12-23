@@ -149,7 +149,7 @@ pub(in crate::v2) struct Cache {
     path_key: Vec<u8>,
     outlines: Map<Vec<u8>, (Rc<slice::Outline>, bool)>,
     outline_key: Vec<u8>,
-    pub(super) retained_texts: Vec<Rc<[Glyph]>>,
+    pub(super) retained_texts: Vec<Text>,
 }
 
 // Pixels of new gradient bitmaps per frame, and the largest one cached.

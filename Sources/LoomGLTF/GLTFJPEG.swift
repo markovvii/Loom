@@ -10,6 +10,7 @@ struct GLTFJPEG {
         var rows = 0
         var table: [Int] = []
         var coefficients: [Int16] = []
+        var samples: [UInt8] = []
         var precision = [Int](repeating: -1, count: 64)
         var prediction = 0
         var dcTable = 0
@@ -124,7 +125,14 @@ struct GLTFJPEG {
             found[index].rows = Self.divide(height, maxVertical * 8) * plane.vertical
         }
         guard found.reduce(0, { $0 + Self.divide($1.width, 8) * Self.divide($1.height, 8) }) <= bytes.count * 8 else { return false }
-        for index in found.indices { found[index].coefficients = [Int16](repeating: 0, count: found[index].columns * found[index].rows * 64) }
+        for index in found.indices {
+            let count = found[index].columns * found[index].rows * 64
+            if isProgressive {
+                found[index].coefficients = [Int16](repeating: 0, count: count)
+            } else {
+                found[index].samples = [UInt8](repeating: 128, count: count)
+            }
+        }
         planes = found
         return true
     }
@@ -203,6 +211,7 @@ struct GLTFJPEG {
         let down = isInterleaved ? Self.divide(height, maxVertical * 8) : Self.divide(planes[only].height, 8)
         let codes = planes.map { (dcTables[$0.dcTable] ?? .empty, acTables[$0.acTable] ?? .empty) }
         var reader = GLTFJPEGReader(bytes: bytes, cursor: cursor)
+        var work = GLTFJPEGBlock()
         var endOfBand = 0
         var restarts: UInt8 = 0
         for index in scan.planes { planes[index].prediction = 0 }
@@ -220,10 +229,10 @@ struct GLTFJPEG {
                 let horizontal = isInterleaved ? planes[index].horizontal : 1, vertical = isInterleaved ? planes[index].vertical : 1
                 for y in 0..<vertical {
                     for x in 0..<horizontal {
-                        let block = ((row * vertical + y) * planes[index].columns + column * horizontal + x) * 64
+                        let line = row * vertical + y, place = column * horizontal + x, block = (line * planes[index].columns + place) * 64
                         let isRead: Bool
                         if !isProgressive {
-                            isRead = Self.readBlock(&reader, codes[index], &planes[index], block)
+                            isRead = Self.readBlock(&reader, codes[index], &planes[index], &work, line: line, column: place)
                         } else if scan.first == 0 {
                             isRead = Self.readDC(&reader, codes[index].0, scan, &planes[index], block)
                         } else if scan.high == 0 {
@@ -240,10 +249,10 @@ struct GLTFJPEG {
         return true
     }
 
-    private static func readBlock(_ reader: inout GLTFJPEGReader, _ codes: (GLTFJPEGCode, GLTFJPEGCode), _ plane: inout Plane, _ block: Int) -> Bool {
+    private static func readBlock(_ reader: inout GLTFJPEGReader, _ codes: (GLTFJPEGCode, GLTFJPEGCode), _ plane: inout Plane, _ work: inout GLTFJPEGBlock, line: Int, column: Int) -> Bool {
         guard let size = reader.symbol(codes.0), size <= 15 else { return false }
         plane.prediction += reader.signed(size)
-        plane.coefficients[block] = Int16(truncatingIfNeeded: plane.prediction)
+        work.put(Int(Int16(truncatingIfNeeded: plane.prediction)) * plane.table[0], at: 0)
         var place = 1
         while place < 64 {
             guard let symbol = reader.symbol(codes.1) else { return false }
@@ -255,9 +264,12 @@ struct GLTFJPEG {
             }
             place += run
             guard place < 64 else { return false }
-            plane.coefficients[block + zigzag[place]] = Int16(truncatingIfNeeded: reader.signed(size))
+            let index = zigzag[place]
+            work.put(Int(Int16(truncatingIfNeeded: reader.signed(size))) * plane.table[index], at: index)
             place += 1
         }
+        let stride = plane.columns * 8
+        work.draw(to: &plane.samples, at: line * 8 * stride + column * 8, stride: stride)
         return true
     }
 
@@ -353,42 +365,41 @@ struct GLTFJPEG {
     }
 
     private mutating func image(maxDimension: Int) -> GLTFPNG.Image {
-        let samples = planes.indices.map { index -> [UInt8] in
-            let plane = planes[index]
+        for index in planes.indices where isProgressive {
+            planes[index].samples = GLTFJPEGTransform.samples(planes[index].coefficients, planes[index].table, columns: planes[index].columns, rows: planes[index].rows)
             planes[index].coefficients = []
-            return GLTFJPEGTransform.samples(plane.coefficients, plane.table, columns: plane.columns, rows: plane.rows)
         }
         var lines = planes.map { _ in [UInt8](repeating: 0, count: width + 8) }
         let isRGB = isRGB
         return GLTFPNG.Image.render(width: width, height: height, maxDimension: maxDimension) { y, pixels, start in
-            for index in planes.indices { expand(samples[index], planes[index], row: y, to: &lines[index]) }
-            var target = start
-            for x in 0..<width {
-                let first = Int(lines[0][x])
-                if planes.count == 1 {
-                    pixels[target] = UInt8(first)
-                    pixels[target + 1] = UInt8(first)
-                    pixels[target + 2] = UInt8(first)
-                } else if isRGB {
-                    pixels[target] = UInt8(first)
-                    pixels[target + 1] = lines[1][x]
-                    pixels[target + 2] = lines[2][x]
-                } else {
-                    let blue = Int(lines[1][x]) - 128, red = Int(lines[2][x]) - 128
-                    pixels[target] = GLTFJPEGTransform.byte(first + (91881 * red + 32768) >> 16)
-                    pixels[target + 1] = GLTFJPEGTransform.byte(first + (32768 - 22554 * blue - 46802 * red) >> 16)
-                    pixels[target + 2] = GLTFJPEGTransform.byte(first + (116130 * blue + 32768) >> 16)
-                }
-                pixels[target + 3] = 255
-                target += 4
-            }
+            for index in planes.indices { expand(planes[index], row: y, to: &lines[index]) }
+            Self.write(lines, isRGB: isRGB, width: width, to: &pixels, at: start)
         }
     }
 
-    private func expand(_ samples: [UInt8], _ plane: Plane, row: Int, to line: inout [UInt8]) {
+    private static func write(_ lines: [[UInt8]], isRGB: Bool, width: Int, to pixels: inout [UInt8], at start: Int) {
+        let first = lines[0], second = lines.count > 1 ? lines[1] : first, third = lines.count > 1 ? lines[2] : first
+        var target = start
+        for x in 0..<width {
+            if lines.count == 1 || isRGB {
+                pixels[target] = first[x]
+                pixels[target + 1] = second[x]
+                pixels[target + 2] = third[x]
+            } else {
+                let level = Int(first[x]), blue = Int(second[x]) - 128, red = Int(third[x]) - 128
+                pixels[target] = GLTFJPEGTransform.byte(level + (91881 * red + 32768) >> 16)
+                pixels[target + 1] = GLTFJPEGTransform.byte(level + (32768 - 22554 * blue - 46802 * red) >> 16)
+                pixels[target + 2] = GLTFJPEGTransform.byte(level + (116130 * blue + 32768) >> 16)
+            }
+            pixels[target + 3] = 255
+            target += 4
+        }
+    }
+
+    private func expand(_ plane: Plane, row: Int, to line: inout [UInt8]) {
         let across = maxHorizontal / plane.horizontal, down = maxVertical / plane.vertical
         let stride = plane.columns * 8
-        let near = row / down * stride
+        let near = row / down * stride, samples = plane.samples
         let isSmoothAcross = across == 2 && down <= 2 && plane.width > 2
         if isSmoothAcross || (across == 1 && down == 2) {
             let isUpper = row % 2 == 0
@@ -399,10 +410,12 @@ struct GLTFJPEG {
             }
             func value(_ x: Int) -> Int { down == 1 ? Int(samples[near + x]) : Int(samples[near + x]) * 3 + Int(samples[other + x]) }
             let shift = down == 1 ? 2 : 4, left = down == 1 ? 1 : 8, right = down == 1 ? 2 : 7
+            var before = value(0), middle = before
             for x in 0..<plane.width {
-                let middle = value(x)
-                line[x * 2] = UInt8((middle * 3 + (x == 0 ? middle : value(x - 1)) + left) >> shift)
-                line[x * 2 + 1] = UInt8((middle * 3 + (x == plane.width - 1 ? middle : value(x + 1)) + right) >> shift)
+                let after = x == plane.width - 1 ? middle : value(x + 1)
+                line[x * 2] = UInt8(truncatingIfNeeded: (middle * 3 + before + left) >> shift)
+                line[x * 2 + 1] = UInt8(truncatingIfNeeded: (middle * 3 + after + right) >> shift)
+                (before, middle) = (middle, after)
             }
             return
         }
@@ -508,47 +521,83 @@ enum GLTFJPEGTransform {
     static func samples(_ coefficients: [Int16], _ table: [Int], columns: Int, rows: Int) -> [UInt8] {
         let stride = columns * 8
         var result = [UInt8](repeating: 0, count: stride * rows * 8)
-        var work = [Int](repeating: 0, count: 64)
+        var work = GLTFJPEGBlock()
         for row in 0..<rows {
             for column in 0..<columns {
                 let block = (row * columns + column) * 64
-                let corner = row * 8 * stride + column * 8
-                for index in 0..<64 { work[index] = Int(coefficients[block + index]) * table[index] }
-                for x in 0..<8 { turn(&work, x, 8, scale: 11, isLast: false) }
-                for y in 0..<8 {
-                    turn(&work, y * 8, 1, scale: 18, isLast: true)
-                    for x in 0..<8 { result[corner + y * stride + x] = byte(work[y * 8 + x] + 128) }
-                }
+                for index in 0..<64 where coefficients[block + index] != 0 { work.put(Int(coefficients[block + index]) * table[index], at: index) }
+                work.draw(to: &result, at: row * 8 * stride + column * 8, stride: stride)
             }
         }
         return result
     }
+}
 
-    private static func turn(_ work: inout [Int], _ start: Int, _ step: Int, scale: Int, isLast: Bool) {
-        let v0 = work[start], v1 = work[start + step], v2 = work[start + step * 2], v3 = work[start + step * 3]
-        let v4 = work[start + step * 4], v5 = work[start + step * 5], v6 = work[start + step * 6], v7 = work[start + step * 7]
-        if v1 | v2 | v3 | v4 | v5 | v6 | v7 == 0 {
-            let value = isLast ? (v0 + 16) >> 5 : v0 << 2
-            for index in 0..<8 { work[start + index * step] = value }
-            return
+struct GLTFJPEGBlock {
+    private typealias Lines<Scalar: SIMDScalar> = (SIMD8<Scalar>, SIMD8<Scalar>, SIMD8<Scalar>, SIMD8<Scalar>, SIMD8<Scalar>, SIMD8<Scalar>, SIMD8<Scalar>, SIMD8<Scalar>)
+
+    private static let mostForShortNumbers = 1 << 15
+
+    private var lines = [SIMD8<Int32>](repeating: .zero, count: 8)
+    private var reach = 0
+    private var isFlat = true
+
+    mutating func put(_ value: Int, at index: Int) {
+        lines[index >> 3][index & 7] = Int32(truncatingIfNeeded: value)
+        reach += abs(value)
+        if index > 0 { isFlat = false }
+    }
+
+    mutating func draw(to samples: inout [UInt8], at corner: Int, stride: Int) {
+        if isFlat {
+            let value = GLTFJPEGTransform.byte((Int(lines[0][0]) << 2 + 16) >> 5 + 128)
+            for y in 0..<8 {
+                let start = corner + y * stride
+                for x in start..<start + 8 { samples[x] = value }
+            }
+            lines[0] = .zero
+        } else {
+            if reach <= Self.mostForShortNumbers {
+                Self.write(Self.transformed(lines, Int32.self), &samples, corner, stride)
+            } else {
+                Self.write(Self.transformed(lines, Int64.self), &samples, corner, stride)
+            }
+            for index in 0..<8 { lines[index] = .zero }
         }
-        let shared = (v2 + v6) * 4433
-        let even2 = shared - v6 * 15137, even3 = shared + v2 * 6270
-        let even0 = (v0 + v4) << 13, even1 = (v0 - v4) << 13
-        let a0 = even0 + even3, a3 = even0 - even3, a1 = even1 + even2, a2 = even1 - even2
-        let mix = (v7 + v3 + v5 + v1) * 9633
-        let z1 = (v7 + v1) * -7373, z2 = (v5 + v3) * -20995
-        let z3 = (v7 + v3) * -16069 + mix, z4 = (v5 + v1) * -3196 + mix
-        let b0 = v7 * 2446 + z1 + z3, b1 = v5 * 16819 + z2 + z4
-        let b2 = v3 * 25172 + z2 + z3, b3 = v1 * 12299 + z1 + z4
-        let half = 1 << (scale - 1)
-        work[start] = (a0 + b3 + half) >> scale
-        work[start + step * 7] = (a0 - b3 + half) >> scale
-        work[start + step] = (a1 + b2 + half) >> scale
-        work[start + step * 6] = (a1 - b2 + half) >> scale
-        work[start + step * 2] = (a2 + b1 + half) >> scale
-        work[start + step * 5] = (a2 - b1 + half) >> scale
-        work[start + step * 3] = (a3 + b0 + half) >> scale
-        work[start + step * 4] = (a3 - b0 + half) >> scale
+        (reach, isFlat) = (0, true)
+    }
+
+    @inline(__always)
+    private static func write<Scalar: FixedWidthInteger & SIMDScalar>(_ v: Lines<Scalar>, _ samples: inout [UInt8], _ corner: Int, _ stride: Int) {
+        for y in 0..<8 {
+            let start = corner + y * stride
+            let row = SIMD8(v.0[y], v.1[y], v.2[y], v.3[y], v.4[y], v.5[y], v.6[y], v.7[y]) &+ 128
+            let bytes = SIMD8<UInt8>(truncatingIfNeeded: pointwiseMin(pointwiseMax(row, .zero), SIMD8(repeating: 255)))
+            for x in 0..<8 { samples[start + x] = bytes[x] }
+        }
+    }
+
+    @inline(__always)
+    private static func transformed<Scalar: FixedWidthInteger & SIMDScalar>(_ lines: [SIMD8<Int32>], _: Scalar.Type) -> Lines<Scalar> {
+        func line(_ index: Int) -> SIMD8<Scalar> { SIMD8(truncatingIfNeeded: lines[index]) }
+        let v = turn((line(0), line(1), line(2), line(3), line(4), line(5), line(6), line(7)), scale: 11)
+        func column(_ x: Int) -> SIMD8<Scalar> { SIMD8(v.0[x], v.1[x], v.2[x], v.3[x], v.4[x], v.5[x], v.6[x], v.7[x]) }
+        return turn((column(0), column(1), column(2), column(3), column(4), column(5), column(6), column(7)), scale: 18)
+    }
+
+    @inline(__always)
+    private static func turn<Scalar: FixedWidthInteger & SIMDScalar>(_ v: Lines<Scalar>, scale: Scalar) -> Lines<Scalar> {
+        let shared = (v.2 &+ v.6) &* 4433
+        let even2 = shared &- v.6 &* 15137, even3 = shared &+ v.2 &* 6270
+        let even0 = (v.0 &+ v.4) &<< 13, even1 = (v.0 &- v.4) &<< 13
+        let a0 = even0 &+ even3, a3 = even0 &- even3, a1 = even1 &+ even2, a2 = even1 &- even2
+        let mix = (v.7 &+ v.3 &+ v.5 &+ v.1) &* 9633
+        let z1 = (v.7 &+ v.1) &* -7373, z2 = (v.5 &+ v.3) &* -20995
+        let z3 = (v.7 &+ v.3) &* -16069 &+ mix, z4 = (v.5 &+ v.1) &* -3196 &+ mix
+        let b0 = v.7 &* 2446 &+ z1 &+ z3, b1 = v.5 &* 16819 &+ z2 &+ z4
+        let b2 = v.3 &* 25172 &+ z2 &+ z3, b3 = v.1 &* 12299 &+ z1 &+ z4
+        let half: Scalar = 1 << (scale - 1)
+        return ((a0 &+ b3 &+ half) &>> scale, (a1 &+ b2 &+ half) &>> scale, (a2 &+ b1 &+ half) &>> scale, (a3 &+ b0 &+ half) &>> scale,
+                (a3 &- b0 &+ half) &>> scale, (a2 &- b1 &+ half) &>> scale, (a1 &- b2 &+ half) &>> scale, (a0 &- b3 &+ half) &>> scale)
     }
 }

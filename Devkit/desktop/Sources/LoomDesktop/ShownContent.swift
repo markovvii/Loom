@@ -28,6 +28,8 @@ final class ShownContent {
 
     var frame: CGRect { (text?.frame ?? .zero).offsetBy(dx: -carried.x, dy: -carried.y) }
 
+    func keep(turn: Int) { self.turn = turn }
+
     private func follows(_ e: Element, _ turn: Int) -> Bool {
         let follows = turn == self.turn + 1 && link === e.link
         if link !== e.link { link = e.link }

@@ -4,7 +4,7 @@ import LoomCore
 import LoomGeometry
 
 enum ShaderEffect: String {
-    case grayscale, tint, shimmer, noise, wave, ripple, pixellate, mosaic, glow, identity
+    case grayscale, tint, shimmer, noise, wave, ripple, pixellate, mosaic, glow, identity, scatter
 
     init?(_ e: Element) {
         let shader = e.style.shader, fields = shader.fields
@@ -41,12 +41,13 @@ enum ShaderEffect: String {
         case .mosaic: return 7
         case .glow: return 8
         case .identity: return 10
+        case .scatter: return 11
         }
     }
 
     fileprivate var moves: Bool {
         switch self {
-        case .shimmer, .noise, .wave, .ripple, .mosaic: return true
+        case .shimmer, .noise, .wave, .ripple, .mosaic, .scatter: return true
         case .grayscale, .tint, .pixellate, .glow, .identity: return false
         }
     }
@@ -57,7 +58,7 @@ enum ShaderEffect: String {
             return value > 0 ? value : fallback
         }
         switch self {
-        case .grayscale, .tint, .shimmer, .noise, .identity: return 0
+        case .grayscale, .tint, .shimmer, .noise, .identity, .scatter: return 0
         case .wave: return number(0, 4)
         case .ripple: return number(1, 12)
         case .pixellate: return number(0, 6)
@@ -135,11 +136,21 @@ struct EffectShade {
             starts = values.map { $0.clampedFloat(in: -1e6...1e6) ?? 0 }
             columns = width
         }
+        let a = arguments.values
+        if effect == .scatter {
+            let most = painter.trusted ? LoomShaderCode.maxAppScatterBlocks : LoomShaderCode.maxScatterBlocks
+            let asked = a[0].z >= 1 && a[0].z.isFinite ? Int(min(a[0].z, Float(most))) : most
+            starts = LoomScatterGrid(width: Double(size.width), height: Double(size.height), block: Double(a[0].x), limit: asked)?.slot ?? []
+        }
         self.starts = starts
         self.columns = columns
-        let step = Double(arguments.values[1].x)
+        let step = Double(a[1].x), life = Double(max(a[5].y, a[5].x > 0 ? a[5].x : 0.5)), speck = Double(max(a[7].y, 0)) * 1.3
         start = effect == .mosaic ? Double(starts.min() ?? 0) : -.infinity
-        end = effect == .mosaic ? Double(starts.max() ?? 0) + 2 * (step == 0 ? 0.08 : step) : .infinity
+        switch effect {
+        case .mosaic: end = Double(starts.max() ?? 0) + 2 * (step == 0 ? 0.08 : step)
+        case .scatter: end = Double(max(a[1].x, 0) + max(a[5].w, 0)) + max(life, speck)
+        default: end = .infinity
+        }
     }
 
     func begin() {

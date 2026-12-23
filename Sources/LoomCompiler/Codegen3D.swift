@@ -27,6 +27,7 @@ extension Codegen {
     static let joint3DKinds: Set<String> = ["ball", "hinge", "fixed", "slider", "distance", "spring", "weld", "prismatic", "revolute", "wheel", "rope", "motor", "mouse", "gear", "pulley"]
     static let maxJoints3DPerNode = 16
     static let meshShapes: Set<String> = ["box", "sphere", "plane", "cylinder"]
+    static let meshGeometryKeys: Set<String> = ["positions", "normals", "colors", "indices"]
     static let glyphAlphabets: Set<String> = ["stone", "foliage", "cloth", "metal", "soil", "wood", "skin"]
     static let glyphMaterialLabels: Set<String> = ["_0", "color", "alphabet", "alphabets", "scale", "fill", "grain", "ink", "weight", "inkFloor", "live", "cutout"]
     static let glyphVariantLabels: Set<String> = ["alphabet", "scale", "fill", "grain", "ink", "weight", "inkFloor", "live", "cutout"]
@@ -202,7 +203,6 @@ extension Codegen {
     }
 
     mutating func shaderMaterial3D(_ fields: [(String, ExprAST)], _ loc: Location) throws {
-        guard trust == .app else { throw error(".shader materials run custom Metal and need app trust; this document is \(trust.name)", loc) }
         var name: ExprAST?
         var positional: [ExprAST] = []
         for (label, value) in fields {
@@ -220,6 +220,11 @@ extension Codegen {
             }
         }
         guard let name else { throw error(".shader needs a LOOM_MATERIAL shader name", loc) }
+        if trust < .app {
+            guard case let .literal(.string(n)) = name, isPortableShader(n) else {
+                throw error(".shader materials below app trust name a Loom shader block of this document; custom Metal needs app trust, and this document is \(trust.name)", loc)
+            }
+        }
         guard case let .literal(.string(n)) = name, let shader = file.shaders.first(where: { $0.name == n }) else { return }
         let info = LoomShaderCode.analyze(name: n, source: shader.source, line: shader.loc.line)
         guard let info else { return }
@@ -443,8 +448,13 @@ extension Codegen {
                     Self.setField("shape", .literal(.string(shape)), in: &fields)
                 } else if let label = a.label, ["size", "color", "material"].contains(label) {
                     Self.setField(label, label == "material" ? try material3D(e, loc) : e, in: &fields)
+                } else if a.label == "geometry" {
+                    if case let .record(geometry) = e, let key = geometry.map(\.0).first(where: { !Codegen.meshGeometryKeys.contains($0) }) {
+                        throw error("Mesh(geometry:) takes \(Codegen.meshGeometryKeys.sorted().joined(separator: ", ")), not \(key)", loc)
+                    }
+                    Self.setField("geometry", e, in: &fields)
                 } else {
-                    throw error("Mesh takes a shape, then size:, color: and material:", loc)
+                    throw error("Mesh takes a shape, then size:, color:, material: and geometry:", loc)
                 }
             }
             if !fields.contains(where: { $0.0 == "shape" }) { Self.setField("shape", .literal(.string("box")), in: &fields) }

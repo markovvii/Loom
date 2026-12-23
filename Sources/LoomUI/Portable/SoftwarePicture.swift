@@ -19,48 +19,127 @@ struct LoomPixelGrid {
 
     func smooth(_ x: CGFloat, _ y: CGFloat) -> SIMD4<Float> {
         let left = (x - 0.5).rounded(.down), top = (y - 0.5).rounded(.down)
-        let fx = Float(x - 0.5 - left), fy = Float(y - 0.5 - top), column = Int(left), row = Int(top)
-        if fx < 0.001, fy < 0.001 { return pixel(column, row) }
+        let fx = Float(LoomPixelTaps.blend(Double(x - 0.5 - left))), fy = Float(LoomPixelTaps.blend(Double(y - 0.5 - top))), column = Int(left), row = Int(top)
+        if fx == 0, fy == 0 { return pixel(column, row) }
         let upper = pixel(column, row) * (1 - fx) + pixel(column + 1, row) * fx
         let lower = pixel(column, row + 1) * (1 - fx) + pixel(column + 1, row + 1) * fx
         return upper * (1 - fy) + lower * fy
     }
+
+    func resampled(columns: [LoomPixelTaps], rows: [LoomPixelTaps]) -> LoomPixelGrid {
+        let left = columns.map(\.first).min() ?? 0, right = columns.map { $0.first + $0.weights.count }.max() ?? 0, row = columns.count * 4
+        var result = [UInt8](repeating: 0, count: row * rows.count), sums = [Double](repeating: 0, count: (right - left) * 4)
+        for (y, down) in rows.enumerated() {
+            for index in 0 ..< sums.count { sums[index] = 0 }
+            for (line, weight) in down.weights.enumerated() {
+                let start = (down.first + line) * bytesPerRow + left * 4
+                for index in 0 ..< sums.count { sums[index] += Double(pixels[start + index]) * weight }
+            }
+            for (x, across) in columns.enumerated() {
+                var sum = SIMD4<Double>.zero, start = (across.first - left) * 4
+                for weight in across.weights {
+                    sum += SIMD4(sums[start], sums[start + 1], sums[start + 2], sums[start + 3]) * weight
+                    start += 4
+                }
+                let alpha = max(0, min(255, sum.w.rounded())), target = y * row + x * 4
+                for channel in 0 ..< 3 { result[target + channel] = UInt8(max(0, min(alpha, sum[channel].rounded()))) }
+                result[target + 3] = UInt8(alpha)
+            }
+        }
+        return LoomPixelGrid(width: columns.count, height: rows.count, bytesPerRow: row, pixels: result)
+    }
+}
+
+struct LoomPixelTaps {
+    private static let blends = [0, 0.0625, 0.125, 0.25, 0.5, 0.75, 0.875, 0.9375, 1]
+
+    let first: Int
+    let weights: [Double]
+
+    init(at center: Double, step: Double, count: Int, quality: LoomPictureDrawing.Quality) {
+        let center = max(0, min(Double(count), center)), step = min(step, Double(count))
+        let reach = quality == .medium ? step / 2 : step * 2
+        guard step > 1.0001, quality != .low else {
+            let left = (center - 0.5).rounded(.down), blend = Self.blend(center - 0.5 - left), low = Int(left)
+            if blend == 0 || low + 1 >= count || low < 0 {
+                (first, weights) = (max(0, min(count - 1, low)), [1])
+            } else {
+                (first, weights) = (low, [1 - blend, blend])
+            }
+            return
+        }
+        let from = max(0, center - reach), to = min(Double(count), center + reach), start = min(count - 1, Int(from))
+        let pixels = start ..< max(start + 1, Int(to.rounded(.up)))
+        let shares = pixels.map { pixel in
+            quality == .medium ? min(to, Double(pixel + 1)) - max(from, Double(pixel)) : Self.lanczos((Double(pixel) + 0.5 - center) / step)
+        }
+        let total = shares.reduce(0, +)
+        (first, weights) = (start, shares.map { $0 / total })
+    }
+
+    static func blend(_ part: Double) -> Double { blends[Int((max(0, min(1, part)) * 8).rounded())] }
+
+    private static func lanczos(_ distance: Double) -> Double {
+        let angle = abs(distance) * .pi
+        if angle < 1e-6 { return 1 }
+        return angle < 2 * .pi ? sin(angle) / angle * sin(angle / 2) / (angle / 2) : 0
+    }
 }
 
 struct LoomPixelSampler {
-    private static let sampleLimit = 16
-
     private let grid: LoomPixelGrid
     private let rect: CGRect
     private let nearest: Bool
-    private let across: Int
-    private let down: Int
     private let place: CGAffineTransform
+    private let size: CGSize
+    private let origin: CGPoint
+    private let corner: (x: Int, y: Int)?
 
-    init?(_ grid: LoomPixelGrid, in rect: CGRect, quality: LoomPictureDrawing.Quality, place: CGAffineTransform) {
+    init?(_ grid: LoomPixelGrid, in rect: CGRect, quality: LoomPictureDrawing.Quality, place: CGAffineTransform, visible: CGRect) {
         guard rect.width > 0, rect.height > 0, grid.width > 0, grid.height > 0 else { return nil }
-        (self.grid, self.rect, self.place, nearest) = (grid, rect, place, quality == .none)
-        func samples(_ dx: CGFloat, _ dy: CGFloat) -> Int {
-            let columns = dx / rect.width * CGFloat(grid.width), rows = dy / rect.height * CGFloat(grid.height)
-            let step = (columns * columns + rows * rows).squareRoot()
-            return step.isFinite ? max(1, min(Self.sampleLimit, Int((step - 0.01).rounded(.up)))) : 1
+        (self.rect, self.place, nearest) = (rect, place, quality == .none)
+        let across = CGFloat(grid.width) / rect.width, down = CGFloat(grid.height) / rect.height
+        let stepX = hypot(place.a, place.c) * across, stepY = hypot(place.b, place.d) * down
+        guard stepX.isFinite, stepY.isFinite, across.isFinite, down.isFinite, place.tx.isFinite, place.ty.isFinite else { return nil }
+        let isSmaller = max(stepX, stepY) > 1.0001, reduces = isSmaller && !nearest && quality != .low
+        if !nearest, !isSmaller, place.b == 0, place.c == 0 {
+            let left = (place.a * (visible.minX + 0.5) + place.tx - rect.minX) * across, top = (rect.maxY - place.d * (visible.minY + 0.5) - place.ty) * down
+            self.grid = grid.resampled(
+                columns: (0 ..< Int(visible.width)).map { LoomPixelTaps(at: Double(left + CGFloat($0) * place.a * across), step: Double(stepX), count: grid.width, quality: quality) },
+                rows: (0 ..< Int(visible.height)).map { LoomPixelTaps(at: Double(top - CGFloat($0) * place.d * down), step: Double(stepY), count: grid.height, quality: quality) })
+            (size, origin, corner) = (.zero, .zero, (Int(visible.minX), Int(visible.minY)))
+            return
         }
-        across = nearest ? 1 : samples(place.a, place.b)
-        down = nearest ? 1 : samples(place.c, place.d)
+        corner = nil
+        func side(_ count: Int, _ step: CGFloat) -> Int { reduces && step > 1.0001 ? max(1, Int((CGFloat(count) / step - 0.001).rounded(.up))) : count }
+        let width = side(grid.width, stepX), height = side(grid.height, stepY)
+        size = CGSize(width: CGFloat(width), height: CGFloat(height))
+        guard width < grid.width || height < grid.height else {
+            (self.grid, origin) = (grid, .zero)
+            return
+        }
+        func span(_ low: CGFloat, _ high: CGFloat, _ count: Int) -> Range<Int> {
+            let limit = CGFloat(count), start = max(0, min(limit - 1, (low * limit).rounded(.down) - 1))
+            return Int(start) ..< Int(max(start + 1, min(limit, (high * limit).rounded(.up) + 1)))
+        }
+        func taps(_ range: Range<Int>, _ count: Int, from length: Int) -> [LoomPixelTaps] {
+            let step = Double(length) / Double(count), stride = quality == .medium || count == 1 ? step : Double(length - 1) / Double(count - 1)
+            let start = quality == .medium || count == 1 ? step / 2 : 0.5
+            return range.map { LoomPixelTaps(at: start + Double($0) * stride, step: step, count: length, quality: quality) }
+        }
+        let shown = visible.applying(place)
+        let columns = span((shown.minX - rect.minX) / rect.width, (shown.maxX - rect.minX) / rect.width, width)
+        let rows = span((rect.maxY - shown.maxY) / rect.height, (rect.maxY - shown.minY) / rect.height, height)
+        self.grid = grid.resampled(columns: taps(columns, width, from: grid.width), rows: taps(rows, height, from: grid.height))
+        origin = CGPoint(x: CGFloat(columns.lowerBound), y: CGFloat(rows.lowerBound))
     }
 
     func color(x: Int, y: Int) -> SIMD4<Float> {
-        var sum = SIMD4<Float>.zero
-        for row in 0 ..< down {
-            for column in 0 ..< across {
-                let device = CGPoint(x: CGFloat(x) + (CGFloat(column) + 0.5) / CGFloat(across), y: CGFloat(y) + (CGFloat(row) + 0.5) / CGFloat(down))
-                let point = device.applying(place)
-                let u = (point.x - rect.minX) / rect.width * CGFloat(grid.width), v = (rect.maxY - point.y) / rect.height * CGFloat(grid.height)
-                guard abs(u) < 1e9, abs(v) < 1e9 else { continue }
-                sum += nearest ? grid.pixel(Int(u.rounded(.down)), Int(v.rounded(.down))) : grid.smooth(u, v)
-            }
-        }
-        return sum / Float(across * down)
+        if let corner { return grid.pixel(x - corner.x, y - corner.y) }
+        let point = CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5).applying(place)
+        let u = (point.x - rect.minX) / rect.width * size.width - origin.x, v = (rect.maxY - point.y) / rect.height * size.height - origin.y
+        guard abs(u) < 1e9, abs(v) < 1e9 else { return .zero }
+        return nearest ? grid.pixel(Int(u.rounded(.down)), Int(v.rounded(.down))) : grid.smooth(u, v)
     }
 }
 
@@ -101,6 +180,12 @@ struct LoomShapeCoverage {
         frame = bounds.applying(transform)
         guard LoomRuntimeLimits.isSane(frame) else { return nil }
         if case .rect = shape { isUpright = (transform.b == 0 && transform.c == 0) || (transform.a == 0 && transform.d == 0) } else { isUpright = false }
+    }
+
+    func visible(in width: Int, _ height: Int) -> CGRect? {
+        let columns = columns(in: width), rows = rows(in: height)
+        guard !columns.isEmpty, !rows.isEmpty else { return nil }
+        return CGRect(x: CGFloat(columns.lowerBound), y: CGFloat(rows.lowerBound), width: CGFloat(columns.count), height: CGFloat(rows.count))
     }
 
     func columns(in width: Int) -> Range<Int> { Self.span(frame.minX, frame.maxX, limit: width) }
@@ -187,7 +272,7 @@ struct LoomSoftwarePicture {
         for step in drawing.steps {
             if step.mask != mask {
                 mask = step.mask
-                cut = mask.flatMap { Self.cut($0, base: base, grid: grid) }
+                cut = mask.flatMap { Self.cut($0, base: base, width: width, height: height, grid: grid) }
             }
             if mask == nil || cut != nil { draw(step, transform: step.transform.concatenating(base), cut: cut, grid: grid) }
         }
@@ -202,10 +287,10 @@ struct LoomSoftwarePicture {
         return parts.count == 4 ? SIMD4(Float(parts[2]), Float(parts[1]), Float(first), Float(alpha)) : SIMD4(Float(first), Float(first), Float(first), Float(alpha))
     }
 
-    private static func cut(_ mask: LoomPictureDrawing.Mask, base: CGAffineTransform, grid: (LoomPixelImage) -> LoomPixelGrid?) -> Cut? {
+    private static func cut(_ mask: LoomPictureDrawing.Mask, base: CGAffineTransform, width: Int, height: Int, grid: (LoomPixelImage) -> LoomPixelGrid?) -> Cut? {
         let transform = mask.transform.concatenating(base)
-        guard let area = LoomShapeCoverage(.rect(mask.rect), transform: transform), let grid = grid(mask.image),
-              let sampler = LoomPixelSampler(grid, in: mask.rect, quality: mask.quality, place: transform.inverted()) else { return nil }
+        guard let area = LoomShapeCoverage(.rect(mask.rect), transform: transform), let visible = area.visible(in: width, height), let grid = grid(mask.image),
+              let sampler = LoomPixelSampler(grid, in: mask.rect, quality: mask.quality, place: transform.inverted(), visible: visible) else { return nil }
         return Cut(area: area, sampler: sampler)
     }
 
@@ -219,8 +304,8 @@ struct LoomSoftwarePicture {
         case let .ellipse(color, rect):
             (shape, source) = (.ellipse(rect), .color(Self.premultiplied(Self.parts(color))))
         case let .image(image, rect, quality):
-            guard transform.a * transform.d - transform.b * transform.c != 0, let grid = grid(image),
-                  let sampler = LoomPixelSampler(grid, in: rect, quality: quality, place: transform.inverted()) else { return }
+            guard let visible = LoomShapeCoverage(.rect(rect), transform: transform)?.visible(in: width, height), let grid = grid(image),
+                  let sampler = LoomPixelSampler(grid, in: rect, quality: quality, place: transform.inverted(), visible: visible) else { return }
             (shape, source) = (.rect(rect), .picture(sampler))
         case let .gradient(colors, start, end):
             guard transform.a * transform.d - transform.b * transform.c != 0,

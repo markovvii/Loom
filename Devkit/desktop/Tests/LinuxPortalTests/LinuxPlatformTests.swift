@@ -56,6 +56,39 @@ final class LinuxPlatformTests: XCTestCase {
         XCTAssertEqual(bus.closed, ["/request/2"])
     }
 
+    func testACameraDenialNeverFallsThroughToTheDevice() throws {
+        let bus = DesktopPortal()
+        let platform = LinuxPlatform(portal: bus, notifications: nil, monitors: nil, idle: idle())
+        XCTAssertTrue(platform.captureDevices is LinuxCaptureDevices)
+        let session = try XCTUnwrap(platform.makeCameraSession(uniqueID: "missing"))
+        var events: [PlatformCameraEvent] = []
+        let denied = expectation(description: "permission denied")
+        session.start { events.append($0); denied.fulfill() }
+        XCTAssertTrue(events.isEmpty)
+        bus.answer("/camera/1", 1)
+        wait(for: [denied], timeout: 5)
+        XCTAssertEqual(events, [.failed(.permissionDenied)])
+        session.start { events.append($0) }
+        XCTAssertEqual(events, [.failed(.permissionDenied), .failed(.permissionDenied)])
+        XCTAssertEqual(bus.cameraTokens.count, 1)
+    }
+
+    func testACancelledCameraRequestDropsTheGrantAndResolvesTheDeviceOnRestart() throws {
+        let bus = DesktopPortal()
+        let platform = LinuxPlatform(portal: bus, notifications: nil, monitors: nil, idle: idle())
+        let session = try XCTUnwrap(platform.makeCameraSession(uniqueID: "missing"))
+        session.start { _ in XCTFail("stopped session") }
+        session.stop()
+        let removed = expectation(description: "device removed")
+        session.start {
+            XCTAssertEqual($0, .failed(.deviceRemoved))
+            removed.fulfill()
+        }
+        bus.answer("/camera/1", 0)
+        wait(for: [removed], timeout: 5)
+        XCTAssertEqual(bus.cameraTokens.count, 1)
+    }
+
     func testTheCameraIsAskedForThroughThePortal() {
         let bus = DesktopPortal()
         let permissions = LinuxPlatform(portal: bus, notifications: nil, monitors: nil, idle: idle()).capturePermissions

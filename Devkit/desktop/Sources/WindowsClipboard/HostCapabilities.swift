@@ -1,6 +1,7 @@
 #if os(Windows) && LOOM_PLATFORM_SERVICES
 import CLoomHost
 import Foundation
+import HostInput
 import PlatformServices
 import PlatformWindows
 
@@ -16,10 +17,21 @@ private enum Capability {
     private static func known(_ status: Int32) -> Int32? { status < 0 ? nil : status }
 }
 
-final class HostCapture: WindowsCaptureHost {
+final class HostCapture: WindowsCaptureHost, WindowsCameraHost {
     func access(to device: PlatformCaptureDevice) -> Int32? { Capability.access(Self.name(device)) }
 
     func requestAccess(to device: PlatformCaptureDevice, reply: @escaping (Int32?) -> Void) { Capability.request(Self.name(device), reply) }
+
+    func openMediaFoundationCamera(symbolicLink: String, sample: @escaping (PlatformVideoFrame, Int64) -> Void,
+                                   failed: @escaping (PlatformCameraFailure) -> Void) -> PlatformObservation? {
+        guard !symbolicLink.isEmpty, !symbolicLink.utf8.contains(0) else { return nil }
+        return CameraFrames.observe(sample: sample, failed: failed) { id in
+            WindowsPlatform.onMain {
+                guard CameraFrames.active(id) else { return }
+                loom_camera_start(id, symbolicLink, { CameraFrames.active($0) }, { CameraFrames.deliver($0, $1) }, { CameraFrames.finish($0, $1) })
+            }
+        }
+    }
 
     private static func name(_ device: PlatformCaptureDevice) -> String {
         switch device {

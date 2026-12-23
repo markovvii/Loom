@@ -76,6 +76,22 @@ public enum MeshLibrary {
         return m
     }
 
+    static var custom: [Value: MeshEntry] = [:]
+    static var customOrder: [Value] = []
+
+    public static func custom(_ v: Value) -> MeshEntry? {
+        if let m = custom[v] { return m }
+        guard let data = CustomMesh3D.data(v) else { return nil }
+        let m = MeshEntry(data)
+        if custom.count >= maxCachedModels, let old = customOrder.first {
+            custom[old] = nil
+            customOrder.removeFirst()
+        }
+        custom[v] = m
+        customOrder.append(v)
+        return m
+    }
+
     public static func voxelSource(_ v: Value) -> Value3DSource? {
         guard case let .record(r) = v, let size = r["size"]?.asList, let palette = r["palette"]?.asList, let grid = r["grid"]?.asString else { return nil }
         guard size.count == 3, (1...64).contains(palette.count) else { return nil }
@@ -386,6 +402,7 @@ public final class Scene3DModel {
     var panelNodes: [ObjectIdentifier: Node3D] = [:]
     var modelResolver: ((_ name: String, _ trust: LoomTrust) -> Model3DAsset?)?
     var trust: LoomTrust = .app
+    public var portableMaterials: [String: LoomShaderProgram] = [:]
     var allowsPhysics = true
     public internal(set) var animatingModels = false
     var modelEvents: [(name: String, id: String, clip: String)] = []
@@ -600,7 +617,11 @@ public final class Scene3DModel {
             structureDirty = true
         case "mesh":
             n.kind = .mesh
-            n.mesh = MeshLibrary.primitive(r["shape"]?.asString ?? "box")
+            if let geometry = r["geometry"], geometry != .null {
+                n.mesh = MeshLibrary.custom(geometry)
+            } else {
+                n.mesh = MeshLibrary.primitive(r["shape"]?.asString ?? "box")
+            }
             n.modelAsset = nil
             n.animPlayer = nil
             n.modelName = ""
@@ -782,7 +803,7 @@ public final class Scene3DModel {
                     if n.gloss?.textures != nil { usesMaterialShaders = true }
                 }
                 if kind == "shader" {
-                    if trust == .app, case let .string(name)? = mr["_0"] ?? mr["name"], !name.isEmpty, name.utf8.count <= 200 {
+                    if case let .string(name)? = mr["_0"] ?? mr["name"], !name.isEmpty, name.utf8.count <= 200, trust == .app || portableMaterials[name] != nil {
                         n.material = SceneMaterialShader.kind
                         n.materialShader = SceneMaterialShader(name: name, args: Array((mr["args"]?.asList ?? []).prefix(8)), textures: mr["textures"])
                         usesMaterialShaders = true
