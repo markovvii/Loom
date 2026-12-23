@@ -183,14 +183,22 @@ extension Canvas {
 }
 
 extension Painter {
-    func fill(_ shader: ShaderFill?, _ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, in visible: Area) -> Bool {
+    func fillInstances(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, in visible: Area) -> Bool {
         guard case let .record(fields) = e.style.shader else { return false }
-        guard let shader else {
-            let name = fields["value"]?.text ?? ""
+        let name = fields["value"]?.text ?? ""
+        guard LoomShaderCode.instanced.contains(name), fields["fill"]?.isTruthy == true, fields["instances"]?.asList != nil,
+              e.style.mask.fields?["image"] == nil else {
             if name != "identity", ShaderEffect(e) == nil { Log.note("no drawing for shader \(name)") }
             return false
         }
         guard !c.t.area(bounds).shared(visible).isEmpty else { return false }
+        let batch = e.renderObject as? ShaderInstances ?? ShaderInstances()
+        e.renderObject = batch
+        return batch.draw(e, fields, self, c, bounds, radii)
+    }
+
+    func fill(_ shader: ShaderFill, _ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, in visible: Area) -> Bool {
+        guard case let .record(fields) = e.style.shader, !c.t.area(bounds).shared(visible).isEmpty else { return false }
         let animated = shader != .gradient && !reducesMotion && fields["animated"]?.isTruthy == true, time = ShaderTime.of(e)
         if animated { time.advance(to: self.time) } else { time.pause() }
         let seconds = Float(time.seconds.truncatingRemainder(dividingBy: 3600))

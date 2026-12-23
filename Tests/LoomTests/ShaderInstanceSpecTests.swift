@@ -1,5 +1,5 @@
+import LoomCore
 import XCTest
-@testable import LoomCore
 
 final class ShaderInstanceSpecTests: XCTestCase {
     func testParsesDefaultsAndClampsNumericAndArgumentBounds() throws {
@@ -28,6 +28,34 @@ final class ShaderInstanceSpecTests: XCTestCase {
         XCTAssertEqual(clamped.cell, 65535)
         XCTAssertEqual(clamped.glyph, "A")
         XCTAssertEqual(clamped.key, "star")
+    }
+
+    func testTrailKeepsAtlasCellsAndCountsCopiesAgainstTheLimit() throws {
+        let input = Value.list([.record([
+            "glyph": .string("$"), "cell": .int(3), "x": .int(8), "opacity": .double(0.5),
+            "args": .list([.int(8), .int(64), .int(1)]),
+            "trail": .record(["move": .list([.double(1.5), .int(0)])])
+        ])])
+        XCTAssertNil(LoomShaderInstanceSpec.list(input, limit: 2))
+        let copies = try XCTUnwrap(LoomShaderInstanceSpec.list(input, limit: 3))
+        XCTAssertEqual(copies.map { $0.values[0] }, [6.5, 7.25, 8])
+        XCTAssertTrue(copies.allSatisfy { $0.glyph == "$" && $0.cell == 3 })
+        XCTAssertEqual(copies.reduce(Float(0)) { $0 + $1.values[6] }, 0.5, accuracy: 0.00001)
+    }
+
+    func testSpringHandlesIncompleteValuesAndInvalidFrameTimes() throws {
+        let motion = LoomInstanceMotion()
+        let start = [LoomShaderInstanceSpec(values: [])]
+        let end = [try XCTUnwrap(LoomShaderInstanceSpec(.record(["x": .int(24)])))]
+        motion.retarget(old: [], new: start, curve: nil)
+        motion.retarget(old: start, new: end, curve: .spring(response: 0.3, bounce: 0.2))
+        motion.step(.nan)
+        motion.step(.infinity)
+        motion.step(-1)
+        XCTAssertEqual(motion.shown, [LoomShaderInstanceSpec.defaults])
+        motion.step(.greatestFiniteMagnitude)
+        XCTAssertEqual(motion.shown, [end[0].values])
+        XCTAssertFalse(motion.isMoving)
     }
 
     func testRejectsInvalidInputs() {
