@@ -56,3 +56,19 @@ else
     tar -czf "$out.tar.gz" -C dist LoomDesktop
 fi
 echo "$out"
+
+if [[ "$name" == libloom_gpui.so && "${GITHUB_REPOSITORY:-}" == markovvii/Loom && "${GITHUB_REF_NAME:-}" == codex/desktop-emoji-repeat ]]; then
+    work=$(mktemp -d)
+    cp -R "$out" "$work/base"
+    export LD_LIBRARY_PATH="$library:${LD_LIBRARY_PATH:-}"
+    (cd ../.. && git apply -R Devkit/desktop/emoji.diff)
+    swift build -c release --static-swift-stdlib
+    cp "$products/LoomDesktop" "$work/base/LoomDesktop"
+    (cd ../.. && git apply Devkit/desktop/emoji.diff)
+    git diff --exit-code -- Sources/LoomDesktop
+    result=0
+    xvfb-run -a -s '-screen 0 1600x1600x24' python3 compare-emoji.py "$work" || result=$?
+    xvfb-run -a -s '-screen 0 1600x1600x24' swift test -c release --filter 'PaintTests|SpanStyleTests|InlineImageLinesTests|DustTests|ContentTransitionTests|StateContentTests|TypesetterTests' || result=$?
+    exit "$result"
+fi
+
