@@ -1,5 +1,5 @@
-import LoomCore
 import XCTest
+@testable import LoomCore
 @testable import LoomUI
 
 final class ShaderInstanceMotionTests: XCTestCase {

@@ -1,60 +1,18 @@
-import LoomCore
-
-struct LoomShaderInstance: Equatable {
-    static let numericFields = LoomShaderInstanceSpec.numericFields
-    static let fieldCount = LoomShaderInstanceSpec.fieldCount
-    static let floatsPerInstance = LoomShaderInstanceSpec.floatsPerInstance
-    static let defaults = LoomShaderInstanceSpec.defaults
-    static let limit = LoomShaderInstanceSpec.limit
-    static let argumentLimit = LoomShaderInstanceSpec.argumentLimit
-
-    var key: String?
-    var values: [Float]
-    var cell: Int
-    var glyph: String?
-
-    init(values: [Float], cell: Int = 0, glyph: String? = nil, key: String? = nil) {
-        self.values = values
-        self.cell = cell
-        self.glyph = glyph
-        self.key = key
-    }
-
-    init?(_ value: Value) {
-        guard let spec = LoomShaderInstanceSpec(value) else { return nil }
-        self.init(values: spec.values, cell: spec.cell, glyph: spec.glyph, key: spec.key)
-    }
-
-    static func list(_ value: Value, limit: Int) -> [LoomShaderInstance]? {
-        guard case let .list(items) = value, items.count <= limit else { return nil }
-        var out: [LoomShaderInstance] = []
-        out.reserveCapacity(items.count)
-        for item in items {
-            if case let .record(r) = item, let trail = r["trail"], trail != .null {
-                guard LoomShaderTrail.append(r, trail: trail, to: &out) else { return nil }
-            } else {
-                guard let instance = LoomShaderInstance(item) else { return nil }
-                out.append(instance)
-            }
-            guard out.count <= limit else { return nil }
-        }
-        return out
-    }
-}
-
-final class LoomInstanceMotion {
-    private(set) var shown: [[Float]] = []
+public final class LoomInstanceMotion {
+    public private(set) var shown: [[Float]] = []
     private var velocity: [[Float]] = []
     private var from: [[Float]] = []
     private var target: [[Float]] = []
-    private(set) var curve: LoomCurve?
+    private var curve: LoomCurve?
     private var elapsed: Double = 0
 
-    var isMoving: Bool { curve != nil }
+    public init() {}
 
-    func retarget(old: [LoomShaderInstance], new: [LoomShaderInstance], curve: LoomCurve?) {
-        let targets = new.map(\.values)
-        let zero = [Float](repeating: 0, count: LoomShaderInstance.fieldCount)
+    public var isMoving: Bool { curve != nil }
+
+    public func retarget(old: [LoomShaderInstanceSpec], new: [LoomShaderInstanceSpec], curve: LoomCurve?) {
+        let targets = new.map { $0.values.count == LoomShaderInstanceSpec.fieldCount ? $0.values : LoomShaderInstanceSpec.defaults }
+        let zero = [Float](repeating: 0, count: LoomShaderInstanceSpec.fieldCount)
         guard let curve, !shown.isEmpty else {
             shown = targets
             from = targets
@@ -75,7 +33,7 @@ final class LoomInstanceMotion {
                 starts.append(shown[j])
                 speeds.append(j < velocity.count ? velocity[j] : zero)
             } else {
-                starts.append(instance.values)
+                starts.append(targets[i])
                 speeds.append(zero)
             }
         }
@@ -87,17 +45,18 @@ final class LoomInstanceMotion {
         self.curve = starts == targets ? nil : curve
     }
 
-    func step(_ dt: Double) {
-        guard let curve else { return }
+    public func step(_ dt: Double) {
+        guard let curve, dt.isFinite, dt >= 0 else { return }
         elapsed += dt
         if case let .spring(mass, stiffness, damping, _) = curve.kind {
             guard elapsed >= curve.delay else { return }
-            let substeps = max(1, Int((dt * 240).rounded(.up)))
-            let h = Float(dt) / Float(substeps)
+            let seconds = min(dt, 1)
+            let substeps = max(1, Int((seconds * 240).rounded(.up)))
+            let h = Float(seconds) / Float(substeps)
             let m = Float(max(0.01, mass)), k = Float(stiffness), c = Float(damping)
             var moving = false
             for i in shown.indices {
-                for j in 0..<LoomShaderInstance.fieldCount {
+                for j in 0..<LoomShaderInstanceSpec.fieldCount {
                     let goal = target[i][j]
                     var x = shown[i][j], v = velocity[i][j]
                     guard x != goal || v != 0 else { continue }
@@ -105,7 +64,7 @@ final class LoomInstanceMotion {
                         v += (-k * (x - goal) - c * v) / m * h
                         x += v * h
                     }
-                    if abs(x - goal) < 0.001 * max(1, abs(goal)), abs(v) < 0.01 * max(1, abs(goal)) {
+                    if !x.isFinite || !v.isFinite || (abs(x - goal) < 0.001 * max(1, abs(goal)) && abs(v) < 0.01 * max(1, abs(goal))) {
                         x = goal
                         v = 0
                     } else {
@@ -127,7 +86,7 @@ final class LoomInstanceMotion {
         let p = Float(curve.progress(at: elapsed))
         let previous = shown
         for i in shown.indices {
-            for j in 0..<LoomShaderInstance.fieldCount {
+            for j in 0..<LoomShaderInstanceSpec.fieldCount {
                 shown[i][j] = from[i][j] + (target[i][j] - from[i][j]) * p
                 if dt > 0 { velocity[i][j] = (shown[i][j] - previous[i][j]) / Float(dt) }
             }
