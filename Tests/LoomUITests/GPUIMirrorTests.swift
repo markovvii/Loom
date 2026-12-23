@@ -839,6 +839,26 @@ final class GPUIMirrorTests: XCTestCase {
         XCTAssertNil(released)
     }
 
+    func testDisplayImageLookupsLeaveNoPixelsInTheCallersPool() throws {
+        let images = GPUIDisplayImages()
+        func photo() throws -> CGImage {
+            try autoreleasepool {
+                let context = try XCTUnwrap(CGContext(data: nil, width: 512, height: 512, bitsPerComponent: 8, bytesPerRow: 0, space: LoomRasterSpace.sRGB,
+                                                      bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+                context.setFillColor(CGColor(gray: 0.5, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: 512, height: 512))
+                return try XCTUnwrap(context.makeImage())
+            }
+        }
+        let shown = images.matching(try photo())
+        try autoreleasepool {
+            let before = try XCTUnwrap(footprintBytes())
+            for _ in 0 ..< 64 { XCTAssertTrue(images.matching(try photo()) === shown) }
+            let after = try XCTUnwrap(footprintBytes())
+            XCTAssertLessThan(after - before, 16 << 20)
+        }
+    }
+
     func testStoredPixelsMatchDrawnPixels() throws {
         let context = try XCTUnwrap(CGContext(data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 64,
                                               space: LoomRasterSpace.sRGB, bitmapInfo: LoomBitmap.bgra))

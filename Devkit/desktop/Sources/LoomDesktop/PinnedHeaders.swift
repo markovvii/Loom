@@ -71,11 +71,11 @@ extension Painter {
             width > 0 && (p.x < width || p.y < width || p.x >= size.width - width || p.y >= size.height - width)
         }
         switch look.surface {
-        case .none: return false
-        case let .plain(ink, border, edge):
+        case .none where !look.hasStateColor: return false
+        case let .plain(ink, border, edge) where !look.hasStateColor:
             if (ink?.a ?? 0) > 0 { return true }
             return edge.a > 0 && onEdge(CGFloat(border))
-        case .custom:
+        default:
             let s = e.style
             if !s.pathData.isEmpty || s.gradient != .null || s.backdrop != .null || s.mask != .null || s.shader != .null { return true }
             if (ink(e)?.a ?? 0) > 0 { return true }

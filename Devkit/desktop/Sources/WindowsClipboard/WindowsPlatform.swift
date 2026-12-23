@@ -13,6 +13,7 @@ public final class WindowsPlatform: PlatformServicing {
     private static var idle: WindowsIdleTime?
     #endif
     private let base: PlatformServicing
+    private let host: WindowsHostApplication?
     public let notifications: PlatformNotifications
     public let pasteboard: PlatformPasteboard
     public let screens: PlatformScreens
@@ -54,8 +55,9 @@ public final class WindowsPlatform: PlatformServicing {
                       selectionDidChange: keyboard?.keyboardSelectionDidChange)
         } ?? base.input
         let items = tray.map { StatusItems(owner: $0, title: ProcessInfo.processInfo.processName) }
-        application = items == nil && appearance == nil && taskbar == nil ? base.application
+        host = items == nil && appearance == nil && taskbar == nil ? nil
             : WindowsHostApplication(base: base.application, makeStatusItem: items?.make, appearance: appearance, taskbar: taskbar)
+        application = host.map { WindowsApplication(host: $0) } ?? base.application
         accessibility = appearance.map { WindowsAccessibility(appearance: $0, assistive: UnwatchedAssistiveTechnology()) } ?? base.accessibility
         pasteboard = WindowsPasteboard(Clipboard(owner))
         #if os(Windows)
@@ -91,6 +93,11 @@ public final class WindowsPlatform: PlatformServicing {
         processUsage = base.processUsage
         cursor = HostCursor(over: base.cursor)
         #endif
+    }
+
+    public static func run(_ loop: @escaping () -> Bool) -> Bool {
+        guard let platform = Platform.current as? WindowsPlatform, let application = platform.application as? WindowsApplication else { return loop() }
+        return platform.host?.run(application, loop) ?? loop()
     }
 
     #if os(Windows)

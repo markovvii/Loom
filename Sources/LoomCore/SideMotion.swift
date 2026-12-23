@@ -1,9 +1,9 @@
 
-package struct LoomSideMotion: Equatable {
-    package let duration: Double
-    package let timing: LoomTiming
+public struct LoomSideMotion: Equatable {
+    public let duration: Double
+    public let timing: LoomTiming
 
-    package init(_ side: LoomTransition.Side, animation: Double, curve: LoomCurve?) {
+    public init(_ side: LoomTransition.Side, animation: Double, curve: LoomCurve?) {
         let own = LoomSideMotion.timing(ofSide: side.curve)
         if let given = side.duration {
             duration = given

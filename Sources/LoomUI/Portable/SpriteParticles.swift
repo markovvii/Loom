@@ -40,7 +40,7 @@ struct SpriteParticles {
         return values.isEmpty ? nil : SpriteTrack(values: values, times: times(values.count))
     }
 
-    private func number(_ key: String, _ fallback: CGFloat) -> CGFloat { fields?[key]?.asDouble.map { CGFloat($0) } ?? fallback }
+    private func number(_ key: String, _ fallback: CGFloat) -> CGFloat { fields?[key]?.asCoordinate ?? fallback }
 
     private func list(_ key: String) -> [Double] {
         guard case let .list(items)? = fields?[key] else { return [] }

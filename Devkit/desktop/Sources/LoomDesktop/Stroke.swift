@@ -29,20 +29,19 @@ private struct StrokeEdge {
         return left.length(depth + 1) + right.length(depth + 1)
     }
 
-    func parameter(_ distance: Double, length: Double) -> Double {
-        if distance <= 0 { return 0 }
-        if distance >= length { return 1 }
-        guard controls != nil else { return distance / length }
-        var curve = self, remaining = distance, t = 0.0, step = 1.0
+    func parameter(_ distance: Double, _ halves: inout StrokeHalves) -> Double {
+        var curve = self, remaining = distance, t = 0.0, step = 1.0, place = 1
         for _ in 0..<18 {
             step /= 2
             let (left, right) = curve.split(0.5)
-            let first = left.length()
+            let first = halves.length(of: left, at: place)
+            place *= 2
             if remaining < first {
                 curve = left
             } else {
                 remaining -= first
                 curve = right
+                place += 1
                 t += step
             }
         }
@@ -86,20 +85,39 @@ struct StrokeDash {
     }
 }
 
-extension VectorContent {
-    @discardableResult
-    func steps(_ node: VectorNode, stroke: StrokeTrim?, dash: StrokeDash? = nil, _ visit: (VectorVerb, VectorStepPoints) -> Void) -> Bool {
-        let start = stroke?.start ?? 0, end = stroke?.end ?? 1
-        guard start < end else { return true }
-        if start == 0 && end == 1 && dash == nil {
-            steps(node, visit)
-            return true
-        }
+private struct StrokeHalves {
+    private static let count = 64
+    private var lengths: [Double] = []
 
+    mutating func length(of half: StrokeEdge, at place: Int) -> Double {
+        guard place < Self.count else { return half.length() }
+        if lengths.isEmpty { lengths = Array(repeating: -1, count: Self.count) }
+        if lengths[place] < 0 { lengths[place] = half.length() }
+        return lengths[place]
+    }
+}
+
+private struct StrokePath: Hashable {
+    let verbs: [UInt8]
+    let points: [Float]
+
+    init(_ content: VectorContent, _ node: VectorNode) {
+        verbs = Array(content.verbs.dropFirst(Int(node.verbStart)).prefix(Int(node.verbCount)))
+        let scalars = verbs.reduce(0) { $0 + (VectorVerb(rawValue: $1)?.pointCount ?? 0) * 2 }
+        points = Array(content.points.dropFirst(Int(node.pointStart)).prefix(scalars))
+    }
+}
+
+private final class StrokeOutline {
+    let edges: [(edge: StrokeEdge, length: Double, move: Bool, close: Bool)]
+    let length: Double
+    private var halves: [StrokeHalves]
+
+    init(_ content: VectorContent, _ node: VectorNode) {
         var edges: [(edge: StrokeEdge, length: Double, move: Bool, close: Bool)] = []
         edges.reserveCapacity(Int(node.verbCount))
         var last = StrokePoint.zero, first = last, move = true, total = 0.0
-        steps(node) { verb, points in
+        content.steps(node) { verb, points in
             func point(_ i: Int) -> StrokePoint { StrokePoint(points[i].x, points[i].y) }
             let edge: StrokeEdge
             switch verb {
@@ -126,7 +144,54 @@ extension VectorContent {
             edges.append((edge, length, move, verb == .close))
             move = verb == .close
         }
+        self.edges = edges
+        length = total
+        halves = Array(repeating: StrokeHalves(), count: edges.count)
+    }
 
+    func parameter(_ index: Int, at distance: Double) -> Double {
+        let (edge, length, _, _) = edges[index]
+        if distance <= 0 { return 0 }
+        if distance >= length { return 1 }
+        guard edge.controls != nil else { return distance / length }
+        return edge.parameter(distance, &halves[index])
+    }
+}
+
+final class StrokeOutlines {
+    static let shared = StrokeOutlines()
+    static let capacity = 4096
+
+    private var known: [StrokePath: StrokeOutline] = [:]
+    private var size = 0
+    var count: Int { known.count }
+
+    fileprivate func outline(_ content: VectorContent, _ node: VectorNode) -> StrokeOutline {
+        let path = StrokePath(content, node)
+        if let outline = known[path] { return outline }
+        let outline = StrokeOutline(content, node), room = outline.edges.count + 1
+        guard room <= Self.capacity else { return outline }
+        if size + room > Self.capacity {
+            known.removeAll()
+            size = 0
+        }
+        size += room
+        known[path] = outline
+        return outline
+    }
+}
+
+extension VectorContent {
+    @discardableResult
+    func steps(_ node: VectorNode, stroke: StrokeTrim?, dash: StrokeDash? = nil, outlines: StrokeOutlines = .shared, _ visit: (VectorVerb, VectorStepPoints) -> Void) -> Bool {
+        let start = stroke?.start ?? 0, end = stroke?.end ?? 1
+        guard start < end else { return true }
+        if start == 0 && end == 1 && dash == nil {
+            steps(node, visit)
+            return true
+        }
+
+        let outline = outlines.outline(self, node), total = outline.length
         var scalars: [Float] = []
         scalars.reserveCapacity(6)
         func append(_ point: StrokePoint) {
@@ -138,9 +203,10 @@ extension VectorContent {
             scalars.removeAll(keepingCapacity: true)
         }
 
-        func draw(_ edge: StrokeEdge, length: Double, offset: Double, lower: Double, upper: Double, move: Bool) {
-            let t0 = lower > offset ? edge.parameter(lower - offset, length: length) : 0
-            let t1 = upper < offset + length ? edge.parameter(upper - offset, length: length) : 1
+        func draw(_ index: Int, offset: Double, lower: Double, upper: Double, move: Bool) {
+            let (edge, length, _, _) = outline.edges[index]
+            let t0 = lower > offset ? outline.parameter(index, at: lower - offset) : 0
+            let t1 = upper < offset + length ? outline.parameter(index, at: upper - offset) : 1
             var part = t1 < 1 ? edge.split(t1).0 : edge
             if t0 > 0 { part = part.split(t0 / t1).1 }
             if move {
@@ -160,7 +226,7 @@ extension VectorContent {
         var budget = 32768
         var lower = total * start, upper = total * end
         var offset = 0.0, contourStart = 0.0
-        for (edge, length, moved, close) in edges {
+        for (index, (_, length, moved, close)) in outline.edges.enumerated() {
             if moved {
                 contourStart = offset
                 cursor = dash
@@ -181,7 +247,7 @@ extension VectorContent {
                         guard budget > 0, end > position else { return false }
                         budget -= 1
                         if pattern.draws {
-                            draw(edge, length: length, offset: offset, lower: position, upper: end, move: needsMove)
+                            draw(index, offset: offset, lower: position, upper: end, move: needsMove)
                         }
                         needsMove = !pattern.draws
                         pattern.consume(amount)
@@ -189,7 +255,7 @@ extension VectorContent {
                     }
                     cursor = pattern
                 } else {
-                    draw(edge, length: length, offset: offset, lower: lower, upper: upper, move: moved || offset <= lower)
+                    draw(index, offset: offset, lower: lower, upper: upper, move: moved || offset <= lower)
                 }
             }
             offset = next

@@ -162,6 +162,7 @@ public enum LoomFuzzDriver {
         case .modelPayload: ext = "lmp"
         case .audioPayload: ext = "tga"
         case .gltf: ext = "glb"
+        case .shader: ext = "metal"
         }
         let url = out.appendingPathComponent("\(kind)-\(target.rawValue)-\(seed)-\(iteration).\(ext)")
         do {

@@ -11,10 +11,11 @@ MetalView("aurora", "accent", "#FF2D55", "#34C759", 0.5, animated: true).frame(w
 
 | Document trust | Shaders it may use | Numeric arguments | GPU budget per frame |
 |---|---|---|---|
-| `app` (screens the host ships, or a folder the host runs at app trust) | The 16 built-ins, its own `shader` blocks, and shaders the host registers from a package | Not clamped | 8 ms |
-| `user` (overrides, agent documents) and `untrusted` (third-party widgets) | The 16 built-ins only | Clamped to ±64 | 2 ms |
+| `app` (screens the host ships, or a folder the host runs at app trust) | The 16 built-ins, its own `shader` blocks in Loom shader or full Metal, and shaders the host registers from a package | Not clamped | 8 ms |
+| `user` (overrides, agent documents) and `untrusted` (third-party widgets) | The 16 built-ins and its own `shader` blocks written in Loom shader | Clamped to ±64 | 2 ms |
 
-- Custom Metal needs `app` trust at compile time and at render time. Below it, a `shader` block is a compile error, and so is a call to a name that is not a built-in.
+- A `shader` block is written in **Loom shader**, a safe subset of Metal Shading Language (below), or in full Metal. The compiler tries Loom shader first. A block outside it needs `app` trust; below it the block is a compile error at the first construct outside the subset.
+- Full Metal needs `app` trust at compile time and at render time, and so does a call to a name that is neither a built-in nor a block of the document.
 - A shader that goes over its budget three frames in a row is switched off and the plain view is shown.
 - With no Metal device, or an unknown name at run time, the view is drawn plain. The exception is `.layerEffect("identity", passes:)` with only `blur` passes: without Metal it is blurred on the CPU off the main thread, with the same `within`, `edge` and `linear` results.
 
@@ -39,7 +40,7 @@ MetalView("aurora", "accent", "#FF2D55", "#34C759", 0.5, animated: true).frame(w
 | `atlas` | `MetalView(instances:)` | optional tint colour |
 | `quad` | `MetalView(instances:)` | colour |
 
-## Writing your own (app trust only)
+## Writing your own
 
 Put a `shader` block at the top level of the file, next to components. Write the function with one macro, named like the block:
 
@@ -66,13 +67,29 @@ Text("Premium").padding(8).background("accent").cornerRadius(8).colorEffect("glo
 - Return premultiplied colours. A block may hold helper functions and several macros; only the one named like the block is callable from Loom.
 - A host can also register shaders from a `.metal` file in a Swift package (`LoomShaders.register(bundle: .module)`), written with the same macros from `LoomShaderHeader.metal`. They work in documents rendered at app trust.
 
+## Loom shader
+
+Loom shader is the part of Metal Shading Language that also compiles to WGSL (GPUI on Linux) and can be checked to be safe, so a document of any trust may carry it and it draws the same on every renderer. The examples above are all Loom shader. The compiler checks it and generates the Metal and WGSL itself; it never passes the text through.
+
+| Allowed | Notes |
+|---|---|
+| `float`, `half`, `int`, `uint`, `bool`, their 2–4 vectors, `float2x2`/`float3x3`/`float4x4` | `half` types compute as `float` |
+| Local and `constant` arrays of up to 256 values: `const float stops[3] = {0, 0.5, 1};` | Indexes are clamped to the array |
+| Helper functions declared before use, taking values and returning one | No recursion, no `void`, no `&`/`thread`/`device` parameters; a parameter of type `LoomShaderInputs`, `LoomContent`, `LoomInstance`, `LoomSurface` or `constant LoomUniforms &` passes that value through |
+| `if`/`else`, `? :`, `for (int i = A; i < B; i++)` with constant `A`, `B` and step, `break`, `continue`, `return` | A loop runs at most 1,024 times and nested loops 65,536 in all; for a bound known only at run time loop to a constant maximum and `break` |
+| Arithmetic, comparisons, `&&` `\|\|` `!`, integer `%` `&` `\|` `^` `~` `<<` `>>`, swizzles (`.xyz`, `.rgba`, assigned as `c.rg = …`) | Integer division by zero gives the dividend, shifts use the low 5 bits |
+| `abs sign floor ceil round trunc fract sqrt rsqrt exp exp2 log log2 sin cos tan asin acos atan atan2 sinh cosh tanh pow fmod mod min max clamp saturate mix step smoothstep fma length distance dot cross normalize reflect refract faceforward radians degrees transpose determinant fwidth dfdx dfdy select` | `mod` is floor-based like GLSL, `fmod` truncates like C |
+| `u.size`, `u.time`, `u.scale`, `u.targetSize`, `u.args[i]`, `loom_color(…)`, `loom_arg(u, i, fallback)`, `inputs.sample0/1(uv[, lod])`, `inputs.source(p)`, `layer.sample(p)`, `instance.…`, `surface.…`, `M_PI_F` | As in the tables above |
+
+Anything else is outside the subset: `#include` and `#define`, pointers and references, `device` and `threadgroup` memory, structs, `while`, `switch`, `discard_fragment`, `as_type`, Metal library calls not in the list, and textures other than the bound inputs. Below `app` trust the compiler names the first one and its line.
+
 ## What the compiler checks
 
-- The block defines `LOOM_…(name)` for its own name.
+- The block defines `LOOM_…(name)` for its own name. A Loom shader block holds exactly that entry, plus helpers and constants.
 - The kind matches the call: `MetalView` needs `LOOM_FILL`, `.colorEffect` needs `LOOM_COLOR_EFFECT`, and so on. `.shader` takes any effect.
 - A call passes no more arguments than the body reads (`u.args[i]`, `loom_arg(u, i, …)`). A literal number can't go where the body reads `loom_color(u.args[i])`, and a colour can't go where it reads a number.
-- The Metal source compiles: `loom_check` and `loomc` report the first Metal error at its `.loom` line.
-- Below app trust, a `shader` block or a name that is not a built-in is an error.
+- Loom shader is type-checked like Metal, with the same implicit conversions; the error names the line in the `.loom` file.
+- Full Metal source compiles: `loom_check` and `loomc` report the first Metal error at its `.loom` line.
 
 ## How it ships
 

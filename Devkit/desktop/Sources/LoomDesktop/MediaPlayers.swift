@@ -30,7 +30,7 @@ final class MediaPlayers {
         return made
     }
 
-    func show(_ e: Element, _ name: String, _ id: UInt32, revision: Int? = nil, at now: Double) -> (time: Double, moves: Bool)? {
+    func show(_ e: Element, _ name: String, _ id: UInt32, revision: Int? = nil, isGone: Bool = false, at now: Double) -> (time: Double, moves: Bool)? {
         guard loom_image_state(id) == 1 else { return nil }
         let own = source(name).flatMap { $0.controlsPlayback ? $0 : nil }
         guard let source = own ?? (loom_image_frame_count(id) > 1 ? Self.loop : nil) else { return nil }
@@ -39,7 +39,7 @@ final class MediaPlayers {
         var player = players[key].flatMap { $0.element === e && $0.revision == revision ? $0 : nil } ?? Player(element: e, revision: revision)
         let shown = player.clock.show(source, timeline, at: now, inActiveWindow: inActiveWindow)
         players[key] = player
-        if own != nil, e.style.onChange != nil { events += shown.events.map { (e, $0) } }
+        if own != nil, !isGone, e.style.onChange != nil { events += shown.events.map { (e, $0) } }
         return (timeline.time(showing: shown.frame), shown.moves)
     }
 

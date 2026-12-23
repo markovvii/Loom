@@ -62,6 +62,21 @@ final class EffectStylePlanTests: XCTestCase {
         XCTAssertEqual(nonLeafCutout.layerRadius, 0)
     }
 
+    func testAPatternSizeOutsideTheLimitsGivesFiniteTiles() {
+        func size(_ width: Value, _ height: Value) -> CGSize? {
+            LoomWallpaperPatternStyle(["patternSize": .list([width, height])], colorCount: 2, intensityValue: 40, isDark: false).explicitSize
+        }
+        XCTAssertEqual(size("inf", .double(.infinity)), CGSize(width: 1e7, height: 1e7))
+        XCTAssertEqual(size("nan", 10), CGSize(width: 0, height: 10))
+        for image in [size("inf", "inf"), size("inf", 10), size(10, "inf")] {
+            for tiled in [false, true] {
+                let tiles = LoomWallpaperLayout.tileRects(bounds: CGSize(width: 80, height: 80), image: image ?? .zero, tiled: tiled)
+                XCTAssertFalse(tiles.isEmpty)
+                XCTAssertTrue(tiles.allSatisfy { $0.midX.isFinite && $0.midY.isFinite })
+            }
+        }
+    }
+
     func testWallpaperPatternStyleResolvesDarkInvertBlendAndExplicitSize() {
         let lightTwo = LoomWallpaperPatternStyle(["patternSize": .list([.double(120), .double(240)])], colorCount: 2, intensityValue: 40, isDark: false)
         XCTAssertEqual(lightTwo.explicitSize, CGSize(width: 120, height: 240))

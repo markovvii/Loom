@@ -266,7 +266,7 @@ fn spread_shadows(dirty: &mut Dirty, list: &List, changed: &[Range<usize>]) -> b
     let mut next_start = changed[0].start;
     while i < items.len() {
         let item = &items[i];
-        if item.end > i {
+        if let Some(end) = item.group_end() {
             if changed[k].end <= i {
                 while k < changed.len() && changed[k].end <= i {
                     k += 1;
@@ -276,8 +276,8 @@ fn spread_shadows(dirty: &mut Dirty, list: &List, changed: &[Range<usize>]) -> b
                 }
                 next_start = changed[k].start;
             }
-            if item.end <= next_start {
-                i = item.end + 1;
+            if end <= next_start {
+                i = end + 1;
                 continue;
             }
             if item.op == 70
@@ -311,6 +311,7 @@ pub(super) fn include(damage: Damage, areas: &[Area], viewport: Size<DevicePixel
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::v2::list::Content;
     use crate::v2::frame::{self, Resources};
     use gpui_renderer_metal::MetalRenderer;
 
@@ -592,38 +593,34 @@ mod tests {
             &[1f32.to_bits(), 0, 0, 1f32.to_bits(), 10f32.to_bits(), 0],
         );
         let shift_close = enc(12, &[]);
-        base.push(70, &sh_open, None, None, None, None).unwrap();
+        base.push(70, &sh_open, None, Content::Plain).unwrap();
         base.push(
             3,
             &quad(40., 40., 10., 10., 0xff0000ff),
             None,
-            None,
-            None,
-            None,
+            Content::Plain,
         )
         .unwrap();
         base.push(
             3,
             &quad(60., 40., 10., 10., 0x00ff00ff),
             None,
-            None,
-            None,
-            None,
+            Content::Plain,
         )
         .unwrap();
-        base.push(71, &sh_close, None, None, None, None).unwrap();
+        base.push(71, &sh_close, None, Content::Plain).unwrap();
         base.link(viewport, 1.).unwrap();
 
         let mut shifted = List::default();
-        shifted.push(70, &sh_open, None, None, None, None).unwrap();
+        shifted.push(70, &sh_open, None, Content::Plain).unwrap();
         shifted
-            .push(11, &shift_open, None, None, None, None)
+            .push(11, &shift_open, None, Content::Plain)
             .unwrap();
         let run = shifted.keep(&base, 1, 2).unwrap();
         shifted
-            .push(12, &shift_close, None, None, None, None)
+            .push(12, &shift_close, None, Content::Plain)
             .unwrap();
-        shifted.push(71, &sh_close, None, None, None, None).unwrap();
+        shifted.push(71, &sh_close, None, Content::Plain).unwrap();
         shifted.link(viewport, 1.).unwrap();
         assert_eq!(
             between_changed(&base, &shifted, &[run], viewport),

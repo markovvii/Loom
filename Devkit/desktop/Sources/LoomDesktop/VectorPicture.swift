@@ -68,7 +68,8 @@ extension VectorContent {
             guard !n.fill.isNone || n.isStroked else { return false }
             if !n.fill.isNone, n.isStroked { return true }
             let join = stroke?.join(n) ?? UInt32(n.join)
-            let reach = n.isStroked ? Double(n.strokeWidth) * t.magnitude * max(join == 0 ? Double(n.miter) : 1, 1.5) / 2 : 0
+            let strokeWidth = stroke?.lineWidth.map { $0 * (stroke?.unit ?? 1) } ?? Double(n.strokeWidth) * t.magnitude
+            let reach = n.isStroked ? strokeWidth * max(join == 0 ? Double(n.miter) : 1, 1.5) / 2 : 0
             let area = pathBounds(n, at: t).insetBy(dx: -reach, dy: -reach)
             return areas.intersectsPreviousOrAppend(area)
         }
@@ -153,7 +154,9 @@ private struct VectorPicture {
             loom_drawing_place(t.matrix)
             loom_path_begin()
             Canvas().traceStroke(c, n, stroke, unit: unit / t.magnitude)
-            loom_drawing_stroke(ink.packed, LoomStroke(width: n.strokeWidth, miter: n.miter, offset: stroke?.dash == nil ? n.dashOffset : 0,
+            let width = stroke?.lineWidth.map { Float($0 * unit / t.magnitude) } ?? n.strokeWidth
+            let offset = stroke?.dash == nil && stroke?.dashPhase == nil ? n.dashOffset : 0
+            loom_drawing_stroke(ink.packed, LoomStroke(width: width, miter: n.miter, offset: offset,
                                                        cap: stroke?.cap(n) ?? UInt32(n.cap), join: stroke?.join(n) ?? UInt32(n.join)))
         }
     }
@@ -189,6 +192,8 @@ extension Canvas {
         key.combine(stroke?.capOverride)
         key.combine(stroke?.joinOverride)
         key.combine(stroke?.dash)
+        key.combine(stroke?.dashPhase)
+        key.combine(stroke?.lineWidth)
         key.combine(stroke?.unit)
         let id = UInt64(bitPattern: Int64(key.finalize()))
         var flat = self

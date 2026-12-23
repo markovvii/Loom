@@ -1,43 +1,42 @@
 import Foundation
-import LoomCore
 
-struct LoomEntranceTrack: Equatable {
-    enum Property: String {
+public struct LoomEntranceTrack: Equatable {
+    public enum Property: String {
         case opacity
         case scale = "transform.scale"
         case x = "transform.translation.x"
         case y = "transform.translation.y"
     }
 
-    enum Easing {
+    public enum Easing {
         case plain, out, side
     }
 
-    enum Motion: Equatable {
+    public enum Motion: Equatable {
         case spring(Spring, seconds: Double?)
         case timed(Double, Easing)
         case curve(LoomCurve)
     }
 
-    struct Spring: Equatable {
-        let mass: CGFloat
-        let stiffness: CGFloat
-        let damping: CGFloat
-        var length: Double?
+    public struct Spring: Equatable {
+        public let mass: CGFloat
+        public let stiffness: CGFloat
+        public let damping: CGFloat
+        public var length: Double?
 
-        static let soft = Spring(mass: 3, stiffness: 1000, damping: 500, length: 0.5)
-        static let stiff = Spring(mass: 5, stiffness: 900, damping: 88)
-        static let loose = Spring(mass: 1, stiffness: 100, damping: 14)
+        public static let soft = Spring(mass: 3, stiffness: 1000, damping: 500, length: 0.5)
+        public static let stiff = Spring(mass: 5, stiffness: 900, damping: 88)
+        public static let loose = Spring(mass: 1, stiffness: 100, damping: 14)
     }
 
-    let property: Property
-    let from: CGFloat
-    var to: CGFloat?
-    let motion: Motion
-    var holds = false
+    public let property: Property
+    public let from: CGFloat
+    public var to: CGFloat?
+    public let motion: Motion
+    public var holds = false
 
-    static func tracks(_ side: LoomTransition.Side, duration: Double, curve: LoomCurve?, animation: Double, scale: @autoclosure () -> CGFloat = 1,
-                       outside: @autoclosure () -> CGFloat) -> [LoomEntranceTrack] {
+    public static func tracks(_ side: LoomTransition.Side, duration: Double, curve: LoomCurve?, animation: Double, scale: @autoclosure () -> CGFloat = 1,
+                              outside: @autoclosure () -> CGFloat) -> [LoomEntranceTrack] {
         func fade(_ motion: Motion, to: CGFloat? = nil) -> LoomEntranceTrack {
             LoomEntranceTrack(property: .opacity, from: 0, to: to, motion: motion)
         }
@@ -69,7 +68,7 @@ struct LoomEntranceTrack: Equatable {
         }
     }
 
-    static func outside(_ frame: CGRect, containerWidth: CGFloat?, mirrored: Bool) -> CGFloat {
+    public static func outside(_ frame: CGRect, containerWidth: CGFloat?, mirrored: Bool) -> CGFloat {
         mirrored ? (containerWidth ?? frame.maxX) - frame.minX : -frame.maxX
     }
 }

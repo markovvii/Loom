@@ -628,6 +628,8 @@ fn report_presence(window: &Window) {
     if let Some(changed) = PRESENCE.get() {
         changed(window.is_window_active(), window.is_visible());
     }
+    #[cfg(target_os = "windows")]
+    super::window_handle::report(window);
 }
 
 pub fn screen_view(window: &mut Window, cx: &mut Context<Screen>) -> Screen {
@@ -728,6 +730,8 @@ pub fn loom_host_run(
             super::notify_icon::watch(cx);
             #[cfg(target_os = "windows")]
             super::taskbar::watch(cx);
+            #[cfg(target_os = "windows")]
+            super::window_handle::watch(cx);
             #[cfg(target_os = "windows")]
             super::workspace::watch(cx);
             #[cfg(target_os = "linux")]

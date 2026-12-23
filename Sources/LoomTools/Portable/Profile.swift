@@ -15,6 +15,34 @@ public struct LoomProfileReport: Encodable {
         public let dirtyCauses: [String: Int]
         public let renderCauses: [String: Int]
         public let scrollDistance: Double
+
+        public init(
+            name: String,
+            instructions: UInt64?,
+            milliseconds: Double,
+            memoryDeltaBytes: Int,
+            layers: Int,
+            flatLayers: Int,
+            evaluations: Int,
+            renderPasses: Int,
+            elementEvaluations: [String: Int],
+            dirtyCauses: [String: Int],
+            renderCauses: [String: Int],
+            scrollDistance: Double
+        ) {
+            self.name = name
+            self.instructions = instructions
+            self.milliseconds = milliseconds
+            self.memoryDeltaBytes = memoryDeltaBytes
+            self.layers = layers
+            self.flatLayers = flatLayers
+            self.evaluations = evaluations
+            self.renderPasses = renderPasses
+            self.elementEvaluations = elementEvaluations
+            self.dirtyCauses = dirtyCauses
+            self.renderCauses = renderCauses
+            self.scrollDistance = scrollDistance
+        }
     }
 
     public let scenario: String
@@ -23,6 +51,22 @@ public struct LoomProfileReport: Encodable {
     public let phases: [Phase]
     public var functions: [LoomProfiler.Report] = []
     public var faults: [LoomRuntimeFault] = []
+
+    public init(
+        scenario: String,
+        instrumentationAvailable: Bool,
+        updateSlots: [String],
+        phases: [Phase],
+        functions: [LoomProfiler.Report] = [],
+        faults: [LoomRuntimeFault] = []
+    ) {
+        self.scenario = scenario
+        self.instrumentationAvailable = instrumentationAvailable
+        self.updateSlots = updateSlots
+        self.phases = phases
+        self.functions = functions
+        self.faults = faults
+    }
 
     public func summary(top: Int, unavailableReason: String?) -> String {
         let measured = phases.map { phase in
@@ -38,13 +82,13 @@ public struct LoomProfileReport: Encodable {
     }
 }
 
-final class ProfileTrace {
-    let diagnostics = LoomDiagnostics()
-    var elements: [String: Int] = [:]
-    var dirty: [String: Int] = [:]
-    var renders: [String: Int] = [:]
+public final class ProfileTrace {
+    public let diagnostics = LoomDiagnostics()
+    public var elements: [String: Int] = [:]
+    public var dirty: [String: Int] = [:]
+    public var renders: [String: Int] = [:]
 
-    init() {
+    public init() {
         diagnostics.onEvaluation = { [weak self] id, count in self?.elements[id, default: 0] += count }
         diagnostics.onDirty = { [weak self] _, flags in
             let names: [(Dirty, String)] = [(.paint, "paint"), (.layout, "layout"), (.children, "children"), (.created, "created"),
@@ -54,15 +98,15 @@ final class ProfileTrace {
         diagnostics.onRender = { [weak self] reason in self?.renders[reason, default: 0] += 1 }
     }
 
-    func reset() {
+    public func reset() {
         elements.removeAll()
         dirty.removeAll()
         renders.removeAll()
     }
 }
 
-enum LoomProfileUpdate {
-    static func values(_ document: Document, proposed: [String: Value], state: [String: Value]) -> [String: Value] {
+public enum LoomProfileUpdate {
+    public static func values(_ document: Document, proposed: [String: Value], state: [String: Value]) -> [String: Value] {
         var update = proposed
         if update.isEmpty && !document.state.isEmpty {
             let protectedSlots = document.secretSlots

@@ -34,6 +34,7 @@ mod launcher;
 mod layouts;
 #[cfg(feature = "capture")]
 mod lifecycle;
+mod loom_shader;
 mod media;
 #[cfg(target_os = "linux")]
 mod monitors;
@@ -98,6 +99,8 @@ mod turn;
 #[cfg(target_os = "windows")]
 mod transport;
 mod window;
+#[cfg(target_os = "windows")]
+mod window_handle;
 #[cfg(target_os = "windows")]
 mod workspace;
 

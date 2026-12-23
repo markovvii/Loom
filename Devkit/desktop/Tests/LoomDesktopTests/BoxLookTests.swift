@@ -84,11 +84,26 @@ final class BoxLookTests: XCTestCase {
 
     func testABoxWithAnotherSurfaceIsNotKept() throws {
         for view in ["TextField(\"\", text: $text)", "SearchField(\"\", text: $text)", "Segments(titles: [\"A\", \"B\"], selected: 0)", "Path(\"M0 0H20V20Z\")", "Rect().glass()", "Rect().mask(\"circle\")",
-                     "Rect().alphaMorphology(radius: 2, color: \"#0000ff\")", "Rect().pressColor(.highlight)", "Rect().hoverColor(.highlight)"] {
+                     "Rect().alphaMorphology(radius: 2, color: \"#0000ff\")"] {
             XCTAssertNil(try box(page(view, ".shadow(3)")), view)
         }
         let segments = "Segments(titles: [\"A\", \"B\"], selected: 0).border(.accent, 3)"
         XCTAssertEqual(try picture(page(segments, ".shadow(color: \"#00000000\")")), try picture(page(segments)))
+    }
+
+    func testAStateColorIsDrawnOnlyInItsState() throws {
+        let over = ["--hover", "70,45"], held = ["--mouse-down", "70,45"], away = ["--hover", "2,2"], hover = ".hoverColor(\"#ff0000\")", press = ".pressColor(\"#ff0000\").onTap { }"
+        for (content, fill, style) in [("VStack { }", "", ""), ("VStack { }", ".background(.card)", ".border(.accent, 2)"), ("VStack { }", ".background(.card)", ".shadow(4)"), ("Text(\"Loom\")", "", ".opacity(0.5)")] {
+            let view = content + fill, plain = try picture(page(view, style)), red = try picture(page(content + ".background(\"#ff0000\")", style))
+            XCTAssertNotEqual(plain, red)
+            for (color, steps) in [(hover, over), (press, held)] {
+                XCTAssertEqual(try picture(page(view, style + color)), plain, style + color)
+                XCTAssertEqual(try picture(page(view, style + color), steps), red, style + color)
+            }
+            XCTAssertEqual(try picture(page(view, style + hover), over + away), plain, style)
+            XCTAssertEqual(try picture(page(view, style + hover), ["--mouse-down", "2,2"]), plain, style)
+        }
+        for color in [hover, press] { XCTAssertNotNil(try box(page("VStack { }.background(.card)", ".shadow(4)" + color)), color) }
     }
 
     func testABoxInMotionIsDrawnWithItsValuesOfTheMoment() throws {

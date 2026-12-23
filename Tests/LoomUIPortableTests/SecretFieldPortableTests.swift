@@ -1,7 +1,7 @@
 import Foundation
 import LoomCompiler
 @testable import LoomCore
-@testable import LoomUI
+@_spi(LoomDesktop) @testable import LoomUI
 import XCTest
 
 final class SecretFieldPortableTests: XCTestCase {

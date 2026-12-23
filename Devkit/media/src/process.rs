@@ -76,9 +76,12 @@ impl Frames {
         let frames = Self { child, ready };
         let mut output = output?;
         let read = move || {
-            let mut frame = vec![0; bytes];
-            while output.read_exact(&mut frame).is_ok() && send.send(frame).is_ok() {
-                frame = vec![0; bytes];
+            loop {
+                let mut frame = Vec::with_capacity(bytes);
+                let read = output.by_ref().take(bytes as u64).read_to_end(&mut frame);
+                if !read.is_ok_and(|read| read == bytes) || send.send(frame).is_err() {
+                    break;
+                }
             }
         };
         thread::Builder::new().spawn(read).ok()?;

@@ -147,6 +147,18 @@ public struct LoomElementInspector {
         }
         if !style.isEmpty { item["style"] = style }
     }
+
+    public static func describeTree(_ elements: [[String: Any]]) -> String {
+        elements.map { item in
+            let depth = item["depth"] as? Int ?? 0
+            var line = String(repeating: "  ", count: depth) + (item["kind"] as? String ?? "?")
+            if let id = item["id"] as? String { line += " #" + id }
+            if let f = item["frame"] as? [Int], f.count == 4 { line += " (\(f[0]), \(f[1]), \(f[2])×\(f[3]))" }
+            if let text = item["text"] as? String { line += " \"" + text + "\"" }
+            if item["tappable"] as? Bool == true { line += " tappable" }
+            return line
+        }.joined(separator: "\n")
+    }
 }
 
 @MainActor

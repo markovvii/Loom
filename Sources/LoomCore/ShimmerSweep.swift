@@ -28,7 +28,7 @@ public struct LoomShimmerSweep: Equatable {
             area = size
         }
         if case let .list(place)? = fields["at"], place.count == 2 {
-            origin = CGPoint(x: place[0].asDouble ?? 0, y: place[1].asDouble ?? 0)
+            origin = CGPoint(x: place[0].asCoordinate ?? 0, y: place[1].asCoordinate ?? 0)
         } else {
             origin = .zero
         }

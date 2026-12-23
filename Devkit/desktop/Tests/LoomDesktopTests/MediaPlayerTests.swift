@@ -121,6 +121,21 @@ final class MediaPlayerTests: XCTestCase {
         XCTAssertEqual(events.dropFirst(), ["frame 2", "end 2"])
     }
 
+    func testALeavingElementHearsNothingFromItsPlayer() throws {
+        let source = """
+        state on = true
+        ZStack {
+            if on { Media("gif:wave:from=1:to=2:at=2").frame(width: 64, height: 48).onChange { emit("media", newValue.event) }.transition("|fade/9/linear") }
+            Rect().frame(width: 100, height: 80).onTap { on = false }
+        }
+        """
+        for (steps, expected) in [([], ["load", "frame", "end"]), (["--click", "50,40"], ["load"])] {
+            var events: [String] = []
+            _ = try shot(source, steps: steps + ["--wait", "0.3", "--wait", "0.4", "--wait", "3"]) { events.append($0.map(\.text).joined()) }
+            XCTAssertEqual(events, expected)
+        }
+    }
+
     func testMediaStandsStillInAnInactiveWindowAndGoesOnAfterIt() throws {
         for flags in ["", ":loop"] {
             let away = ["--wait", "3.4", "--wait", "0.01", "--wait", "100.5"], first = try shot(wave(flags)), later = try shot(wave(flags), steps: ["--wait", "3.4"])

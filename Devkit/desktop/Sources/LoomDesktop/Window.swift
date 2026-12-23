@@ -1,8 +1,5 @@
 import CLoomHost
 import Foundation
-#if LOOM_PLATFORM_SERVICES && os(Linux)
-import LinuxPortal
-#endif
 
 enum Desktop {
     static var screen: Screen? {
@@ -13,6 +10,7 @@ enum Desktop {
         }
     }
     static var retitle: (String) -> Void = { loom_host_title($0) }
+    static var running: (@escaping () -> Bool) -> Bool = { $0() }
     static var steps: [Options.Step] = []
     static var element: String?
     static var tree: URL?
@@ -55,15 +53,10 @@ enum Desktop {
             #endif
         } else {
             let title = screen.title
-            let loop = {
+            return running {
                 loom_host_run(title, width, height, { frame($0, $1, $2, $3) }, { mouse($0, $1, $2, $3, $4, $5) },
                               { scroll($0, $1, $2, $3, $4) }, { key($0, $1, $2) })
             }
-            #if LOOM_PLATFORM_SERVICES && os(Linux)
-            return LinuxPlatform.run(loop)
-            #else
-            return loop()
-            #endif
         }
     }
 }

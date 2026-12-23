@@ -48,7 +48,7 @@ public struct LoomCommandLine {
           \(command) docs [topic|Name|search text|id]  embedded documentation: start, state, lists, overlays, testing, …; one view or modifier; a ranked search in English; one section by id
           \(command) tools                        the agent tools as JSON schemas
           \(command) tool <name> ['<json args>']  runs one agent tool, prints JSON (e.g. \(command) tool loom_render '{"id":"\(host.profile.tooling.exampleScreenID)"}')
-          \(command) fuzz [--seconds N] [--seed S] [--targets decoder,compiler,vm,runtime,json,regex,date,modelPayload,audioPayload,gltf] [--out dir]
+          \(command) fuzz [--seconds N] [--seed S] [--targets decoder,compiler,vm,runtime,json,regex,date,modelPayload,audioPayload,gltf,shader] [--out dir]
                                              fuzzes in child processes; saves the input of every crash or hang, exits 1 on any
         options for docs/tool: --repo <checkout root> --overrides <dir> --out <render dir>
 

@@ -162,6 +162,7 @@ open class LoomController: NSObject {
     public var analyticsPeerType: String?
     public var storedWindow: NSWindow?
     public var signalBox: AnyObject?
+    private let attachments = LoomControllerAttachments()
     private var _view: NSView?
     private weak var appearanceWindow: NSWindow?
     public var _frameRect: NSRect
@@ -176,6 +177,11 @@ open class LoomController: NSObject {
     open var view: NSView {
         if _view == nil { loadView() }
         return _view!
+    }
+
+    public subscript<Key: LoomControllerAttachmentKey>(attachment key: Key.Type) -> Key.Value? {
+        get { attachments[key] }
+        set { attachments[key] = newValue }
     }
 
     public override init() {

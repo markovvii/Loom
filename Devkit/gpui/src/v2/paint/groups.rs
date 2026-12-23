@@ -74,13 +74,6 @@ fn measure(items: Records<'_>, range: Range<usize>, m: Transform) -> Rect {
     let mut total = Rect::default();
     let mut i = range.start;
     while i < range.end {
-        if let Records::List(list) = items
-            && let Some([x, y, w, h]) = list.leaf_rect(i)
-        {
-            total = total.join(&map(rect(x, y, w, h), m));
-            i += 1;
-            continue;
-        }
         let item = &items.at(i);
         let p = item.p;
         let children = i + 1..item.end;
@@ -120,6 +113,7 @@ fn measure(items: Records<'_>, range: Range<usize>, m: Transform) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::v2::list::Content;
 
     #[test]
     fn a_turned_group_measures_its_shadow_where_it_is_cast() {
@@ -144,10 +138,10 @@ mod tests {
             let start = 8 + index * 4;
             quad[start..start + 4].copy_from_slice(&value.to_le_bytes());
         }
-        list.push(3, &quad, None, None, None, None).unwrap();
+        list.push(3, &quad, None, Content::Plain).unwrap();
         quad[52..56].copy_from_slice(&30f32.to_le_bytes());
         quad[68] = 255;
-        list.push(3, &quad, None, None, None, None).unwrap();
+        list.push(3, &quad, None, Content::Plain).unwrap();
         list.link(size(DevicePixels(100), DevicePixels(100)), 1.).unwrap();
 
         let inline = [list.record(0), list.record(1)];

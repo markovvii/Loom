@@ -487,6 +487,25 @@ final class GlassTests: XCTestCase {
         XCTAssertEqual(paint(screen, at: 2.5).count, 2)
     }
 
+    func testAGroupMemberThatEntersOrLeavesHasItsOwnGlassUntilItRests() throws {
+        let screen = try screen("""
+        state on = false
+        ZStack(alignment: .topLeading) {
+            \(box(20, 20))
+            if on { \(box(90, 20)).transition("fade/1/linear|fade/1/linear") }
+        }.frame(width: 400, height: 300).glassGroup(spacing: 4)
+        """)
+        XCTAssertEqual(paint(screen, at: 1).count, 1)
+        screen.runtime.set("on", .bool(true))
+        _ = paint(screen, at: 2)
+        XCTAssertEqual(paint(screen, at: 2.5).count, 2)
+        XCTAssertEqual(paint(screen, at: 4).count, 1)
+        screen.runtime.set("on", .bool(false))
+        _ = paint(screen, at: 5)
+        XCTAssertEqual(paint(screen, at: 5.5).count, 2)
+        XCTAssertEqual(paint(screen, at: 7).count, 1)
+    }
+
     private func swipeList(_ grouped: Bool) throws -> (Screen, CGRect, CGRect) {
         time = 0
         let screen = try screen("""

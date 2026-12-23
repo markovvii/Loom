@@ -48,6 +48,7 @@ public enum LoomLiveResizeEvent {
 
 extension LoomView: LoomHitWalkHost {}
 extension LoomView: LoomScaledDocument {}
+extension LoomView: LoomSecretFieldHost {}
 
 public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, LoomHorizontalScrollConsumer {
     private var storedRuntime: LoomRuntime
@@ -1326,11 +1327,17 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     func syncShaderLibrary() {
-        let shaders = LoomShaderCode.shaders(in: runtime.document.meta)
-        if shaders.isEmpty || trust != .app || !LoomShaders.isAvailable {
+        var meta = runtime.document.meta
+        var shaders = LoomShaderCode.shaders(in: meta)
+        if trust != .app {
+            shaders = shaders.compactMap(LoomShaderCode.portable)
+            meta["shaderLibrary"] = nil
+        }
+        renderer.portableShaders = trust == .app ? [] : Set(shaders.map(\.name))
+        if shaders.isEmpty || !LoomShaders.isAvailable {
             renderer.shaderLibrary = nil
         } else {
-            renderer.shaderLibrary = LoomShaders.library(for: runtime.document.meta, shaders: shaders) { [weak self] in
+            renderer.shaderLibrary = LoomShaders.library(for: meta, shaders: shaders) { [weak self] in
                 guard let self else { return }
                 self.renderer.detach(self.runtime.root)
                 self.update(force: true)

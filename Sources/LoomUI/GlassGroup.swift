@@ -478,7 +478,7 @@ extension Renderer {
     }
 
     private func glassExitFade(_ e: Element, root: Element) -> ((Float) -> CAAnimation)? {
-        switch GlassGroupLifecyclePolicy.exit(e, root: root, ownFade: Renderer.ownFade(root), animation: animation) {
+        switch LoomExit(e, root: root, ownFade: root.style.ownFade, animation: animation) {
         case let .transition(side, owner):
             let motion = Renderer.motion(side, owner: owner)
             return { from in

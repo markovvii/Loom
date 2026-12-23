@@ -54,8 +54,8 @@ public struct LoomLinearOptions: Equatable {
             case "scrubUsesControlWidth": scrubUsesControlWidth = value.isTruthy
             case "ranges":
                 ranges = (value.asList ?? []).compactMap { item in
-                    guard let pair = item.asList, pair.count == 2, let a = pair[0].asDouble, let b = pair[1].asDouble, a <= b else { return nil }
-                    return CGFloat(a)..<CGFloat(b)
+                    guard let pair = item.asList, pair.count == 2, let a = pair[0].asCoordinate, let b = pair[1].asCoordinate, a <= b else { return nil }
+                    return a..<b
                 }
             default: break
             }

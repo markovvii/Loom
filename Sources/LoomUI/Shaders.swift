@@ -1558,7 +1558,7 @@ extension Renderer {
         }
         let name = LoomShaderState.name(of: v)
         let trusted = trust == .app
-        let library = trusted ? shaderLibrary : nil
+        let library = trusted || portableShaders.contains(name) ? shaderLibrary : nil
         let requested = LoomSurfaceValues.field(v, "textures")
         let textures = requested.flatMap(LoomShaderTextureSpec.list)
         if requested != nil && (!trusted || textures == nil) {
@@ -1567,7 +1567,7 @@ extension Renderer {
         }
         let software = LoomShaders.softwarePasses && LoomSoftwarePasses.accepts(v, name: name)
         guard v != .null, !(l is ScrollLayer), !nativeKinds.contains(e.kind),
-              trusted || LoomShaderCode.curated.contains(name),
+              trusted || LoomShaderCode.curated.contains(name) || portableShaders.contains(name),
               software || LoomShaders.isAvailable && !LoomShaders.shared.tripped.contains("\(library ?? 0):\(name)")
                 && (LoomSurfaceValues.field(v, "instances") != nil ? LoomShaders.shared.instancePipeline(name, library: library) : LoomShaders.shared.pipeline(name, library: library)) != nil else {
             if l.shader != nil { l.endShading() }

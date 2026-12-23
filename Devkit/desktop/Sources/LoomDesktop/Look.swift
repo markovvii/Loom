@@ -58,6 +58,7 @@ final class Look {
     let surface: Surface
     let isPlain: Bool
     let isFrameOnly: Bool
+    let hasStateColor: Bool
     private let posed: Bool
     private let rounded: Bool
     private var corners: (size: CGSize, radii: Radii)?
@@ -106,7 +107,8 @@ final class Look {
         posed = holdsBody || s.scale != 1 || s.scaleX != 1 || s.scaleY != 1 || s.rotation != 0 || s.offsetX != 0 || s.offsetY != 0 || s.rotation3D != .null
         path = e.kind == .text ? LoomTextPathSpec(s.alongPath) : nil
         isPlain = path == nil && opacity == 1 && blur == 0 && blend == nil && !posed && !oneSided && !guarded && !hasParticleOverlay && !hasMask && shadow?.plan.usesPath != false && !isShaded
-        isFrameOnly = !surface.isSeen && !draws && !groups && !clips && !scrolls
+        hasStateColor = s.pressColor != nil || s.hoverColor != nil
+        isFrameOnly = !surface.isSeen && !hasStateColor && !draws && !groups && !clips && !scrolls
         rounded = s.cornerRadius != 0 || s.corners != .null
     }
 
@@ -124,7 +126,7 @@ final class Look {
     private static func surface(_ e: Element, _ shadow: BoxShadow?, _ palette: Palette) -> Surface {
         let s = e.style, isPlain = shadow == nil && s.gradient == .null && s.borderSides == .null && s.dash == .null
         guard s.ripple == nil, e.kind != .textField, e.kind != .searchField, isPlain || e.kind != .segments,
-              s.pathData.isEmpty, s.backdrop == .null, s.mask == .null, s.shader == .null, s.alphaMorphology == .null, s.pressColor == nil, s.hoverColor == nil else { return .custom(nil) }
+              s.pathData.isEmpty, s.backdrop == .null, s.mask == .null, s.shader == .null, s.alphaMorphology == .null else { return .custom(nil) }
         let ink: Ink?
         switch e.kind {
         case .circle, .rect: ink = palette.ink(s.background ?? s.foreground)

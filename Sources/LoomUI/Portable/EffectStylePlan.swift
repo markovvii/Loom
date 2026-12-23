@@ -53,7 +53,7 @@ struct LoomWallpaperPatternStyle: Equatable {
 
     init(_ record: LoomRecord, colorCount: Int, intensityValue: CGFloat, isDark: Bool) {
         if case let .list(wh)? = record["patternSize"], wh.count == 2 {
-            explicitSize = CGSize(width: wh[0].asDouble ?? 0, height: wh[1].asDouble ?? 0)
+            explicitSize = CGSize(width: wh[0].asCoordinate ?? 0, height: wh[1].asCoordinate ?? 0)
         } else {
             explicitSize = nil
         }

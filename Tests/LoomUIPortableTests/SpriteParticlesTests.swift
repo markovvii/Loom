@@ -22,6 +22,14 @@ final class SpriteParticlesTests: XCTestCase {
         XCTAssertEqual(emission.count, 0)
     }
 
+    func testNumbersOutsideTheLimitsCountAsMissingOrStayInside() {
+        XCTAssertEqual(particles(["size": "nan"]).textureSize, 8)
+        XCTAssertEqual(particles(["size": "inf"]).textureSize, 1e7)
+        XCTAssertEqual(particles(["size": .double(-1e300)]).textureSize, -1e7)
+        XCTAssertEqual(particles(["x": "nan", "y": "inf"]).place, SpritePlace(x: 0.5, y: 1e7))
+        XCTAssertEqual(particles(["count": "nan"]).emission.count, 0)
+    }
+
     func testAnglesTurnToRadiansAndTheVerticalAxisFlips() {
         let emission = particles(["direction": .int(180), "emissionRange": .int(90), "spin": .int(-180), "spinRange": .int(360), "xAcceleration": .int(3),
                                   "yAcceleration": .int(5), "rangeX": .int(7), "rangeY": .int(9), "count": .int(12)]).emission

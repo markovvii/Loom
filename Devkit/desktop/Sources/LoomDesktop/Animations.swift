@@ -185,6 +185,7 @@ struct Shown {
     var pathFrame: PathFrame?
     var pathStroke: StrokeTrim?
     var dashPhase: Double?
+    var strokeWidth: Double?
 }
 
 @dynamicMemberLookup
@@ -433,19 +434,40 @@ private struct DesktopKeyframes {
         if let values = k.values["shadowOpacity"], !values.isEmpty, element.style.shadow > 0 || !element.style.shadowStyle.isNull {
             channels["shadowOpacity"] = LoomKeyframeTrack(values, in: k, named: "shadowOpacity")
         }
-        if !element.style.pathData.isEmpty {
+        let isPath = !element.style.pathData.isEmpty
+        let isSvg = element.kind == .svg && element.style.vector != nil
+        let isBorder = BoxEdge.hasStrokeBorder(element)
+        if isPath || isSvg || isBorder {
+            let hasDash = !element.style.dash.isNull || (isSvg && element.style.vector?.content.nodes.contains { $0.dashCount > 0 } == true)
             for name in LoomKeyframes.shapeTracks {
                 guard let values = k.values[name], !values.isEmpty else { continue }
-                if name == "lineDashPhase", element.style.dash.isNull { continue }
+                if name == "lineDashPhase", !hasDash { continue }
                 channels[name] = LoomKeyframeTrack(values.map { StrokeTrim.keyframe(name, $0) }, in: k, named: name)
             }
         }
         tracks = channels
     }
 
+    private func revealMask(in frame: CGRect, value: (String) -> Double?) -> KeyframeMask {
+        let width = max(0, value("maskWidth") ?? Double(frame.width))
+        let height = max(0, value("maskHeight") ?? Double(frame.height))
+        let x = (Double(frame.width) - width) / 2 + (value("maskX") ?? 0)
+        let y = (Double(frame.height) - height) / 2 + (value("maskY") ?? 0)
+        let radius = min(width / 2, height / 2, max(0, value("maskRadius") ?? 0))
+        return KeyframeMask(rect: CGRect(x: x, y: y, width: width, height: height), radius: radius, inverted: source.maskInverted)
+    }
+
     func apply(_ e: Element, to look: inout Shown, palette: Palette, at now: Double) -> Bool {
         let scrub = e.style.scrub.map { Double($0) }
-        guard let u = scrub ?? clock.progress(at: now) else { return false }
+        guard let u = scrub ?? clock.progress(at: now) else {
+            if hasMask, e.style.mask.isNull {
+                look.revealMask = revealMask(in: look.frame) { name in
+                    guard let value = source.values[name]?.last, value.isFinite else { return nil }
+                    return value
+                }
+            }
+            return false
+        }
         if gradientColors != nil || gradientStops != nil || gradientAngle != nil,
            let gradient = e.style.gradient.fields, let count = gradient["colors"]?.asList?.count, count > 0 {
             #if !os(Android)
@@ -465,12 +487,19 @@ private struct DesktopKeyframes {
             guard let value = tracks[name]?.value(at: u), value.isFinite else { return nil }
             return value
         }
-        if !e.style.pathData.isEmpty {
-            if let value = sample("lineWidth") { look.border = max(0, value) }
+        let isPath = !e.style.pathData.isEmpty
+        let isSvg = e.kind == .svg && e.style.vector != nil
+        let isBorder = BoxEdge.hasStrokeBorder(e)
+        if isPath || isSvg || isBorder {
+            if let value = sample("lineWidth") {
+                if isPath || isBorder { look.border = max(0, value) }
+                if isSvg { look.strokeWidth = max(0, value) }
+            }
             look.dashPhase = sample("lineDashPhase")
             let start = sample("strokeStart"), end = sample("strokeEnd")
             if start != nil || end != nil {
-                let trim = look.pathStroke ?? StrokeTrim(e.style.stroke)
+                let base = isPath || isSvg ? StrokeTrim(e.style.stroke) : StrokeTrim(start: 0, end: 1)
+                let trim = look.pathStroke ?? base
                 look.pathStroke = StrokeTrim(start: start ?? trim.start, end: end ?? trim.end)
             }
         }
@@ -485,12 +514,7 @@ private struct DesktopKeyframes {
         if let value = sample("scaleY") ?? scale { look.turn.sy = value }
         look.frame = LoomKeyframeSizes.frame(look.frame, width: sample("width"), height: sample("height"), anchor: e.style.transformAnchor, movesAnchor: e.style.anchor == .null)
         if hasMask, e.style.mask.isNull {
-            let width = max(0, sample("maskWidth") ?? Double(look.frame.width))
-            let height = max(0, sample("maskHeight") ?? Double(look.frame.height))
-            let x = (Double(look.frame.width) - width) / 2 + (sample("maskX") ?? 0)
-            let y = (Double(look.frame.height) - height) / 2 + (sample("maskY") ?? 0)
-            let radius = min(width / 2, height / 2, max(0, sample("maskRadius") ?? 0))
-            look.revealMask = KeyframeMask(rect: CGRect(x: x, y: y, width: width, height: height), radius: radius, inverted: source.maskInverted)
+            look.revealMask = revealMask(in: look.frame, value: sample)
         }
         if let value = sample("cornerRadius") { look.radii = Radii(max(0, value)) }
         if let ink = fill?.ink(at: u, palette: palette) {
@@ -735,7 +759,7 @@ final class Animations {
     }
 
     private func motion(of e: Element) -> Motion? {
-        guard let motion = motions[ObjectIdentifier(e)], motion.element === e, motion.link === e.link, motion.host == e.layoutParent.map(ObjectIdentifier.init) else { return nil }
+        guard let motion = motions[ObjectIdentifier(e)], motion.element === e, motion.link === e.link, e.layoutParent == nil || motion.host == e.layoutParent.map(ObjectIdentifier.init) else { return nil }
         return motion
     }
 

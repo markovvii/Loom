@@ -38,18 +38,18 @@ final class ScrollActions {
 
     func cancel(_ scroll: Element) { motions[ObjectIdentifier(scroll)] = nil }
 
-    func update(_ screen: Screen, session: LoomLayoutSession, size: CGSize, time: Double) -> Bool {
+    func update(_ screen: Screen, session: LoomLayoutSession, time: Double) -> Bool {
         guard !requests.isEmpty || !motions.isEmpty else { return false }
         let pending = requests
         requests.removeAll()
         let kept = session.keptElements
         defer { session.keptElements = kept }
         for request in pending {
-            guard let target = find(request.id, session, size),
+            guard let target = find(request.id, session, screen),
                   !sequence(first: target, next: { $0.parent }).contains(where: { $0.style.hidden }) else { continue }
             if target.hiddenPage != nil {
                 session.keptElements.append(target)
-                layOut(target, session, size)
+                layOut(target, session, screen)
             }
             guard let destination = request.destination(from: target, goal: goal(target)),
                   destination.offset.isFinite else { continue }
@@ -61,12 +61,12 @@ final class ScrollActions {
             var from = current, to = end
             if !animates || scroll.kind == .scroll {
                 move(screen, scroll, end)
-                settle(request, target, scroll, screen, session, size)
+                settle(request, target, scroll, screen, session)
                 guard animates else { continue }
                 to = position(scroll)
                 from = start(scroll, from: current, to: to, at: time)
                 move(screen, scroll, from)
-                _ = session.layout(in: size)
+                screen.relayout()
             }
             motions[ObjectIdentifier(scroll)] = Motion(scroll: scroll, target: target, request: request, displacement: from - to, to: to, start: time)
         }
@@ -83,13 +83,13 @@ final class ScrollActions {
             move(screen, scroll, clamp(scroll, motion.to + motion.displacement * CGFloat(1 - progress)))
             if progress == 1 {
                 motions[id] = nil
-                settle(motion.request, target, scroll, screen, session, size)
+                settle(motion.request, target, scroll, screen, session)
             } else {
                 motions[id] = motion
                 needsLayout = true
             }
         }
-        if needsLayout { _ = session.layout(in: size) }
+        if needsLayout { screen.relayout() }
         return !motions.isEmpty
     }
 
@@ -104,21 +104,21 @@ final class ScrollActions {
     }
 
     private func settle(_ request: LoomScrollRequest, _ target: Element, _ scroll: Element,
-                        _ screen: Screen, _ session: LoomLayoutSession, _ size: CGSize) {
+                        _ screen: Screen, _ session: LoomLayoutSession) {
         session.keptElements.append(target)
-        layOut(target, session, size)
+        layOut(target, session, screen)
         for _ in 0..<3 {
             guard let end = revisedOffset(request, target, scroll), abs(end - position(scroll)) > 0.5 else { break }
             move(screen, scroll, end)
-            layOut(target, session, size)
+            layOut(target, session, screen)
         }
     }
 
-    private func layOut(_ target: Element, _ session: LoomLayoutSession, _ size: CGSize) {
-        session.engine.layOutHiddenPages(around: target) { _ = session.layout(in: size) }
+    private func layOut(_ target: Element, _ session: LoomLayoutSession, _ screen: Screen) {
+        session.engine.layOutHiddenPages(around: target) { screen.relayout() }
     }
 
-    private func find(_ id: String, _ session: LoomLayoutSession, _ size: CGSize) -> Element? {
+    private func find(_ id: String, _ session: LoomLayoutSession, _ screen: Screen) -> Element? {
         guard let root = session.runtime.root else { return nil }
         func match(_ node: Element) -> Element? {
             if node.style.id == id { return node }
@@ -131,7 +131,7 @@ final class ScrollActions {
         var row: Element?
         while let created = session.runtime.realizeRow(withId: id, in: row) {
             session.keptElements.append(created)
-            _ = session.layout(in: size)
+            screen.relayout()
             if let element = match(root) { return element }
             row = created
         }

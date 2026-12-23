@@ -201,6 +201,24 @@ final class SceneRaster3DTests: XCTestCase {
         XCTAssertEqual(brightness(lights).x, brightness(Array(lights.prefix(4))).x)
     }
 
+    func testAPictureDrawnAgainWithTheSameBuffersIsTheSame() {
+        var view = perspective(from: F3(1, 2, 5))
+        view.lighting = SceneLighting3D([light(.directional, direction: F3(-0.4, -1, -0.5)), light(.ambient, intensity: 0.4), light(.point, at: F3(2, 2, 2))])
+        view.background = 0xFF40_2010
+        func fill(_ raster: SceneRaster3D) {
+            for kind: UInt8 in 0...2 { raster.add(Primitives.sphere(), place(F3(Float(kind) - 1, 0, 0), F3(1.5, 1.5, 1.5)), color: Self.red, surface(kind), view) }
+            raster.add(Primitives.plane(), place(F3(0, -1, 0), F3(200, 1, 200)), color: Self.green, surface(1), view)
+        }
+        for fog in [nil, (Float(3), Float(9))] {
+            view.fog = fog
+            let fresh = draw(view, fill), used = draw(self.view()) { $0.add(Primitives.box(), self.place(.zero, F3(3, 3, 3)), color: Self.white, self.surface(), self.view()) }
+            XCTAssertTrue(used.begin(view, width: 64, height: 64))
+            fill(used)
+            used.finish()
+            XCTAssertEqual(used.pixels, fresh.pixels)
+        }
+    }
+
     func testARoughMetalReflectsByTheFormulaOfTheMetalShader() {
         let sun = light(.directional, direction: F3(0, 0, -1))
         var view = view()

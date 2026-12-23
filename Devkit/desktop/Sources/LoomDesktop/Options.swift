@@ -18,9 +18,12 @@ struct Options {
     static let testUsage = """
 
            LoomDesktop --test screen.loom|name.test.loom|folder [--filter substring] [--scenario name] [--prelude prelude.loom]
+           LoomDesktop screen.loom --inspect [--element id] [--question why] [--scenario name] [--prelude prelude.loom] [--width n] [--tokens n]
            LoomDesktop screen.loom --query "kind=text and truncated" [--scenario name] [--prelude prelude.loom] [--width n] [--tokens n]
            LoomDesktop screen.loom --validate [--scenario name] [--prelude prelude.loom] [--width n] [--inset n]
            LoomDesktop screen.loom --journal out.json [--scenario name] [--prelude prelude.loom]
+           LoomDesktop screen.loom --profile [--scenario name] [--prelude prelude.loom] [--top n]
+           LoomDesktop screen.loom --budget [--scenario name] [--prelude prelude.loom]
     """
     #else
     static let testUsage = ""
@@ -39,9 +42,14 @@ struct Options {
     let screen: URL?
     var tests: URL?
     var filter: String?
+    var inspect = false
+    var question: String?
     var query: String?
     var validate = false
     var journal: URL?
+    var profile = false
+    var top: Int?
+    var budget = false
     var width: Double?
     var inset: Double?
     var tokens: Int?
@@ -89,7 +97,7 @@ struct Options {
         explicitThemeName ?? (mockTheme == "dark" ? "Night" : mockTheme == "light" ? "Day" : screenThemeName ?? (mockTheme == nil && systemIsDark ? "Night" : "Day"))
     }
 
-    var followsSystem: Bool { shot == nil && bench == nil && tests == nil && query == nil && !validate && journal == nil }
+    var followsSystem: Bool { shot == nil && bench == nil && tests == nil && !inspect && query == nil && !validate && journal == nil && !profile && !budget }
 
     struct Defaults: Decodable {
         let title: String?
@@ -131,9 +139,24 @@ struct Options {
                 continue
             }
             #if LOOM_CAPTURE && (os(Linux) || os(Windows))
+            if argument == "--inspect" {
+                seenOptions.append(argument)
+                inspect = true
+                continue
+            }
             if argument == "--validate" {
                 seenOptions.append(argument)
                 validate = true
+                continue
+            }
+            if argument == "--profile" {
+                seenOptions.append(argument)
+                profile = true
+                continue
+            }
+            if argument == "--budget" {
+                seenOptions.append(argument)
+                budget = true
                 continue
             }
             #endif
@@ -145,12 +168,18 @@ struct Options {
                 guard tests == nil else { throw Failure("--test takes one path") }
                 tests = URL(fileURLWithPath: value)
             case "--filter": filter = value
+            case "--question":
+                guard question == nil else { throw Failure("--question takes one value") }
+                question = value
             case "--query":
                 guard query == nil else { throw Failure("--query takes one predicate") }
                 query = value
             case "--journal":
                 guard journal == nil else { throw Failure("--journal takes one path") }
                 journal = URL(fileURLWithPath: value)
+            case "--top":
+                guard let count = Int(value), count > 0 else { throw Failure("--top needs a positive integer") }
+                top = count
             case "--width":
                 let value = try numbers(value, 1, argument)[0]
                 guard (1...4096).contains(value) else { throw Failure("--width must be 1...4096") }
@@ -230,8 +259,13 @@ struct Options {
             return
         }
         guard filter == nil else { throw Failure("--filter requires --test") }
-        let toolMode = query != nil || validate || journal != nil
-        if query != nil {
+        let toolMode = inspect || query != nil || validate || journal != nil || profile || budget
+        if inspect {
+            if let otherOption = seenOptions.first(where: { !["--inspect", "--element", "--question", "--prelude", "--scenario", "--width", "--tokens"].contains($0) }) {
+                throw Failure("--inspect cannot be combined with \(otherOption)")
+            }
+            guard screen != nil else { throw Failure("--inspect requires a screen") }
+        } else if query != nil {
             if let otherOption = seenOptions.first(where: { !["--query", "--prelude", "--scenario", "--width", "--tokens"].contains($0) }) {
                 throw Failure("--query cannot be combined with \(otherOption)")
             }
@@ -246,12 +280,24 @@ struct Options {
                 throw Failure("--journal cannot be combined with \(otherOption)")
             }
             guard screen != nil else { throw Failure("--journal requires a screen") }
+        } else if profile {
+            if let otherOption = seenOptions.first(where: { !["--profile", "--prelude", "--scenario", "--top"].contains($0) }) {
+                throw Failure("--profile cannot be combined with \(otherOption)")
+            }
+            guard screen != nil else { throw Failure("--profile requires a screen") }
+        } else if budget {
+            if let otherOption = seenOptions.first(where: { !["--budget", "--prelude", "--scenario"].contains($0) }) {
+                throw Failure("--budget cannot be combined with \(otherOption)")
+            }
+            guard screen != nil else { throw Failure("--budget requires a screen") }
         } else {
-            guard tokens == nil else { throw Failure("--tokens requires --query") }
+            guard question == nil else { throw Failure("--question requires --inspect") }
+            guard top == nil else { throw Failure("--top requires --profile") }
+            guard tokens == nil else { throw Failure("--tokens requires --query or --inspect") }
             guard inset == nil else { throw Failure("--inset requires --validate") }
-            guard width == nil else { throw Failure("--width requires --query or --validate") }
+            guard width == nil else { throw Failure("--width requires --query, --validate or --inspect") }
         }
-        if element != nil, shot == nil { throw Failure("--element needs --shot") }
+        if element != nil, shot == nil, !inspect { throw Failure("--element needs --shot") }
         if tree != nil, shot == nil { throw Failure("--tree needs --shot") }
         home = screen == nil && bench == nil
         if let screen {

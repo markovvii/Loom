@@ -1,6 +1,7 @@
 #if LOOM_CAPTURE && (os(Linux) || os(Windows))
 import CLoomHost
 import Foundation
+import LoomBenchScenes
 import LoomCore
 @_spi(LoomDesktop) import LoomTools
 import LoomUI
@@ -53,6 +54,27 @@ enum DesktopDocumentTests {
                 }
                 return { try DesktopTestScreen(document, registry: registry, scenario: $0, options: file) }
             }
+        }
+    }
+
+    static func inspect(_ screen: URL, options: Options) throws -> [[String: Any]] {
+        try withHost(scale: options.scale) {
+            let prepared = try prepare(screen, options: options, width: options.width)
+            let session = try DesktopTestScreen(prepared.document, registry: prepared.registry, scenario: prepared.scenario, options: prepared.options)
+            try session.playScenario()
+            let rows = session.screen.elementInspector().inspectionTree(
+                ElementInspectionQuery(
+                    limit: 5000,
+                    details: true,
+                    element: options.element,
+                    question: options.question,
+                    tokens: options.tokens ?? 8000
+                )
+            )
+            if let element = options.element, rows.isEmpty {
+                throw Failure("No element \(element) within the budget")
+            }
+            return rows
         }
     }
 
@@ -124,12 +146,226 @@ enum DesktopDocumentTests {
         try save()
         return journal
     }
+
+    static func profile(_ screen: URL, options: Options) throws -> LoomProfileReport {
+        try withHost(scale: options.scale) {
+            let prepared = try prepare(screen, options: options)
+            let trace = ProfileTrace()
+            let update = LoomProfileUpdate.values(prepared.document, proposed: prepared.scenario.update, state: prepared.scenario.state)
+
+            func make(_ diagnostics: LoomDiagnostics?, profiler: LoomProfiler? = nil) throws -> DesktopTestScreen {
+                try DesktopTestScreen(
+                    prepared.document,
+                    registry: prepared.registry,
+                    scenario: prepared.scenario,
+                    options: prepared.options,
+                    diagnostics: diagnostics,
+                    recordCalls: false,
+                    profiler: profiler
+                )
+            }
+
+            func scroll(_ session: DesktopTestScreen) -> Double {
+                guard let target = firstScrollable(in: session, includeHorizontal: true) else { return 0 }
+                let horizontal = target.kind == .hscroll
+                let range = horizontal ? max(0, target.contentSize.width - target.frame.width) : target.maxScrollOffset
+                let before = horizontal ? target.scrollOffset.x : target.scrollOffset.y
+                let step = Double(before >= range ? -37 : 37)
+                for _ in 0..<8 {
+                    session.scroll(target, by: step)
+                    session.update()
+                }
+                let after = horizontal ? target.scrollOffset.x : target.scrollOffset.y
+                return abs(Double(after - before))
+            }
+
+            let diagnosticSession = try make(trace.diagnostics)
+            let openTrace = (trace.elements, trace.dirty, trace.renders)
+            try diagnosticSession.playScenario()
+            trace.reset()
+            try diagnosticSession.set(update)
+            let updateTrace = (trace.elements, trace.dirty, trace.renders)
+            trace.reset()
+            _ = scroll(diagnosticSession)
+            let scrollTrace = (trace.elements, trace.dirty, trace.renders)
+
+            let profiler = LoomProfiler()
+            let profiled = try make(nil, profiler: profiler)
+            var functions = [profiler.report(prepared.document, label: "open")]
+            try profiled.playScenario()
+            profiler.reset()
+            try profiled.set(update)
+            functions.append(profiler.report(prepared.document, label: "update"))
+            profiler.reset()
+            _ = scroll(profiled)
+            functions.append(profiler.report(prepared.document, label: "scroll"))
+            let faults = profiler.faults
+            profiled.screen.runtime.profiler = nil
+
+            func sample<T>(_ work: () throws -> T) rethrows -> (value: T, milliseconds: Double, memoryDeltaBytes: Int) {
+                let memoryBefore = ProcessMemory.isReadable ? ProcessMemory.megabytes : 0
+                let start = ContinuousClock.now
+                let value = try work()
+                let elapsed = (.now - start) / .milliseconds(1)
+                let memoryDelta = ProcessMemory.isReadable ? Int((ProcessMemory.megabytes - memoryBefore) * 1_048_576) : 0
+                return (value, elapsed, memoryDelta)
+            }
+
+            func phase<T>(
+                _ name: String,
+                _ session: DesktopTestScreen,
+                _ measured: (value: T, milliseconds: Double, memoryDeltaBytes: Int),
+                _ trace: ([String: Int], [String: Int], [String: Int]),
+                beforeEvaluations: Int,
+                beforeFrames: UInt64 = 0,
+                distance: Double = 0
+            ) -> LoomProfileReport.Phase {
+                let counts = elementCounts(in: session.runtime.root)
+                return LoomProfileReport.Phase(
+                    name: name,
+                    instructions: nil,
+                    milliseconds: measured.milliseconds,
+                    memoryDeltaBytes: measured.memoryDeltaBytes,
+                    layers: counts.total,
+                    flatLayers: counts.leaf,
+                    evaluations: session.runtime.stats.evaluations - beforeEvaluations,
+                    renderPasses: Int(session.screen.frameNumber &- beforeFrames),
+                    elementEvaluations: trace.0,
+                    dirtyCauses: trace.1,
+                    renderCauses: trace.2,
+                    scrollDistance: distance
+                )
+            }
+
+            let opened = try sample { try make(nil) }
+            let session = opened.value
+            let openPhase = phase("open", session, opened, openTrace, beforeEvaluations: 0)
+            try session.playScenario()
+            let beforeUpdateEvaluations = session.runtime.stats.evaluations
+            let beforeUpdateFrames = session.screen.frameNumber
+            let updated = try sample { try session.set(update) }
+            let updatePhase = phase("update", session, updated, updateTrace, beforeEvaluations: beforeUpdateEvaluations, beforeFrames: beforeUpdateFrames)
+            let beforeScrollEvaluations = session.runtime.stats.evaluations
+            let beforeScrollFrames = session.screen.frameNumber
+            let scrolled = sample { scroll(session) }
+            let scrollPhase = phase("scroll", session, scrolled, scrollTrace, beforeEvaluations: beforeScrollEvaluations, beforeFrames: beforeScrollFrames, distance: scrolled.value)
+
+            return LoomProfileReport(
+                scenario: options.scenario ?? "default",
+                instrumentationAvailable: LoomDiagnostics.isAvailable,
+                updateSlots: update.keys.sorted(),
+                phases: [openPhase, updatePhase, scrollPhase],
+                functions: functions,
+                faults: faults
+            )
+        }
+    }
+
+    static func budget(_ screen: URL, options: Options, repetitions: Int = 3) throws -> [String: Any] {
+        try withHost(scale: options.scale) {
+            let prepared = try prepare(screen, options: options)
+            let policy = try LoomScreenBudget(prepared.document, file: screen)
+            func open() throws -> DesktopTestScreen {
+                try DesktopTestScreen(
+                    prepared.document,
+                    registry: prepared.registry,
+                    scenario: prepared.scenario,
+                    options: prepared.options,
+                    recordCalls: false
+                )
+            }
+            _ = try open()
+            var scrolled = false
+            let count = max(1, repetitions)
+            let samples = try (0..<count).map { _ -> [String: Double] in
+                let memoryBefore = ProcessMemory.isReadable ? ProcessMemory.megabytes : 0
+                let cpuBefore = Usage().seconds
+                let start = ContinuousClock.now
+                let session = try open()
+                let firstFrameMs = (.now - start) / .milliseconds(1)
+                var peak = ProcessMemory.isReadable ? max(memoryBefore, ProcessMemory.megabytes) : 0
+                try session.playScenario()
+                var frames = [Double]()
+                func measureFrame(_ action: () throws -> Void) rethrows {
+                    let begin = ContinuousClock.now
+                    try action()
+                    frames.append((.now - begin) / .milliseconds(1))
+                    if ProcessMemory.isReadable { peak = max(peak, ProcessMemory.megabytes) }
+                }
+                if let target = firstScrollable(in: session, includeHorizontal: false) {
+                    scrolled = true
+                    for step in 0..<12 {
+                        measureFrame {
+                            session.scroll(target, by: step < 6 ? 37 : -37)
+                            session.update()
+                        }
+                    }
+                }
+                if prepared.scenario.update.isEmpty {
+                    var reopened: DesktopTestScreen?
+                    try measureFrame { reopened = try open() }
+                    withExtendedLifetime(reopened) {}
+                } else {
+                    try measureFrame { try session.set(prepared.scenario.update) }
+                }
+                let cpuMs = max(0, (Usage().seconds - cpuBefore) * 1000)
+                var values: [String: Double] = [
+                    "cpuMs": cpuMs,
+                    "firstFrameMs": firstFrameMs,
+                    "prepareMs": session.prepareMs,
+                    "frameMs": frames.max() ?? 0,
+                    "hitches": Double(frames.filter { $0 > 1000 / 60 }.count),
+                ]
+                if ProcessMemory.isReadable {
+                    values["memoryMB"] = max(0, peak - memoryBefore)
+                }
+                return values
+            }
+            var result = policy.report(samples)
+            result["scroll"] = scrolled
+            result["switch"] = prepared.scenario.update.isEmpty ? "reopen" : "mock update"
+            return result
+        }
+    }
+
+    private static func firstScrollable(in session: DesktopTestScreen, includeHorizontal: Bool) -> Element? {
+        func find(_ element: Element) -> Element? {
+            if element.kind == .scroll, element.maxScrollOffset > 0, session.isVisible(element) {
+                return element
+            }
+            if includeHorizontal, element.kind == .hscroll, max(0, element.contentSize.width - element.frame.width) > 0, session.isVisible(element) {
+                return element
+            }
+            for child in element.children where element.hostsChosenAlternative(child) {
+                if let match = find(child) { return match }
+            }
+            return nil
+        }
+        return find(session.runtime.root)
+    }
+
+    private static func elementCounts(in root: Element) -> (total: Int, leaf: Int) {
+        var total = 0
+        var leaf = 0
+        func visit(_ element: Element) {
+            if !element.kind.isTransparent {
+                total += 1
+                if element.children.isEmpty { leaf += 1 }
+            }
+            for child in element.children where element.hostsChosenAlternative(child) {
+                visit(child)
+            }
+        }
+        visit(root)
+        return (total, leaf)
+    }
 }
 
 private final class DesktopTestScreen: LoomTestScreen {
     let test: LoomTestState
     let screen: Screen
     let scale: Double
+    let prepareMs: Double
     var runtime: LoomRuntime { screen.runtime }
 
     init(
@@ -141,6 +377,7 @@ private final class DesktopTestScreen: LoomTestScreen {
         recordCalls: Bool = true,
         profiler: LoomProfiler? = nil
     ) throws {
+        let start = ContinuousClock.now
         let test = try LoomTestState(scenario, for: document, registry: registry, recordCalls: recordCalls)
         self.test = test
         scale = options.scale
@@ -166,6 +403,7 @@ private final class DesktopTestScreen: LoomTestScreen {
             test.record(name, args)
             return true
         }
+        prepareMs = (.now - start) / .milliseconds(1)
         update()
     }
 

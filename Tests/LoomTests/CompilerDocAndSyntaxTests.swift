@@ -259,8 +259,11 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         let shaders = LoomShaderCode.shaders(in: doc.meta)
         XCTAssertEqual(shaders.map(\.line), [2])
         XCTAssertEqual(shaders.map(\.argCount), [1])
+        let metal = source.replacingOccurrences(of: "return color *", with: "thread half4 *p = &color; return *p *")
         for trust in [LoomTrust.user, .untrusted] {
-            XCTAssertThrowsError(try LoomCompiler.compile(source, trust: trust)) { error in
+            XCTAssertNotNil(LoomShaderCode.shaders(in: try LoomCompiler.compile(source, trust: trust).meta).first?.program)
+            XCTAssertThrowsError(try LoomCompiler.compile(metal, trust: trust)) { error in
+                XCTAssertEqual((error as? CompileError)?.line, 2)
                 XCTAssertTrue("\(error)".contains("custom Metal needs app trust"), "\(error)")
             }
         }

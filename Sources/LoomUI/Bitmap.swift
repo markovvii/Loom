@@ -233,6 +233,10 @@ final class GPUIDisplayImages {
     private var images: [Key: [Candidate]] = [:]
 
     func matching(_ image: CGImage) -> CGImage {
+        autoreleasepool { shared(image) }
+    }
+
+    private func shared(_ image: CGImage) -> CGImage {
         let width = image.width, height = image.height
         guard (4...1024).contains(width), (1...1024).contains(height), width * height >= 4096,
               image.bitsPerComponent == 8, image.bitsPerPixel == 32, image.bytesPerRow <= 4096,

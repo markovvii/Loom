@@ -843,4 +843,27 @@ final class ExtremeNumberTests: XCTestCase {
         }
         window.contentView = nil
     }
+
+    func testNoNumberInADocumentStopsTheRenderer() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let pattern = try XCTUnwrap(context.makeImage())
+        var theme = LoomTheme.light
+        theme.images = { $0 == "pattern" ? pattern : nil }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        for source in [
+            #"Rect().frame(width: 80, height: 12).gradient(type: "shimmer", colors: ["black", "white"], band: 40, at: ["nan", 0])"#,
+            #"ZStack { Slider(0.5, lineWidth: 4).linear(["ranges": [["-inf", "inf"]]]).padding(40).frame(width: 80, height: 20) }"#,
+            #"Rect().frame(width: 80, height: 80).gradient(type: "wallpaper", colors: ["red", "blue"], pattern: "pattern", patternSize: ["inf", "inf"])"#,
+            #"Rect().frame(width: 80, height: 80).gradient(type: "wallpaper", colors: ["red"], pattern: "pattern", patternSize: ["inf", 10])"#,
+            #"Particles(engine: "spritekit", size: "nan").frame(width: 80, height: 80)"#,
+            #"Particles(engine: "spritekit", size: "inf").frame(width: 80, height: 80)"#
+        ] {
+            let view = LoomView(document: try LoomCompiler.compile(source, trust: .untrusted), theme: theme, frame: NSRect(x: 0, y: 0, width: 200, height: 120))
+            window.contentView = view
+            view.updateNow()
+            CATransaction.flush()
+        }
+        window.contentView = nil
+    }
 }

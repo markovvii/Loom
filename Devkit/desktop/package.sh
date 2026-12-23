@@ -10,9 +10,12 @@ out=dist/LoomDesktop
 
 case "$(uname -s)" in
     Darwin) name=libloom_gpui.dylib; link=(-- -C "link-arg=-Wl,-install_name,@rpath/$name"); swift=() ;;
-    Linux) name=libloom_gpui.so; link=(-- -C "link-arg=-Wl,-soname,$name"); swift=(--static-swift-stdlib) ;;
+    Linux) name=libloom_gpui.so; link=(-- -C "link-arg=-Wl,-soname,$name"); swift=(--static-swift-stdlib -Xlinker --no-export-dynamic) ;;
     *) name=loom_gpui.dll; link=(); swift=() ;;
 esac
+if [[ "$name" == *.so && "$(getconf GNU_LIBC_VERSION | cut -d. -f2)" -ge 36 ]]; then
+    swift+=(-Xswiftc -use-ld=lld -Xlinker -z -Xlinker pack-relative-relocs)
+fi
 
 library=$(
     cd ../gpui

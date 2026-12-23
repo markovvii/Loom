@@ -30,14 +30,12 @@ final class TaskbarTests: XCTestCase {
     }
 
     func testARefusedOverlayIsSentAgain() {
-        let base = Platform.current.application, shell = Shell()
-        let application = WindowsPlatform(FakeOwner(), taskbar: shell.taskbar()).application
-        defer { base.dockBadgeLabel = nil }
+        let shell = Shell(), badge = shell.taskbar().badge
         shell.accepts = false
-        application.dockBadgeLabel = "3"
+        badge.update("3")
         shell.accepts = true
-        application.dockBadgeLabel = "3"
-        XCTAssertEqual(shell.shown.map { $0?.text }, [nil, "3", "3"])
+        badge.update("3")
+        XCTAssertEqual(shell.shown.map { $0?.text }, ["3", "3"])
     }
 
     func testAttentionFlashesTheButton() {

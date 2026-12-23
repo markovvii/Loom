@@ -8,6 +8,7 @@ public struct LoomShaderInfo: Equatable {
     public var source: String
     public var line: Int
     public var readsColorsByComputedIndex = false
+    public var program: Value?
 
     public init(name: String, kind: String, argCount: Int, colorArgs: [Int], source: String, line: Int) {
         self.name = name
@@ -19,12 +20,15 @@ public struct LoomShaderInfo: Equatable {
     }
 
     public var value: Value {
-        .record(["source": .string(source), "kind": .string(kind), "args": .int(argCount), "colors": .list(colorArgs.map { .int($0) }), "line": .int(line)])
+        var fields: [String: Value] = ["source": .string(source), "kind": .string(kind), "args": .int(argCount), "colors": .list(colorArgs.map { .int($0) }), "line": .int(line)]
+        if let program { fields["program"] = program }
+        return .record(fields)
     }
 
     public init?(name: String, value: Value) {
         guard case let .record(r) = value, let source = r["source"]?.text, let kind = r["kind"]?.text else { return nil }
         self.init(name: name, kind: kind, argCount: r["args"]?.asInt ?? 0, colorArgs: (r["colors"]?.asList ?? []).map { $0.asInt ?? 0 }, source: source, line: r["line"]?.asInt ?? 1)
+        program = r["program"]
     }
 }
 
@@ -75,6 +79,24 @@ public enum LoomShaderCode {
         var info = LoomShaderInfo(name: name, kind: kind, argCount: min(count, 8), colorArgs: colors.sorted(), source: source, line: line)
         info.readsColorsByComputedIndex = anyColor
         return info
+    }
+
+    public static func program(_ info: LoomShaderInfo) -> LoomShaderProgram? {
+        guard isIdentifier(info.name), let value = info.program, let program = try? LoomShaderProgram(value: value), program.kind.rawValue == info.kind else { return nil }
+        return program
+    }
+
+    public static func portable(_ info: LoomShaderInfo) -> LoomShaderInfo? {
+        guard let program = program(info) else { return nil }
+        var checked = info
+        checked.source = program.metalSource(name: info.name)
+        return checked
+    }
+
+    static func isIdentifier(_ name: String) -> Bool {
+        let b = Array(name.utf8)
+        guard let first = b.first, b.count <= 64, first == 95 || (first | 32) >= 97 && (first | 32) <= 122 else { return false }
+        return b.allSatisfy { $0 == 95 || ($0 | 32) >= 97 && ($0 | 32) <= 122 || $0 >= 48 && $0 <= 57 }
     }
 
     public static func shaders(in meta: LoomRecord) -> [LoomShaderInfo] {

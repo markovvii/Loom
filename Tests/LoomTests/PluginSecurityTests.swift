@@ -132,7 +132,7 @@ final class PluginSecurityTests: XCTestCase {
         XCTAssertThrowsError(try LoomCompiler.compile(String(repeating: " ", count: LoomRuntimeLimits.sourceBytes + 1) + "Text(\"a\")", trust: .user))
         XCTAssertThrowsError(try LoomCompiler.compile("""
         shader glow \"\"\"
-        LOOM_COLOR_EFFECT(glow) { return color; }
+        LOOM_COLOR_EFFECT(glow) { const device float4 *p = nullptr; return color; }
         \"\"\"
         Text("a")
         """, trust: .user))

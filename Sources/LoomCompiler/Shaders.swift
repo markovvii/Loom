@@ -6,15 +6,44 @@ extension Codegen {
     private mutating func shaderInfo(at index: Int, named name: String) -> LoomShaderInfo? {
         if let info = analyzedShaders[index], info.name.utf8.elementsEqual(name.utf8) { return info }
         let shader = file.shaders[index]
-        let info = LoomShaderCode.analyze(name: name, source: shader.source, line: shader.loc.line)
+        guard var info = LoomShaderCode.analyze(name: name, source: shader.source, line: shader.loc.line) else { return nil }
+        if case let .success(program) = portableShader(at: index) {
+            info.source = program.metalSource(name: name)
+            info.program = program.value
+        }
         analyzedShaders[index] = info
         return info
+    }
+
+    mutating func portableShader(at index: Int) -> Result<LoomShaderProgram, ShaderLanguageError> {
+        if let cached = portableShaders[index] { return cached }
+        let shader = file.shaders[index]
+        let result: Result<LoomShaderProgram, ShaderLanguageError>
+        do {
+            result = .success(try LoomShaderLanguage.compile(shader.source, name: shader.name))
+        } catch let e as ShaderLanguageError {
+            result = .failure(e)
+        } catch {
+            result = .failure(ShaderLanguageError(message: "\(error)", line: 1, column: 1))
+        }
+        portableShaders[index] = result
+        return result
+    }
+
+    mutating func isPortableShader(_ name: String) -> Bool {
+        guard let index = file.shaders.firstIndex(where: { $0.name == name }), case .success = portableShader(at: index) else { return false }
+        return true
     }
 
     mutating func shaderTable() throws -> Value {
         var table: [String: Value] = [:]
         for (index, s) in file.shaders.enumerated() {
-            guard trust == .app else { throw error("shader \(s.name): custom Metal needs app trust; this document is \(trust.name), which may only use the built-in shaders", s.loc) }
+            if trust < .app, case let .failure(e) = portableShader(at: index) {
+                var at = s.loc
+                at.line += e.line - 1
+                at.column = e.column
+                throw error("shader \(s.name): \(e.message). A \(trust.name) document runs only Loom shaders, the portable subset described in the shaders docs; custom Metal needs app trust", at)
+            }
             guard let info = shaderInfo(at: index, named: s.name) else {
                 throw error("shader \(s.name) must define LOOM_COLOR_EFFECT(\(s.name)), LOOM_DISTORTION_EFFECT(\(s.name)), LOOM_LAYER_EFFECT(\(s.name)) or LOOM_FILL(\(s.name))", s.loc)
             }

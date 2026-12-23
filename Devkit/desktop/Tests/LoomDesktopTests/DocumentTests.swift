@@ -1,5 +1,6 @@
 #if LOOM_CAPTURE && (os(Linux) || os(Windows))
 import Foundation
+import LoomCore
 import XCTest
 @testable import LoomDesktop
 
@@ -469,6 +470,172 @@ final class DocumentTests: XCTestCase {
             let journal = try DesktopDocumentTests.journal(screen, writing: output, options: journalOptions)
             XCTAssertFalse(journal.entries.isEmpty, entry.screen)
             XCTAssertTrue(FileManager.default.fileExists(atPath: output.path), entry.screen)
+        }
+    }
+
+    func testInspectProfileAndBudgetOptionRules() throws {
+        let screen = folder.appendingPathComponent("sample.loom").path
+
+        let inspect = try Options([screen, "--inspect", "--element", "title", "--question", "color", "--width", "320", "--tokens", "600", "--scenario", "dark"])
+        XCTAssertTrue(inspect.inspect)
+        XCTAssertEqual(inspect.element, "title")
+        XCTAssertEqual(inspect.question, "color")
+        XCTAssertEqual(inspect.width, 320)
+        XCTAssertEqual(inspect.tokens, 600)
+        XCTAssertEqual(inspect.scenario, "dark")
+        XCTAssertFalse(inspect.followsSystem)
+
+        let profile = try Options([screen, "--profile", "--top", "10", "--scenario", "scroll"])
+        XCTAssertTrue(profile.profile)
+        XCTAssertEqual(profile.top, 10)
+        XCTAssertEqual(profile.scenario, "scroll")
+        XCTAssertFalse(profile.followsSystem)
+
+        let budget = try Options([screen, "--budget", "--scenario", "default"])
+        XCTAssertTrue(budget.budget)
+        XCTAssertEqual(budget.scenario, "default")
+        XCTAssertFalse(budget.followsSystem)
+
+        XCTAssertThrowsError(try Options(["--inspect"]))
+        XCTAssertThrowsError(try Options(["--profile"]))
+        XCTAssertThrowsError(try Options(["--budget"]))
+        XCTAssertThrowsError(try Options([screen, "--inspect", "--validate"]))
+        XCTAssertThrowsError(try Options([screen, "--inspect", "--profile"]))
+        XCTAssertThrowsError(try Options([screen, "--profile", "--budget"]))
+        XCTAssertThrowsError(try Options([screen, "--profile", "--top", "0"]))
+        XCTAssertThrowsError(try Options([screen, "--profile", "--width", "320"]))
+        XCTAssertThrowsError(try Options([screen, "--budget", "--width", "320"]))
+        XCTAssertThrowsError(try Options([screen, "--question", "color"]))
+        XCTAssertThrowsError(try Options([screen, "--top", "5"]))
+    }
+
+    func testInspectFormatsTreeAnswersQuestionsAndRejectsMissingElement() throws {
+        try write("inspect.loom", """
+        VStack(spacing: 8) {
+            Text("Illinois hill lilt till it fills").font(size: 15).lineLimit(1).frame(width: 220).id("narrow")
+            Text("WWWWWWWWWWWWWWWWWW").font(size: 15).lineLimit(1).frame(width: 220).id("wide")
+            Button("Go") { emit("go") }.id("go")
+        }.padding(8)
+        """)
+        let screen = folder.appendingPathComponent("inspect.loom")
+
+        let treeOptions = try Options([screen.path, "--inspect", "--width", "320"])
+        let rows = try DesktopDocumentTests.inspect(screen, options: treeOptions)
+        let text = LoomElementInspector.describeTree(rows)
+        XCTAssertTrue(text.contains("#narrow"), text)
+        XCTAssertTrue(text.contains("#wide"), text)
+        XCTAssertTrue(text.contains("#go"), text)
+        XCTAssertTrue(text.contains("tappable"), text)
+
+        let wideOptions = try Options([screen.path, "--inspect", "--element", "wide", "--question", "truncated?"])
+        let wideRows = try DesktopDocumentTests.inspect(screen, options: wideOptions)
+        XCTAssertEqual(wideRows.count, 1)
+        XCTAssertEqual((wideRows.first?["measurement"] as? [String: Any])?["truncated"] as? Bool, true)
+        XCTAssertEqual(wideRows.first?["why"] as? String, "Text exceeds the available width at the configured line limit.")
+
+        let narrowOptions = try Options([screen.path, "--inspect", "--element", "narrow", "--question", "truncated?"])
+        let narrowRows = try DesktopDocumentTests.inspect(screen, options: narrowOptions)
+        XCTAssertEqual((narrowRows.first?["measurement"] as? [String: Any])?["truncated"] as? Bool, false)
+
+        let colorOptions = try Options([screen.path, "--inspect", "--element", "narrow", "--question", "color?"])
+        let colorRows = try DesktopDocumentTests.inspect(screen, options: colorOptions)
+        XCTAssertTrue((colorRows.first?["why"] as? String ?? "").contains("foreground"), "\(colorRows)")
+
+        let missingOptions = try Options([screen.path, "--inspect", "--element", "absent"])
+        XCTAssertThrowsError(try DesktopDocumentTests.inspect(screen, options: missingOptions))
+    }
+
+    func testProfileReportsOpenUpdateAndScrollPhases() throws {
+        try write("feed.loom", #"""
+        state count = 0
+        VStack(spacing: 8) {
+            Text("Count: \(count)").id("counter")
+            ScrollView {
+                VStack(spacing: 4) {
+                    for i in range(0, 40) key i {
+                        Text("Item \(i)").frame(height: 36).fillWidth().id("row-\(i)")
+                    }
+                }
+            }.fillWidth().fillHeight().id("feed")
+        }
+        """#)
+        let screen = folder.appendingPathComponent("feed.loom")
+        let options = try Options([screen.path, "--profile", "--top", "5"])
+        let report = try DesktopDocumentTests.profile(screen, options: options)
+
+        XCTAssertEqual(report.scenario, "default")
+        XCTAssertEqual(report.phases.map(\.name), ["open", "update", "scroll"])
+        XCTAssertEqual(report.updateSlots, ["count"])
+        XCTAssertGreaterThan(report.phases[0].evaluations, 0)
+        XCTAssertGreaterThan(report.phases[0].layers, 0)
+        XCTAssertGreaterThan(report.phases[2].scrollDistance, 0)
+        XCTAssertEqual(report.functions.count, 3)
+        let summary = report.summary(top: 5, unavailableReason: "n/a")
+        XCTAssertTrue(summary.contains("open"), summary)
+        XCTAssertTrue(summary.contains("update"), summary)
+        XCTAssertTrue(summary.contains("scroll"), summary)
+    }
+
+    func testBudgetMeasuresScreenAndHonorsSidecarLimits() throws {
+        try write("budget.loom", #"""
+        state title = "Hello"
+        VStack(spacing: 8) {
+            Text(title).id("title")
+            ScrollView {
+                VStack(spacing: 4) {
+                    for i in range(0, 30) key i {
+                        Text("Row \(i)").frame(height: 36).fillWidth()
+                    }
+                }
+            }.fillWidth().fillHeight()
+        }
+        """#)
+        try write("budget.mock.json", #"{"update":{"title":"Updated"}}"#)
+        try write("budget.budget.json", #"{"memoryMB":512,"cpuMs":10000,"firstFrameMs":10000,"prepareMs":10000,"frameMs":10000,"hitches":100}"#)
+        let screen = folder.appendingPathComponent("budget.loom")
+        let options = try Options([screen.path, "--budget"])
+
+        let passing = try DesktopDocumentTests.budget(screen, options: options, repetitions: 1)
+        XCTAssertEqual(passing["passed"] as? Bool, true, "\(passing)")
+        XCTAssertEqual(passing["scroll"] as? Bool, true)
+        XCTAssertEqual(passing["switch"] as? String, "mock update")
+        let measured = try XCTUnwrap(passing["measured"] as? [String: Double])
+        for key in ["cpuMs", "firstFrameMs", "prepareMs", "frameMs", "hitches", "memoryMB"] {
+            XCTAssertNotNil(measured[key], "missing \(key) in \(measured)")
+        }
+
+        try write("budget.budget.json", #"{"firstFrameMs":0}"#)
+        let failing = try DesktopDocumentTests.budget(screen, options: options, repetitions: 1)
+        XCTAssertEqual(failing["passed"] as? Bool, false, "\(failing)")
+        let regressions = try XCTUnwrap(failing["regressions"] as? [String])
+        XCTAssertTrue(regressions.contains { $0.hasPrefix("firstFrameMs") }, "\(regressions)")
+    }
+
+    func testRecipesRunThroughInspectProfileAndBudget() throws {
+        let recipes = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/LoomCompiler/Docs/recipes")
+        guard FileManager.default.fileExists(atPath: recipes.path) else { return }
+
+        for name in ["chat.recipe.loom", "media.recipe.loom", "profile.recipe.loom"] {
+            let screen = recipes.appendingPathComponent(name)
+
+            let inspectOptions = try Options([screen.path, "--inspect"])
+            let rows = try DesktopDocumentTests.inspect(screen, options: inspectOptions)
+            XCTAssertFalse(rows.isEmpty, name)
+            XCTAssertFalse(LoomElementInspector.describeTree(rows).isEmpty, name)
+
+            let profileOptions = try Options([screen.path, "--profile"])
+            let profile = try DesktopDocumentTests.profile(screen, options: profileOptions)
+            XCTAssertEqual(profile.phases.map(\.name), ["open", "update", "scroll"], name)
+
+            let budgetOptions = try Options([screen.path, "--budget"])
+            let budget = try DesktopDocumentTests.budget(screen, options: budgetOptions, repetitions: 1)
+            XCTAssertNotNil(budget["measured"] as? [String: Double], name)
         }
     }
 }

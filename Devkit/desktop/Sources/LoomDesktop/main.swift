@@ -62,6 +62,15 @@ do {
         print(report.summary)
         exit(report.failed == 0 ? 0 : 1)
     }
+    if options.inspect, let screen = options.screen {
+        let elements = try DesktopDocumentTests.inspect(screen, options: options)
+        if options.question != nil {
+            print(try DesktopDocumentTests.jsonString(elements))
+        } else {
+            print(LoomElementInspector.describeTree(elements))
+        }
+        exit(0)
+    }
     if let predicate = options.query, let screen = options.screen {
         let payload = try DesktopDocumentTests.query(screen, predicate: predicate, options: options)
         print(try DesktopDocumentTests.jsonString(payload))
@@ -78,6 +87,16 @@ do {
         print((["Recorded \(journal.entries.count) entries in \(output.path)"] + errors.prefix(8)).joined(separator: "\n"))
         exit(0)
     }
+    if options.profile, let screen = options.screen {
+        let report = try DesktopDocumentTests.profile(screen, options: options)
+        print(report.summary(top: options.top ?? 15, unavailableReason: "hardware instruction counters are only available on macOS"))
+        exit(0)
+    }
+    if options.budget, let screen = options.screen {
+        let report = try DesktopDocumentTests.budget(screen, options: options)
+        print(try DesktopDocumentTests.jsonString(report))
+        exit(report["passed"] as? Bool == true ? 0 : 1)
+    }
     #endif
     #if os(macOS)
     ReducedMotion.install()
@@ -87,8 +106,10 @@ do {
     #if LOOM_PLATFORM_SERVICES && (os(Linux) || os(Windows))
     #if os(Linux)
     LinuxPlatform.install()
+    Desktop.running = LinuxPlatform.run
     #else
     WindowsPlatform.install()
+    Desktop.running = WindowsPlatform.run
     loom_host_attend { WindowsPlatform.drain() }
     #endif
     if options.followsSystem { Desktop.followSystem() }

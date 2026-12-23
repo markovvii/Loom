@@ -17,8 +17,23 @@ struct BoxShadow {
 }
 
 enum BoxEdge {
-    case line(Double, dash: [Double])
+    case line(Double, dash: [Double], phase: Double, trim: StrokeTrim?)
     case sides(Insets, clipped: Bool)
+
+    static func hasStrokeBorder(_ e: Element) -> Bool {
+        let s = e.style
+        guard e.kind != .segments, s.pathData.isEmpty, s.borderSides == .null, s.borderWidth > 0 else { return false }
+        if LoomStrokeDash(s.dash) != nil { return true }
+        guard e.kind != .circle, let corners = LoomCornerGeometry(s.corners, fallback: s.cornerRadius) else { return false }
+        let curve = s.corners.fields?["curve"]?.asString
+        if curve == "drawn" { return true }
+        var uniform: CGFloat = 0
+        for r in [corners.topLeading, corners.topTrailing, corners.bottomLeading, corners.bottomTrailing] where r > 0 {
+            if uniform > 0 && r != uniform { return true }
+            uniform = r
+        }
+        return curve == "path" && uniform > 0
+    }
 
     init?(_ e: Element, _ shown: Moving? = nil) {
         let s = e.style
@@ -27,13 +42,22 @@ enum BoxEdge {
             return
         }
         let width = shown?.border ?? Double(s.borderWidth)
-        guard e.kind != .segments, width > 0, let dash = Painter.borderIntervals(LoomStrokeDash(s.dash)?.pattern ?? []) else { return nil }
-        self = .line(width, dash: dash)
+        let strokeDash = LoomStrokeDash(s.dash)
+        guard e.kind != .segments, width > 0, let dash = Painter.borderIntervals(strokeDash?.pattern ?? []) else { return nil }
+        let strokes = Self.hasStrokeBorder(e)
+        let phase = (strokes ? shown?.dashPhase : nil) ?? strokeDash?.phase ?? 0
+        let trim = strokes ? shown?.pathStroke : nil
+        self = .line(width, dash: dash, phase: phase, trim: trim)
     }
 
     func paint(_ c: Canvas, _ bounds: CGRect, _ radii: Radii, _ ink: Ink) {
         switch self {
-        case let .line(width, dash): c.fill(bounds, radii, nil, border: width, borderInk: ink, dash: dash)
+        case let .line(width, dash, phase, trim):
+            if trim != nil || (phase != 0 && dash.contains { $0 > 0 }) {
+                c.strokeBox(bounds, radii, width: width, ink: ink, dash: dash, phase: phase, trim: trim)
+            } else {
+                c.fill(bounds, radii, nil, border: width, borderInk: ink, dash: dash)
+            }
         case let .sides(sides, clipped):
             let top = min(bounds.height, sides.top), bottom = min(bounds.height - top, sides.bottom)
             let leading = min(bounds.width, sides.leading), trailing = min(bounds.width - leading, sides.trailing)

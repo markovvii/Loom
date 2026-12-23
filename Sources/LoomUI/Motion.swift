@@ -514,7 +514,7 @@ extension Renderer {
             for child in e.children { visit(child, retiring) }
         }
         for root in removed {
-            visit(root, retiring || exitsRetire && (Renderer.hasExit(root) || Renderer.ownFade(root) != nil))
+            visit(root, retiring || exitsRetire && (Renderer.hasExit(root) || root.style.ownFade != nil))
         }
         swap(&found, &matched)
     }

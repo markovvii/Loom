@@ -25,13 +25,17 @@ extension VectorContent {
 struct VectorStroke {
     let trim: StrokeTrim
     let dash: LoomStrokeDash?
+    let dashPhase: Double?
+    let lineWidth: Double?
     let capOverride, joinOverride: String
     let unit: Double
 
-    init?(_ change: LoomStrokeOverride?, trim: StrokeTrim?, unit: Double) {
-        guard change != nil || trim != nil else { return nil }
+    init?(_ change: LoomStrokeOverride?, trim: StrokeTrim?, dashPhase: Double? = nil, lineWidth: Double? = nil, unit: Double) {
+        guard change != nil || trim != nil || dashPhase != nil || lineWidth != nil else { return nil }
         self.trim = trim ?? change?.trim ?? StrokeTrim(start: 0, end: 1)
-        dash = change?.dash
+        dash = change?.dash.map { LoomStrokeDash(pattern: $0.pattern, phase: dashPhase ?? $0.phase) }
+        self.dashPhase = dashPhase
+        self.lineWidth = lineWidth
         (capOverride, joinOverride) = (change?.cap ?? "", change?.join ?? "")
         self.unit = unit
     }
@@ -77,8 +81,42 @@ extension Canvas {
 
     func traceStroke(_ c: VectorContent, _ n: VectorNode, _ stroke: VectorStroke?, unit: Double) {
         if let stroke, let dash = stroke.dash { return traceStroke(c, n, trim: stroke.trim, dash: dash, unit: unit) }
+        if n.dashCount > 0, let phase = stroke?.dashPhase {
+            let pattern = (Int(n.dashStart)..<Int(n.dashStart + n.dashCount)).map { Double(c.dashes[$0]) }
+            let scale = t.magnitude > 0 ? unit / t.magnitude : 1
+            return traceStroke(c, n, trim: stroke?.trim ?? StrokeTrim(start: 0, end: 1), dash: LoomStrokeDash(pattern: pattern, phase: phase * scale), unit: t.magnitude)
+        }
         trace(c, n, stroke: stroke?.trim)
         for i in Int(n.dashStart)..<Int(n.dashStart + n.dashCount) { loom_path_dash(Float(Double(c.dashes[i]) * t.magnitude)) }
+    }
+
+    func strokeBox(_ bounds: CGRect, _ radii: Radii, width: Double, ink: Ink, dash: [Double], phase: Double, trim: StrokeTrim?) {
+        guard bounds.width > 0, bounds.height > 0, width > 0, alpha > 0 else { return }
+        let r = bounds.insetBy(dx: CGFloat(width / 2), dy: CGFloat(width / 2))
+        guard r.width > 0, r.height > 0 else { return }
+        let c = radii.map { max(0, $0 - width / 2) }.clamped(r.size)
+        var content = VectorContent()
+        let x0 = Double(r.minX), y0 = Double(r.minY), x1 = Double(r.maxX), y1 = Double(r.maxY), k = 0.5522847498307936
+        func put(_ verb: VectorVerb, _ coords: Double...) {
+            content.verbs.append(verb.rawValue)
+            for v in coords { content.points.append(Float(v)) }
+        }
+        put(.move, x0 + c.tl, y0)
+        put(.line, x1 - c.tr, y0)
+        if c.tr > 0 { put(.cubic, x1 - c.tr * (1 - k), y0, x1, y0 + c.tr * (1 - k), x1, y0 + c.tr) }
+        put(.line, x1, y1 - c.br)
+        if c.br > 0 { put(.cubic, x1, y1 - c.br * (1 - k), x1 - c.br * (1 - k), y1, x1 - c.br, y1) }
+        put(.line, x0 + c.bl, y1)
+        if c.bl > 0 { put(.cubic, x0 + c.bl * (1 - k), y1, x0, y1 - c.bl * (1 - k), x0, y1 - c.bl) }
+        put(.line, x0, y0 + c.tl)
+        if c.tl > 0 { put(.cubic, x0, y0 + c.tl * (1 - k), x0 + c.tl * (1 - k), y0, x0 + c.tl, y0) }
+        put(.close)
+        var node = VectorNode()
+        node.verbCount = Int32(content.verbs.count)
+        let strokeDash = dash.contains { $0 > 0 } ? LoomStrokeDash(pattern: dash, phase: phase) : nil
+        loom_path_begin()
+        traceStroke(content, node, trim: trim ?? StrokeTrim(start: 0, end: 1), dash: strokeDash, unit: t.magnitude)
+        loom_path_stroke(ink.faded(alpha).packed, Float(width * t.magnitude), 0, 0)
     }
 
     func vector(_ v: LoomVector, _ rect: CGRect, current: Ink, tint: Ink?, stroke: VectorStroke? = nil, clipToFrame: Bool = false) {
@@ -178,7 +216,8 @@ extension Canvas {
             loom_path_begin()
             traceStroke(c, n, stroke, unit: stroke?.unit ?? 1)
             if let paint = paint(n.stroke, n.strokeOpacity) {
-                loom_path_stroke(paint.ink.packed, Float(Double(n.strokeWidth) * t.magnitude), stroke?.cap(n) ?? UInt32(n.cap), stroke?.join(n) ?? UInt32(n.join))
+                let width = stroke?.lineWidth.map { $0 * (stroke?.unit ?? 1) } ?? Double(n.strokeWidth) * t.magnitude
+                loom_path_stroke(paint.ink.packed, Float(width), stroke?.cap(n) ?? UInt32(n.cap), stroke?.join(n) ?? UInt32(n.join))
             }
         }
     }

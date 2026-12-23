@@ -95,8 +95,99 @@ final class AnimationTests: XCTestCase {
         XCTAssertEqual(mask.radius, 10)
         XCTAssertTrue(mask.inverted)
         let ended = try stage.paint(3.1)
-        XCTAssertNil(ended.look.revealMask)
+        let held = try XCTUnwrap(ended.look.revealMask)
+        XCTAssertEqual(held.rect, CGRect(x: 4, y: 15, width: 40, height: 30))
+        XCTAssertEqual(held.radius, 15)
+        XCTAssertTrue(held.inverted)
         XCTAssertNil(ended.wake)
+        let toggled = try Stage("""
+            state on = true
+            ZStack {
+                if on {
+                    Rect().fill("#ee3333").frame(width: 100, height: 100).keyframes(maskWidth: [100, 40], maskHeight: [100, 40], duration: 0.4, curve: "linear").id("box")
+                } else {
+                    Rect().fill("#ee3333").frame(width: 100, height: 100).id("box")
+                }
+            }.fillWidth().fillHeight()
+            """)
+        _ = try toggled.paint(2)
+        XCTAssertEqual(try toggled.paint(2.6).look.revealMask?.rect, CGRect(x: 30, y: 30, width: 40, height: 40))
+        XCTAssertNil(try toggled.paint(2.6).wake)
+        let cleared = try toggled.paint(3.0, ["on": .bool(false)])
+        XCTAssertNil(cleared.look.revealMask)
+    }
+
+    func testMaskKeyframesStayMaskedInShotAfterEnding() throws {
+        func shot(_ source: String, wait: String? = nil) throws -> Data {
+            let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: CGSize(width: 120, height: 120), state: [:])
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: file) }
+            var args = ["mask.loom", "--scale", "1"]
+            if let wait { args += ["--wait", wait] }
+            args += ["--shot", file.path]
+            XCTAssertTrue(try Desktop.run(screen, Options(args)))
+            return try Data(contentsOf: file)
+        }
+        let animated = try shot(##"ZStack { Rect().fill("#ee3333").frame(width: 100, height: 100).keyframes(maskWidth: [100, 40], maskHeight: [100, 40], duration: 0.4, curve: "linear") }.fillWidth().fillHeight().background("#ffffff")"##, wait: "0.5")
+        let expected = try shot(##"ZStack { Rect().fill("#ee3333").frame(width: 40, height: 40) }.fillWidth().fillHeight().background("#ffffff")"##)
+        let full = try shot(##"ZStack { Rect().fill("#ee3333").frame(width: 100, height: 100) }.fillWidth().fillHeight().background("#ffffff")"##)
+        XCTAssertEqual(animated, expected)
+        XCTAssertNotEqual(animated, full)
+    }
+
+    func testStrokeKeyframesAnimateDashedAndShapedBorders() throws {
+        let dashed = try box(##".border("#000000", 6, dash: [30, 20]).keyframes(lineDashPhase: [0, 50], duration: 1, curve: "linear", repeat: true)"##)
+        XCTAssertNotNil(try dashed.paint(2).wake)
+        let midDash = try dashed.paint(2.5)
+        XCTAssertEqual(try XCTUnwrap(midDash.look.dashPhase), 25, accuracy: 0.001)
+        XCTAssertNotNil(midDash.wake)
+
+        let shaped = try box(##".cornerRadius(topLeading: 40, bottomTrailing: 20).border("#000000", 6).keyframes(strokeStart: [0, 0.2], strokeEnd: [0, 1], lineWidth: [2, 10], duration: 1, curve: "linear")"##)
+        XCTAssertNotNil(try shaped.paint(2).wake)
+        let midShape = try shaped.paint(2.5)
+        XCTAssertEqual(try XCTUnwrap(midShape.look.pathStroke).start, 0.1, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(midShape.look.pathStroke).end, 0.5, accuracy: 0.001)
+        XCTAssertEqual(midShape.look.border, 6, accuracy: 0.001)
+
+        let plain = try box(##".cornerRadius(12).border("#000000", 6).keyframes(strokeEnd: [0, 1], lineDashPhase: [0, 50], duration: 1, curve: "linear")"##)
+        let plainMid = try plain.paint(2.5)
+        XCTAssertNil(plainMid.look.pathStroke)
+        XCTAssertNil(plainMid.look.dashPhase)
+        XCTAssertNil(plainMid.wake)
+    }
+
+    func testStrokeKeyframesAnimateSvgPaths() throws {
+        let svg = ##"<svg viewBox="0 0 100 100"><path d="M10 80 L40 20 L60 70 L90 20" fill="none" stroke="#000000" stroke-width="6"/></svg>"##
+        let stage = try Stage("VStack { Svg(\"\"\"" + svg + "\"\"\").stroke(start: 0, end: 1).frame(width: 100, height: 100).keyframes(strokeStart: [0, 0.2], strokeEnd: [0, 1], lineWidth: [2, 10], duration: 1, curve: \"linear\").id(\"box\") }.fillWidth().fillHeight().background(\"#ffffff\")")
+        XCTAssertNotNil(try stage.paint(2).wake)
+        let middle = try stage.paint(2.5)
+        XCTAssertEqual(try XCTUnwrap(middle.look.pathStroke).start, 0.1, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(middle.look.pathStroke).end, 0.5, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(middle.look.strokeWidth), 6, accuracy: 0.001)
+
+        let dashedSvg = ##"<svg viewBox="0 0 100 100"><path d="M10 50 L90 50" fill="none" stroke="#000000" stroke-width="6" stroke-dasharray="16 10"/></svg>"##
+        let dashStage = try Stage("VStack { Svg(\"\"\"" + dashedSvg + "\"\"\").stroke(start: 0, end: 1).frame(width: 100, height: 100).keyframes(lineDashPhase: [0, 26], duration: 1, curve: \"linear\").id(\"box\") }.fillWidth().fillHeight().background(\"#ffffff\")")
+        _ = try dashStage.paint(2)
+        XCTAssertEqual(try XCTUnwrap(dashStage.paint(2.5).look.dashPhase), 13, accuracy: 0.001)
+
+        func shot(_ source: String, wait: String) throws -> Data {
+            let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: CGSize(width: 120, height: 120), state: [:])
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: file) }
+            XCTAssertTrue(try Desktop.run(screen, Options(["svg.loom", "--scale", "1", "--wait", wait, "--shot", file.path])))
+            return try Data(contentsOf: file)
+        }
+        let drawDoc = "VStack { Svg(\"\"\"" + svg + "\"\"\").stroke(start: 0, end: 1).frame(width: 100, height: 100).keyframes(strokeEnd: [0, 1], duration: 1, curve: \"linear\") }.fillWidth().fillHeight().background(\"#ffffff\")"
+        let f1 = try shot(drawDoc, wait: "0.25"), f2 = try shot(drawDoc, wait: "0.5"), f3 = try shot(drawDoc, wait: "0.75")
+        XCTAssertNotEqual(f1, f2)
+        XCTAssertNotEqual(f2, f3)
+        XCTAssertNotEqual(f1, f3)
+
+        let dashDoc = "VStack { Svg(\"\"\"" + dashedSvg + "\"\"\").stroke(start: 0, end: 1).frame(width: 100, height: 100).keyframes(lineDashPhase: [0, 26], duration: 1, curve: \"linear\") }.fillWidth().fillHeight().background(\"#ffffff\")"
+        XCTAssertNotEqual(try shot(dashDoc, wait: "0.25"), try shot(dashDoc, wait: "0.75"))
+
+        let widthDoc = "VStack { Svg(\"\"\"" + svg + "\"\"\").stroke(start: 0, end: 1).frame(width: 100, height: 100).keyframes(lineWidth: [2, 14], duration: 1, curve: \"linear\") }.fillWidth().fillHeight().background(\"#ffffff\")"
+        XCTAssertNotEqual(try shot(widthDoc, wait: "0.25"), try shot(widthDoc, wait: "0.75"))
     }
 
     func testSizeKeyframesKeepTheLeadingEdgeOrExplicitAnchor() throws {

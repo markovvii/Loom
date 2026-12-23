@@ -10,18 +10,43 @@ const DEPTH: usize = 128;
 const LIMIT: usize = 500_000;
 
 #[derive(Clone)]
+pub(super) enum Content {
+    Plain,
+    Group { end: usize, split: usize },
+    Image(Rc<Texture>),
+    Path { commands: Rc<[u8]>, local: Option<Area> },
+    Text(Rc<[Glyph]>),
+}
+
+#[derive(Clone)]
 pub(super) struct Item {
     pub op: u32,
     at: usize,
-    len: usize,
+    len: u32,
     curve: Option<CornerCurve>,
-    pub end: usize,
-    pub split: usize,
-    pub image: Option<Rc<Texture>>,
-    pub path: Option<Rc<[u8]>>,
-    pub text: Option<Rc<[Glyph]>>,
-    local: Option<Area>,
+    content: Content,
     pub world: Option<Area>,
+}
+
+impl Item {
+    fn byte_end(&self) -> usize {
+        self.at + self.len as usize
+    }
+
+    pub fn group_end(&self) -> Option<usize> {
+        match self.content {
+            Content::Group { end, .. } => Some(end),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn local(&self) -> Option<Area> {
+        match self.content {
+            Content::Path { local, .. } => local,
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +65,7 @@ pub(super) struct List {
     below_count: usize,
     bytes: Vec<u8>,
     stack: Vec<Open>,
-    indices: Vec<usize>,
+    indices: Vec<Group>,
 }
 
 #[derive(Clone, Copy)]
@@ -65,8 +90,40 @@ impl Space {
     }
 }
 
-struct Open {
+struct Group {
     start: usize,
+    split: usize,
+}
+
+impl Group {
+    fn new(start: usize) -> Self {
+        Self { start, split: 0 }
+    }
+
+    fn mark_split(&mut self, items: &[Item], at: usize) -> Result<()> {
+        ensure!(items[self.start].op == 66 && self.split == 0, "invalid mask");
+        self.split = at;
+        Ok(())
+    }
+
+    fn close(&self, items: &mut [Item], end: usize) -> Result<()> {
+        let op = items[end].op;
+        let parent = &mut items[self.start];
+        ensure!(
+            if op == 68 {
+                parent.op == 66 && self.split != 0
+            } else {
+                parent.op + 1 == op
+            },
+            "unbalanced group"
+        );
+        parent.content = Content::Group { end, split: self.split };
+        Ok(())
+    }
+}
+
+struct Open {
+    group: Group,
     outer: Space,
     bounds: Option<Area>,
 }
@@ -249,62 +306,35 @@ fn skip_clipped(
     mut n: usize,
     base_depth: usize,
     casts: &mut bool,
-    inner: &mut Vec<usize>,
+    inner: &mut Vec<Group>,
 ) -> Result<usize> {
     inner.clear();
     while n < items.len() {
         let op = items[n].op;
-        if op < 7 || op == 21 {
-            let item = &mut items[n];
-            item.end = n;
-            item.world = None;
-            n += 1;
-            continue;
-        }
         match op {
             op @ (7 | 9 | 11 | 66 | 70 | 72 | 74) => {
                 ensure!(base_depth + inner.len() < DEPTH, "group nesting");
-                inner.push(n);
-                items[n].split = 0;
+                inner.push(Group::new(n));
                 if op == 70 {
                     *casts = true;
                 }
             }
             67 => {
-                let start = *inner.last().context("invalid mask")?;
-                let parent = &mut items[start];
-                ensure!(parent.op == 66 && parent.split == 0, "invalid mask");
-                parent.split = n;
-                items[n].end = n;
+                inner.last_mut().context("invalid mask")?.mark_split(items, n)?;
             }
             op @ (8 | 10 | 12 | 68 | 71 | 73 | 75) => {
-                let Some(start) = inner.pop() else {
+                let Some(group) = inner.pop() else {
                     ensure!(op == 8, "unbalanced group");
                     return Ok(n);
                 };
-                let parent = &mut items[start];
-                ensure!(
-                    if op == 68 {
-                        parent.op == 66 && parent.split != 0
-                    } else {
-                        parent.op + 1 == op
-                    },
-                    "unbalanced group"
-                );
-                let split = parent.split;
-                parent.end = n;
-                parent.world = None;
+                group.close(items, n)?;
+                items[group.start].world = None;
                 if op == 68 {
-                    items[split].world = None;
+                    items[group.split].world = None;
                 }
-                items[n].end = n;
                 items[n].world = None;
             }
-            _ => {
-                let item = &mut items[n];
-                item.end = n;
-                item.world = None;
-            }
+            _ => items[n].world = None,
         }
         n += 1;
     }
@@ -322,11 +352,7 @@ impl List {
 
     pub fn raw(&self, i: usize) -> &[u8] {
         let item = &self.items[i];
-        &self.bytes[item.at..item.at + item.len]
-    }
-
-    pub fn payload(&self, i: usize) -> &[u8] {
-        &self.raw(i)[8..]
+        &self.bytes[item.at..item.byte_end()]
     }
 
     pub fn clear(&mut self) {
@@ -341,11 +367,10 @@ impl List {
         op: u32,
         raw: &[u8],
         curve: Option<CornerCurve>,
-        image: Option<Rc<Texture>>,
-        path: Option<Rc<[u8]>>,
-        text: Option<Rc<[Glyph]>>,
+        content: Content,
     ) -> Result<()> {
         ensure!(self.items.len() < LIMIT, "too many records");
+        let len = u32::try_from(raw.len()).context("record too large")?;
         if matches!(op, 69 | 72) {
             self.below_count += 1;
             self.reads_below = true;
@@ -353,15 +378,10 @@ impl List {
         self.items.push(Item {
             op,
             at: self.bytes.len(),
-            len: raw.len(),
+            len,
             curve,
-            end: 0,
-            split: 0,
-            local: None,
             world: None,
-            image,
-            path,
-            text,
+            content,
         });
         self.bytes.extend_from_slice(raw);
         Ok(())
@@ -377,7 +397,7 @@ impl List {
         };
         let (start, base) = (first.at, self.bytes.len());
         self.bytes
-            .extend_from_slice(&from.bytes[start..last.at + last.len]);
+            .extend_from_slice(&from.bytes[start..last.byte_end()]);
         let whole = old == 0 && count == from.items.len();
         let delta = base.wrapping_sub(start);
         if from.reads_below && !whole {
@@ -434,45 +454,20 @@ impl List {
     }
 
     #[inline(never)]
-    fn link_without_bounds(&mut self, stack: &mut Vec<usize>) -> Result<()> {
+    fn link_without_bounds(&mut self, stack: &mut Vec<Group>) -> Result<()> {
         self.casts = false;
         let items = self.items.as_mut_slice();
         for n in 0..items.len() {
-            let op = items[n].op;
-            if op < 7 || op == 21 {
-                items[n].end = n;
-                continue;
-            }
-            match op {
+            match items[n].op {
                 7 | 9 | 11 | 66 | 70 | 72 | 74 => {
                     ensure!(stack.len() < DEPTH, "group nesting");
-                    stack.push(n);
-                    items[n].split = 0;
+                    stack.push(Group::new(n));
                 }
-                67 => {
-                    let start = *stack.last().context("orphan mask content")?;
-                    let parent = &mut items[start];
-                    ensure!(parent.op == 66 && parent.split == 0, "invalid mask");
-                    parent.split = n;
-                    items[n].end = n;
+                67 => stack.last_mut().context("orphan mask content")?.mark_split(items, n)?,
+                8 | 10 | 12 | 68 | 71 | 73 | 75 => {
+                    stack.pop().context("orphan pop")?.close(items, n)?;
                 }
-                op @ (8 | 10 | 12 | 68 | 71 | 73 | 75) => {
-                    let start = stack.pop().context("orphan pop")?;
-                    let parent = &mut items[start];
-                    ensure!(
-                        if op == 68 {
-                            parent.op == 66 && parent.split != 0
-                        } else {
-                            parent.op + 1 == op
-                        },
-                        "unbalanced group"
-                    );
-                    parent.end = n;
-                    items[n].end = n;
-                }
-                _ => {
-                    items[n].end = n;
-                }
+                _ => {}
             }
         }
         ensure!(stack.is_empty(), "missing pop");
@@ -484,7 +479,7 @@ impl List {
         viewport: Size<DevicePixels>,
         scale: f32,
         stack: &mut Vec<Open>,
-        skip_stack: &mut Vec<usize>,
+        skip_stack: &mut Vec<Group>,
     ) -> Result<()> {
         let mut space = Space::new(
             Transform::from_scale(scale, scale),
@@ -500,7 +495,7 @@ impl List {
             let area = match op {
                 3 => {
                     let item = &items[n];
-                    let p = &bytes[item.at + 8..item.at + item.len];
+                    let p = &bytes[item.at + 8..item.byte_end()];
                     let has_shadow = word(p, 60) & 255 != 0;
                     let area = floats::<4>(p, 0);
                     if !has_shadow {
@@ -515,42 +510,36 @@ impl List {
                 }
                 4 | 64 | 65 | 69 => {
                     let item = &items[n];
-                    floats::<4>(&bytes[item.at + 8..item.at + item.len], 0)
+                    floats::<4>(&bytes[item.at + 8..item.byte_end()], 0)
                 }
                 5 | 21 => {
                     let item = &items[n];
-                    floats::<4>(&bytes[item.at + 8..item.at + item.len], 16)
+                    floats::<4>(&bytes[item.at + 8..item.byte_end()], 16)
                 }
                 6 => {
                     let item = &mut items[n];
-                    let local = if let Some(area) = item.local {
-                        Some(area)
-                    } else {
-                        let p = &bytes[item.at + 8..item.at + item.len];
-                        let area = item
-                            .path
-                            .as_deref()
-                            .and_then(|commands| path_area(p, commands));
-                        item.local = area;
-                        area
+                    let end = item.byte_end();
+                    let Content::Path { commands, local } = &mut item.content else {
+                        anyhow::bail!("missing path");
                     };
-                    if let Some(area) = local {
-                        area
-                    } else {
-                        item.end = n;
+                    if local.is_none() {
+                        let p = &bytes[item.at + 8..end];
+                        *local = path_area(p, commands);
+                    }
+                    let Some(area) = *local else {
                         item.world = None;
                         n += 1;
                         continue;
-                    }
+                    };
+                    area
                 }
                 7 => {
                     ensure!(stack.len() < DEPTH, "group nesting");
                     let item = &mut items[n];
-                    item.split = 0;
-                    let p = &bytes[item.at + 8..item.at + item.len];
+                    let p = &bytes[item.at + 8..item.byte_end()];
                     if let Some(next_clip) = map_clipped(&space, floats::<4>(p, 0)) {
                         stack.push(Open {
-                            start: n,
+                            group: Group::new(n),
                             outer: space,
                             bounds,
                         });
@@ -567,9 +556,8 @@ impl List {
                             &mut self.casts,
                             skip_stack,
                         )?;
-                        items[n].end = close;
+                        items[n].content = Content::Group { end: close, split: 0 };
                         items[n].world = None;
-                        items[close].end = close;
                         items[close].world = None;
                         n = close + 1;
                     }
@@ -578,19 +566,18 @@ impl List {
                 9 | 11 | 66 | 70 | 72 | 74 => {
                     ensure!(stack.len() < DEPTH, "group nesting");
                     stack.push(Open {
-                        start: n,
+                        group: Group::new(n),
                         outer: space,
                         bounds,
                     });
                     bounds = None;
                     let item = &mut items[n];
-                    item.split = 0;
                     if op == 11 {
-                        let [a, b, c, d, x, y] = floats(&bytes[item.at + 8..item.at + item.len], 0);
+                        let [a, b, c, d, x, y] = floats(&bytes[item.at + 8..item.byte_end()], 0);
                         space.matrix = space.matrix.pre_concat(Transform::from_row(a, b, c, d, x, y));
                         space.aligned = is_axis_aligned(space.matrix);
                     } else if op == 70 {
-                        let [dx, dy, blur] = floats::<3>(&bytes[item.at + 8..item.at + item.len], 0);
+                        let [dx, dy, blur] = floats::<3>(&bytes[item.at + 8..item.byte_end()], 0);
                         let reach = (3. * blur + dx.abs().max(dy.abs())) * stretch(space.matrix);
                         let next_clip = dilate(space.clip, reach.ceil() + 4.);
                         space.clip = next_clip;
@@ -602,31 +589,21 @@ impl List {
                     continue;
                 }
                 67 => {
-                    let start = stack.last().context("orphan mask content")?.start;
-                    let parent = &mut items[start];
-                    ensure!(parent.op == 66 && parent.split == 0, "invalid mask");
-                    parent.split = n;
-                    items[n].end = n;
+                    let open = stack.last_mut().context("orphan mask content")?;
+                    open.group.mark_split(items, n)?;
                     n += 1;
                     continue;
                 }
                 8 | 10 | 12 | 68 | 71 | 73 | 75 => {
                     let open = stack.pop().context("orphan pop")?;
-                    let parent = &items[open.start];
-                    ensure!(
-                        if op == 68 {
-                            parent.op == 66 && parent.split != 0
-                        } else {
-                            parent.op + 1 == op
-                        },
-                        "unbalanced group"
-                    );
+                    open.group.close(items, n)?;
+                    let start = open.group.start;
                     let mut group_bounds = bounds;
                     if op == 71
                         && let Some(content) = group_bounds
                     {
-                        let start_item = &items[open.start];
-                        let p = &bytes[start_item.at + 8..start_item.at + start_item.len];
+                        let start_item = &items[start];
+                        let p = &bytes[start_item.at + 8..start_item.byte_end()];
                         let [dx, dy, blur] = floats::<3>(p, 0);
                         let o = open.outer.matrix;
                         let by = [o.sx * dx + o.kx * dy, o.ky * dx + o.sy * dy];
@@ -643,13 +620,10 @@ impl List {
                             open.outer.clip_bottom,
                         );
                     }
-                    let split = items[open.start].split;
                     if op == 68 {
-                        items[split].world = group_bounds;
+                        items[open.group.split].world = group_bounds;
                     }
-                    items[open.start].end = n;
-                    items[open.start].world = group_bounds;
-                    items[n].end = n;
+                    items[start].world = group_bounds;
                     items[n].world = group_bounds;
                     bounds = if stack.is_empty() {
                         None
@@ -661,16 +635,13 @@ impl List {
                     continue;
                 }
                 _ => {
-                    let item = &mut items[n];
-                    item.end = n;
-                    item.world = None;
+                    items[n].world = None;
                     n += 1;
                     continue;
                 }
             };
             let world = map_clipped(&space, area);
             let item = &mut items[n];
-            item.end = n;
             item.world = world;
             if let Some(w) = world
                 && !stack.is_empty()
@@ -683,27 +654,25 @@ impl List {
         Ok(())
     }
 
-    pub fn leaf_rect(&self, index: usize) -> Option<Area> {
-        let item = &self.items[index];
-        match item.op {
-            6 => None,
-            3 if word(self.payload(index), 60) & 255 != 0 => None,
-            _ => item.local,
-        }
-    }
-
     pub fn record(&self, index: usize) -> Record<'_> {
         let item = &self.items[index];
-        Record {
-            op: item.op,
-            p: &self.bytes[item.at + 8..item.at + item.len - 4 * item.curve.is_some() as usize],
-            curve: item.curve.unwrap_or_default(),
-            end: item.end,
-            split: item.split,
-            image: item.image.as_ref(),
-            path: item.path.as_ref(),
-            text: item.text.as_ref(),
+        let mut record = Record::leaf(
+            item.op,
+            &self.bytes[item.at + 8..item.byte_end() - 4 * item.curve.is_some() as usize],
+        );
+        record.curve = item.curve.unwrap_or_default();
+        record.end = index;
+        match &item.content {
+            Content::Plain => {}
+            Content::Group { end, split } => {
+                record.end = *end;
+                record.split = *split;
+            }
+            Content::Image(image) => record.image = Some(image),
+            Content::Path { commands, .. } => record.path = Some(commands),
+            Content::Text(text) => record.text = Some(text),
         }
+        record
     }
 }
 
@@ -730,20 +699,20 @@ mod tests {
         let glyphs: Rc<[Glyph]> = Rc::from([]);
         let mut words = [0; 17];
         words[16] = 1;
-        original.push(3, &raw(3, &words), Some(CornerCurve::Continuous), None, None, None).unwrap();
-        original.push(6, &raw(6, &[0; 12]), None, None, Some(commands.clone()), None).unwrap();
-        original.push(21, &raw(21, &[0; 8]), None, None, None, Some(glyphs.clone())).unwrap();
+        original.push(3, &raw(3, &words), Some(CornerCurve::Continuous), Content::Plain).unwrap();
+        original.push(6, &raw(6, &[0; 12]), None, Content::Path { commands: commands.clone(), local: None }).unwrap();
+        original.push(21, &raw(21, &[0; 8]), None, Content::Text(glyphs.clone())).unwrap();
         let mut kept = List::default();
-        kept.push(9, &raw(9, &[1f32.to_bits()]), None, None, None, None).unwrap();
+        kept.push(9, &raw(9, &[1f32.to_bits()]), None, Content::Plain).unwrap();
         kept.keep(&original, 0, 3).unwrap();
-        kept.push(10, &raw(10, &[]), None, None, None, None).unwrap();
+        kept.push(10, &raw(10, &[]), None, Content::Plain).unwrap();
         kept.link(size(DevicePixels(64), DevicePixels(64)), 1.).unwrap();
 
         let record = kept.record(1);
         assert_eq!(kept.record(0).end, 4);
         assert_eq!(record.op, 3);
         assert_eq!(record.curve, CornerCurve::Continuous);
-        assert!(std::ptr::eq(record.p, &kept.payload(1)[..64]));
+        assert!(std::ptr::eq(record.p, &kept.raw(1)[8..72]));
         assert!(Rc::ptr_eq(kept.record(2).path.unwrap(), &commands));
         assert!(Rc::ptr_eq(kept.record(3).text.unwrap(), &glyphs));
     }
@@ -753,22 +722,22 @@ mod tests {
         let viewport = size(DevicePixels(64), DevicePixels(64));
         let mut original = List::default();
         for op in [72, 66, 67, 68, 73] {
-            original.push(op, &raw(op, &[]), None, None, None, None).unwrap();
+            original.push(op, &raw(op, &[]), None, Content::Plain).unwrap();
         }
         original.link(viewport, 1.).unwrap();
         let mut next = List::default();
         next.keep(&original, 0, 5).unwrap();
         next.link(viewport, 2.).unwrap();
         assert!(next.reads_below);
-        assert_eq!(next.items[0].end, 4);
-        assert_eq!(next.items[1].split, 2);
-        assert_eq!(next.items[1].end, 3);
+        assert_eq!(next.record(0).end, 4);
+        assert_eq!(next.record(1).split, 2);
+        assert_eq!(next.record(1).end, 3);
 
         next.clear();
         next.keep(&original, 1, 3).unwrap();
         next.link(viewport, 1.).unwrap();
         assert!(!next.reads_below);
-        assert_eq!(next.items[0].split, 1);
+        assert_eq!(next.record(0).split, 1);
 
         next.clear();
         next.keep(&original, 0, 2).unwrap();
@@ -777,12 +746,69 @@ mod tests {
     }
 
     #[test]
+    fn kept_masks_rebuild_their_links_in_each_pass() -> Result<()> {
+        let viewport = size(DevicePixels(64), DevicePixels(64));
+        let mut original = List::default();
+        let mut quad = [0; 16];
+        quad[2..4].fill(8f32.to_bits());
+        for op in [66, 66, 3, 67, 3, 68, 67, 3, 68] {
+            let p: &[u32] = if op == 3 { &quad } else { &[] };
+            original.push(op, &raw(op, p), None, Content::Plain)?;
+        }
+        original.link(viewport, 1.)?;
+
+        let check = |list: &List, start: usize| {
+            let outer = list.record(start);
+            let inner = list.record(start + 1);
+            assert_eq!((outer.split, outer.end), (start + 6, start + 8));
+            assert_eq!((inner.split, inner.end), (start + 3, start + 5));
+            for i in start + 2..=start + 8 {
+                let record = list.record(i);
+                assert_eq!((record.split, record.end), (0, i));
+            }
+        };
+        let mut clipped = List::default();
+        clipped.push(7, &raw(7, &[0; 8]), None, Content::Plain)?;
+        clipped.keep(&original, 0, 9)?;
+        clipped.push(8, &raw(8, &[]), None, Content::Plain)?;
+        clipped.link(viewport, 1.)?;
+        check(&clipped, 1);
+        assert!(clipped.items.iter().all(|item| item.world.is_none()));
+
+        let mut backdrop = List::default();
+        backdrop.push(69, &raw(69, &[0; 17]), None, Content::Plain)?;
+        backdrop.keep(&clipped, 3, 1)?;
+        backdrop.keep(&clipped, 1, 9)?;
+        backdrop.link(viewport, 1.)?;
+        check(&backdrop, 2);
+
+        let mut visible = List::default();
+        visible.keep(&backdrop, 2, 9)?;
+        visible.link(viewport, 1.)?;
+        check(&visible, 0);
+        assert_eq!(visible.items[0].world, Some([0., 0., 8., 8.]));
+
+        for splits in [0, 2] {
+            let mut invalid = List::default();
+            invalid.push(7, &raw(7, &[0; 8]), None, Content::Plain)?;
+            invalid.keep(&original, 0, 6)?;
+            for _ in 0..splits {
+                invalid.keep(&original, 6, 1)?;
+            }
+            invalid.keep(&original, 7, 2)?;
+            invalid.push(8, &raw(8, &[]), None, Content::Plain)?;
+            assert!(invalid.link(viewport, 1.).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn link_reuses_stack_across_calls_and_errors() {
         let viewport = size(DevicePixels(64), DevicePixels(64));
         let mut list = List::default();
-        list.push(9, &raw(9, &[0.5f32.to_bits()]), None, None, None, None)
+        list.push(9, &raw(9, &[0.5f32.to_bits()]), None, Content::Plain)
             .unwrap();
-        list.push(10, &raw(10, &[]), None, None, None, None)
+        list.push(10, &raw(10, &[]), None, Content::Plain)
             .unwrap();
         list.link(viewport, 1.).unwrap();
         let cap = list.stack.capacity();
@@ -795,7 +821,7 @@ mod tests {
         assert_eq!(list.stack.as_ptr(), ptr);
         assert!(list.stack.is_empty());
 
-        list.push(9, &raw(9, &[0.5f32.to_bits()]), None, None, None, None)
+        list.push(9, &raw(9, &[0.5f32.to_bits()]), None, Content::Plain)
             .unwrap();
         assert!(list.link(viewport, 1.).is_err());
         assert_eq!(list.stack.capacity(), cap);
@@ -810,12 +836,12 @@ mod tests {
         assert!(!list.reads_below);
         assert_eq!(list.below_count, 0);
 
-        list.push(69, &raw(69, &[]), None, None, None, None).unwrap();
+        list.push(69, &raw(69, &[]), None, Content::Plain).unwrap();
         assert!(list.reads_below);
         assert_eq!(list.below_count, 1);
 
-        list.push(72, &raw(72, &[]), None, None, None, None).unwrap();
-        list.push(73, &raw(73, &[]), None, None, None, None).unwrap();
+        list.push(72, &raw(72, &[]), None, Content::Plain).unwrap();
+        list.push(73, &raw(73, &[]), None, Content::Plain).unwrap();
         assert_eq!(list.below_count, 2);
 
         let mut kept_all = List::default();
@@ -876,30 +902,30 @@ mod tests {
 
         let mut with_backdrop = List::default();
         with_backdrop
-            .push(3, &raw(3, &quad_payload), None, None, None, None)
+            .push(3, &raw(3, &quad_payload), None, Content::Plain)
             .unwrap();
         with_backdrop
-            .push(6, &raw(6, &path_payload), None, None, Some(path), None)
+            .push(6, &raw(6, &path_payload), None, Content::Path { commands: path, local: None })
             .unwrap();
         with_backdrop
-            .push(69, &raw(69, &[0; 17]), None, None, None, None)
+            .push(69, &raw(69, &[0; 17]), None, Content::Plain)
             .unwrap();
-        assert!(with_backdrop.items[0].local.is_none());
-        assert!(with_backdrop.items[1].local.is_none());
+        assert!(with_backdrop.items[0].local().is_none());
+        assert!(with_backdrop.items[1].local().is_none());
 
         with_backdrop.link(viewport, 1.).unwrap();
-        assert!(with_backdrop.items[0].local.is_none());
-        assert!(with_backdrop.items[1].local.is_none());
+        assert!(with_backdrop.items[0].local().is_none());
+        assert!(with_backdrop.items[1].local().is_none());
         assert!(with_backdrop.items[0].world.is_none());
         assert!(with_backdrop.items[1].world.is_none());
 
         let mut without_backdrop = List::default();
         without_backdrop.keep(&with_backdrop, 0, 2).unwrap();
         assert!(!without_backdrop.reads_below);
-        assert!(without_backdrop.items[1].local.is_none());
+        assert!(without_backdrop.items[1].local().is_none());
         without_backdrop.link(viewport, 1.).unwrap();
         assert_eq!(without_backdrop.items[0].world, Some([4., 6., 20., 10.]));
-        assert_eq!(without_backdrop.items[1].local, Some([7., 9., 26., 34.]));
+        assert_eq!(without_backdrop.items[1].local(), Some([7., 9., 26., 34.]));
         assert_eq!(without_backdrop.items[1].world, Some([7., 9., 26., 34.]));
     }
 
@@ -942,25 +968,25 @@ mod tests {
             0,
         ];
         let mut list = List::default();
-        list.push(7, &raw(7, &[200f32.to_bits(), 200f32.to_bits(), 20f32.to_bits(), 20f32.to_bits(), 0, 0, 0, 0]), None, None, None, None).unwrap();
-        list.push(11, &raw(11, &[0f32.to_bits(), 1f32.to_bits(), (-1f32).to_bits(), 0f32.to_bits(), 5f32.to_bits(), 5f32.to_bits()]), None, None, None, None).unwrap();
-        list.push(70, &raw(70, &[2f32.to_bits(), 3f32.to_bits(), 4f32.to_bits(), 0xff, 0]), None, None, None, None).unwrap();
-        list.push(66, &raw(66, &[]), None, None, None, None).unwrap();
-        list.push(6, &raw(6, &path_payload), None, None, Some(path.clone()), None).unwrap();
-        list.push(67, &raw(67, &[]), None, None, None, None).unwrap();
-        list.push(3, &raw(3, &quad), None, None, None, None).unwrap();
-        list.push(68, &raw(68, &[]), None, None, None, None).unwrap();
-        list.push(71, &raw(71, &[]), None, None, None, None).unwrap();
-        list.push(12, &raw(12, &[]), None, None, None, None).unwrap();
-        list.push(8, &raw(8, &[]), None, None, None, None).unwrap();
-        list.push(3, &raw(3, &quad), None, None, None, None).unwrap();
+        list.push(7, &raw(7, &[200f32.to_bits(), 200f32.to_bits(), 20f32.to_bits(), 20f32.to_bits(), 0, 0, 0, 0]), None, Content::Plain).unwrap();
+        list.push(11, &raw(11, &[0f32.to_bits(), 1f32.to_bits(), (-1f32).to_bits(), 0f32.to_bits(), 5f32.to_bits(), 5f32.to_bits()]), None, Content::Plain).unwrap();
+        list.push(70, &raw(70, &[2f32.to_bits(), 3f32.to_bits(), 4f32.to_bits(), 0xff, 0]), None, Content::Plain).unwrap();
+        list.push(66, &raw(66, &[]), None, Content::Plain).unwrap();
+        list.push(6, &raw(6, &path_payload), None, Content::Path { commands: path.clone(), local: None }).unwrap();
+        list.push(67, &raw(67, &[]), None, Content::Plain).unwrap();
+        list.push(3, &raw(3, &quad), None, Content::Plain).unwrap();
+        list.push(68, &raw(68, &[]), None, Content::Plain).unwrap();
+        list.push(71, &raw(71, &[]), None, Content::Plain).unwrap();
+        list.push(12, &raw(12, &[]), None, Content::Plain).unwrap();
+        list.push(8, &raw(8, &[]), None, Content::Plain).unwrap();
+        list.push(3, &raw(3, &quad), None, Content::Plain).unwrap();
         list.link(viewport, 1.).unwrap();
 
         assert!(list.casts);
-        assert_eq!(list.items[0].end, 10);
-        assert_eq!(list.items[3].split, 5);
-        assert_eq!(list.items[3].end, 7);
-        assert!(list.items[4].local.is_none());
+        assert_eq!(list.record(0).end, 10);
+        assert_eq!(list.record(3).split, 5);
+        assert_eq!(list.record(3).end, 7);
+        assert!(list.items[4].local().is_none());
         assert!(list.items[4].world.is_none());
         assert!(list.items[5].world.is_none());
         assert_eq!(list.items[11].world, Some([4., 6., 20., 10.]));
@@ -969,24 +995,24 @@ mod tests {
         assert!(list.items[11].world.is_none());
 
         let mut kept = List::default();
-        kept.push(3, &raw(3, &quad), None, None, None, None).unwrap();
+        kept.push(3, &raw(3, &quad), None, Content::Plain).unwrap();
         kept.keep(&list, 4, 1).unwrap();
         kept.link(viewport, 1.).unwrap();
-        assert_eq!(kept.items[1].local, Some([1., 4., 43., 40.]));
+        assert_eq!(kept.items[1].local(), Some([1., 4., 43., 40.]));
         assert_eq!(kept.items[1].world, Some([1., 4., 43., 40.]));
 
         let mut below = List::default();
-        below.push(69, &raw(69, &[0; 17]), None, None, None, None).unwrap();
-        below.push(70, &raw(70, &[0, 0, 2f32.to_bits(), 0xff, 0]), None, None, None, None).unwrap();
-        below.push(3, &raw(3, &quad), None, None, None, None).unwrap();
-        below.push(71, &raw(71, &[]), None, None, None, None).unwrap();
+        below.push(69, &raw(69, &[0; 17]), None, Content::Plain).unwrap();
+        below.push(70, &raw(70, &[0, 0, 2f32.to_bits(), 0xff, 0]), None, Content::Plain).unwrap();
+        below.push(3, &raw(3, &quad), None, Content::Plain).unwrap();
+        below.push(71, &raw(71, &[]), None, Content::Plain).unwrap();
         below.link(viewport, 1.).unwrap();
         assert!(below.reads_below);
         assert!(!below.casts);
-        assert_eq!(below.items[1].end, 3);
+        assert_eq!(below.record(1).end, 3);
 
         let mut slice_plain = List::default();
-        slice_plain.push(3, &raw(3, &quad), None, None, None, None).unwrap();
+        slice_plain.push(3, &raw(3, &quad), None, Content::Plain).unwrap();
         slice_plain.keep(&below, 1, 3).unwrap();
         assert!(!slice_plain.reads_below);
         assert_eq!(slice_plain.below_count, 0);
@@ -995,7 +1021,7 @@ mod tests {
         assert_eq!(slice_plain.items[2].world, Some([4., 6., 20., 10.]));
 
         let mut slice_below = List::default();
-        slice_below.push(3, &raw(3, &quad), None, None, None, None).unwrap();
+        slice_below.push(3, &raw(3, &quad), None, Content::Plain).unwrap();
         slice_below.keep(&below, 0, 1).unwrap();
         assert!(slice_below.reads_below);
         assert_eq!(slice_below.below_count, 1);

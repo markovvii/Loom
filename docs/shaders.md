@@ -18,13 +18,15 @@ Text("Premium").padding(8).background("accent").cornerRadius(8).colorEffect("glo
 | Source | Who may use it | Compiled |
 |---|---|---|
 | Built-ins: `identity`, `grayscale`, `tint`, `shimmer`, `noise`, `wave`, `ripple`, `pixellate`, `glow`, `aurora`, `gradient`, and the instanced `atlas` and `quad` | Every document, including untrusted ones | Shipped in LoomUI's metallib |
-| A top-level `shader name """ … """` block | App-trust documents only | Ahead of time by `loomc`, or at load from the source in the document |
+| A top-level `shader name """ … """` block in Loom shader, the portable subset of Metal | Every document | The compiler turns it into Metal (and WGSL) in `meta["shaders"][name]`, with the checked program in `program`; then as below |
+| A top-level `shader` block in full Metal | App-trust documents only | Ahead of time by `loomc`, or at load from the source in the document |
 | A `.metal` file in a Swift package, registered with `LoomShaders.register(bundle: .module)` | Documents rendered at app trust | By SwiftPM or Xcode into the package's `default.metallib` |
 
 A name is looked up in the document's own library, then in registered package libraries, then as `loom_<name>` among the built-ins. An unknown name, or no Metal device, shows the plain view.
 
 ## Shader blocks
 
+- The compiler first compiles the block as Loom shader (`Sources/LoomCompiler/ShaderLanguage`: lexer, parser, checker) into a `LoomShaderProgram` (`Sources/LoomCore/ShaderProgram`), whose validator re-checks every type, loop bound and call on decode and whose emitters write Metal and WGSL. A block outside the subset stays Metal source and needs app trust.
 - The compiler checks that the block defines `LOOM_COLOR_EFFECT(name)`, `LOOM_DISTORTION_EFFECT(name)`, `LOOM_LAYER_EFFECT(name)` or `LOOM_FILL(name)` with the block's own name; that each call's kind matches (`MetalView` needs `LOOM_FILL`, `.colorEffect` a colour effect, and so on; `.shader` takes any effect); that a call passes no more arguments than the body reads; and that literal colours and numbers go where the body reads `loom_color(u.args[i])` or a number. It stores the source in `meta["shaders"]`.
 - `loomc` compiles the blocks with `xcrun metal` and `metallib`, embeds the library in the `.loomb` (`meta["shaderLibrary"]`) and reports the first Metal error at its `.loom` line. A document shipped this way compiles nothing at run time.
 - A document that carries only source (an app-trusted development override) compiles it at load with Metal's out-of-process compiler (`makeLibrary(source:)`); its views stay plain until the library is ready.

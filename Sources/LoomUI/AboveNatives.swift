@@ -75,7 +75,7 @@ extension Renderer {
         anchor.space = target.space
         anchor.source = host
         anchor.offset = offset
-        anchor.fade = Renderer.ownFade(e)?.duration ?? 0
+        anchor.fade = e.style.ownFade?.duration ?? 0
         if target.plane != .overMedia { placeRaised(anchor) }
         else if existing == nil { placeScrollRaised(anchor, animation: 0) }
         walk(e, host: anchor.layer, offset: .zero, forced: forced || existing == nil, visible: nil, revisit: revisit, shallow: shallow && existing != nil)

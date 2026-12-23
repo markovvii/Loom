@@ -31,7 +31,7 @@ public final class LoomSecretField {
     @discardableResult
     public func focus() -> Bool { isAttached && takeFocus?() == true }
 
-    func attach(_ holder: LoomSecretHolder, focus: @escaping () -> Bool) {
+    @_spi(LoomDesktop) public func attach(_ holder: LoomSecretHolder, focus: @escaping () -> Bool) {
         self.holder = holder
         takeFocus = focus
         onAttach?()
@@ -39,7 +39,7 @@ public final class LoomSecretField {
 
     func isAttached(_ holder: LoomSecretHolder) -> Bool { self.holder === holder }
 
-    func detach(_ holder: LoomSecretHolder) {
+    @_spi(LoomDesktop) public func detach(_ holder: LoomSecretHolder) {
         guard isAttached(holder) else { return }
         self.holder = nil
         takeFocus = nil

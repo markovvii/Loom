@@ -1,5 +1,5 @@
 use super::*;
-use list::{List, Run};
+use list::{Content, List, Run};
 use gpui::{
     AtlasKey, AtlasTile, CornerCurve, FontId, GlyphId, Hsla, ImageId, Pixels, PlatformAtlas,
     RenderGlyphParams, RenderImageParams, rgba,
@@ -487,7 +487,7 @@ pub(super) fn read(
         };
         ensure!(pixels.len() == len - fields, "invalid pixel count");
         let (p, curve) = split_corner_curve(op, p)?;
-        let (mut image, mut path, mut text) = (None, None, None);
+        let mut content = Content::Plain;
         match (op, p.len()) {
             (KEEP, 16) => {
                 ensure!(list.sequence == wide(p, 0), "kept records of another frame");
@@ -512,14 +512,19 @@ pub(super) fn read(
             }
             (5, 68) => {
                 check_floats(&p[16..])?;
-                image = changes.images.lookup(&resources.images, p)?;
+                if let Some(image) = changes.images.lookup(&resources.images, p)? {
+                    content = Content::Image(image);
+                }
             }
             (6, len) if len >= 60 && len == 60 + 4 * word(p, 56) as usize => {
-                path = Some(changes.paths.lookup(&resources.paths, p)?);
+                content = Content::Path {
+                    commands: changes.paths.lookup(&resources.paths, p)?,
+                    local: None,
+                };
             }
             (21, 44) => {
                 check_floats(&p[16..])?;
-                text = Some(changes.texts.lookup(&resources.texts, p)?);
+                content = Content::Text(changes.texts.lookup(&resources.texts, p)?);
             }
             (69, 68) => {
                 check_floats(&p[..52])?;
@@ -616,7 +621,7 @@ pub(super) fn read(
             }
             _ => bail!("invalid opcode {op} or record size {len}"),
         }
-        next.push(op, raw, curve, image, path, text)?;
+        next.push(op, raw, curve, content)?;
     }
     Ok(runs)
 }

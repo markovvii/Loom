@@ -43,23 +43,6 @@ enum GlassGroupLifecyclePolicy {
         for member in ordered { join(member) }
         if let current = tier() { order(current, ordered.filter { belongs($0, current) }) }
     }
-
-    enum Exit {
-        case transition(LoomTransition.Side, Element)
-        case own(LoomCurve)
-        case timed(Double)
-    }
-
-    static func exit(_ element: Element, root: Element, ownFade: @autoclosure () -> LoomCurve?, animation: Double) -> Exit? {
-        var current: Element? = element
-        while let x = current {
-            if let side = LoomTransition(x.style.transition).exit { return .transition(side, x) }
-            if x === root { break }
-            current = x.parent
-        }
-        if let own = ownFade() { return .own(own) }
-        return animation > 0 ? .timed(animation) : nil
-    }
 }
 
 protocol GlassLifecycleGroup: AnyObject {

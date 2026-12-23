@@ -1,11 +1,11 @@
 import Foundation
 import LoomCore
 
-struct LoomScreenBudget {
-    let kind: String
-    var limits: [String: Double]
+public struct LoomScreenBudget {
+    public let kind: String
+    public var limits: [String: Double]
 
-    init(_ document: Document, file: URL?) throws {
+    public init(_ document: Document, file: URL?) throws {
         kind = document.meta["presentation"]?.asString ?? "screen"
         let compact = ["modal", "popover", "sheet"].contains(kind)
         limits = ["memoryMB": compact ? 12 : 32, "cpuMs": compact ? 80 : 200,
@@ -24,7 +24,7 @@ struct LoomScreenBudget {
         }
     }
 
-    func report(_ samples: [[String: Double]]) -> [String: Any] {
+    public func report(_ samples: [[String: Double]]) -> [String: Any] {
         var values = [String: Double](), over = [String]()
         for key in limits.keys.sorted() {
             let numbers = samples.compactMap { $0[key] }.sorted()

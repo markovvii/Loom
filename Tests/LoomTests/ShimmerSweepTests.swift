@@ -21,6 +21,13 @@ final class ShimmerSweepTests: XCTestCase {
         XCTAssertEqual(sweep(["within": .list([.int(0), .int(100)]), "at": .list([.int(40)])]), sweep([:]))
     }
 
+    func testAnOriginOutsideTheLimitsStaysAPoint() {
+        func origin(_ x: Value, _ y: Value) -> CGPoint { LoomShimmerSweep(LoomRecord(["at": .list([x, y])]), size: CGSize(width: 300, height: 60)).origin }
+        XCTAssertEqual(origin("nan", 4), CGPoint(x: 0, y: 4))
+        XCTAssertEqual(origin(4, .double(.nan)), CGPoint(x: 4, y: 0))
+        XCTAssertEqual(origin("inf", .double(-.infinity)), CGPoint(x: 1e7, y: -1e7))
+    }
+
     func testASweepRepeatsFromTheSameClockAndAStaticOneRests() {
         let moving = LoomShimmerMotion(travel: 100, duration: 1.5, isStatic: false, vertical: false)
         XCTAssertEqual(moving.moment(at: 1), .moving(0))

@@ -147,7 +147,7 @@ extension Painter {
                 let role = LoomBlendingGlassRole(child, in: document, mergesPaths: true, isRaised: false)
                 let shown = role.isBlocked ? nil : animated(child)
                 let opaque = shown?.opacity ?? Double(s.opacity) > 0.999
-                if role.isBlocked || !opaque || s.hidesBackface && (shown?.turn ?? Turn(child)).facesAway || cubes.rest(child) != nil {
+                if role.isBlocked || !opaque || transitions.pose(child) != nil || s.hidesBackface && (shown?.turn ?? Turn(child)).facesAway || cubes.rest(child) != nil {
                     cover(child, t)
                     continue
                 }

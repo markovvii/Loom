@@ -263,9 +263,9 @@ final class SceneDriver3DTests: XCTestCase {
     func testATextureRepeatsAndIsFiltered() throws {
         let pixels = Data([255, 0, 0, 255, 0, 255, 0, 255])
         let texture = try XCTUnwrap(RasterTexture3D(ModelTexture3D(ModelPreviewPayload.Texture(width: 2, height: 1, pixels: pixels))))
-        XCTAssertEqual(texture.sample(SIMD2(0.25, 0.5)), F3(1, 0, 0))
-        XCTAssertEqual(texture.sample(SIMD2(1.75, -3)), F3(0, 1, 0))
-        XCTAssertEqual(texture.sample(SIMD2(0.5, 0.5)), F3(0.5, 0.5, 0))
-        XCTAssertEqual(texture.sample(SIMD2(.nan, 0)), F3(1, 1, 1))
+        XCTAssertEqual(texture.sample(SIMD2(0.25, 0.5)), F4(1, 0, 0, 0))
+        XCTAssertEqual(texture.sample(SIMD2(1.75, -3)), F4(0, 1, 0, 0))
+        XCTAssertEqual(texture.sample(SIMD2(0.5, 0.5)), F4(0.5, 0.5, 0, 0))
+        XCTAssertEqual(texture.sample(SIMD2(.nan, 0)), F4(1, 1, 1, 1))
     }
 }

@@ -28,7 +28,7 @@ package struct LoomSlide: Equatable {
     }
 }
 
-package struct LoomHostedMotion: Equatable {
+public struct LoomHostedMotion: Equatable {
     package enum Pace: Equatable {
         case timing(LoomTiming), gentleSpring, bouncySpring
     }
@@ -38,21 +38,21 @@ package struct LoomHostedMotion: Equatable {
         package let pace: Pace
     }
 
-    package struct Scale: Equatable {
-        package let factor: CGFloat
+    public struct Scale: Equatable {
+        public let factor: CGFloat
         package let pace: Pace
         package let aroundPivot: Bool
     }
 
-    package struct Fade: Equatable {
-        package let duration: Double
-        package let timing: LoomTiming
+    public struct Fade: Equatable {
+        public let duration: Double
+        public let timing: LoomTiming
     }
 
     package let duration: Double
     package let slide: Slide?
-    package let scale: Scale?
-    package let fade: Fade?
+    public let scale: Scale?
+    public let fade: Fade?
 
     package static let softFade = Fade(duration: 0.2, timing: .named("easeOut"))
 
@@ -80,7 +80,7 @@ package struct LoomHostedMotion: Equatable {
         }
     }
 
-    package init(leaving side: LoomTransition.Side, of owner: Element, size: CGSize, flipped: Bool) {
+    public init(leaving side: LoomTransition.Side, of owner: Element, size: CGSize, flipped: Bool) {
         let motion = LoomSideMotion(side, animation: owner.style.animation, curve: owner.style.animationCurve)
         duration = motion.duration
         if let slide = LoomSlide(side.name) {

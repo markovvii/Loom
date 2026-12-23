@@ -182,7 +182,7 @@ final class PinnedHeaderTests: XCTestCase {
     }
 
     func testOnlyTheVisibleEdgeOfAnEmptyHeaderBlocksRows() throws {
-        for (decoration, blocksEdge) in [(".border(.red, width: 2)", true), (".border(.red, top: 2)", true), (".border(.clear, width: 2)", false), (".hoverColor(.clear)", false)] {
+        for (decoration, blocksEdge) in [(".border(.red, width: 2)", true), (".border(.red, top: 2)", true), (".border(.clear, width: 2)", false), (".hoverColor(.clear)", false), (".border(.red, width: 2).hoverColor(.clear)", true)] {
             let screen = try open("""
             state rows = []
             ScrollView {
@@ -200,6 +200,26 @@ final class PinnedHeaderTests: XCTestCase {
             events = []
             click(screen, 10)
             XCTAssertEqual(events, ["row 2"], decoration)
+        }
+    }
+
+    func testAnEmptyHeaderBlocksRowsWhileItsHoverColorShows() throws {
+        for (decoration, blocks) in [(".hoverColor(.red)", true), (".border(.accent, width: 2).hoverColor(.red)", true), (".hoverColor(.clear)", false)] {
+            let screen = try open("""
+            state rows = []
+            ScrollView {
+                List(spacing: 0) {
+                    for row in rows key row.id {
+                        if row.head { ZStack {}.fillWidth().frame(height: 30)\(decoration).sticky() }
+                        else { Rect().fillWidth().frame(height: 40).onTap { emit("row", row.id) } }
+                    }
+                }
+            }.fillWidth().fillHeight()
+            """)
+            _ = paint(screen, at: 90)
+            screen.move(CGPoint(x: 50, y: 10), held: false)
+            click(screen, 10)
+            XCTAssertEqual(events, blocks ? [] : ["row 2"], decoration)
         }
     }
 

@@ -276,7 +276,7 @@ extension LoomTestScreen {
         try checkRuntime()
     }
 
-    func set(_ values: [String: Value]) throws {
+    public func set(_ values: [String: Value]) throws {
         for (name, value) in values.sorted(by: { $0.key < $1.key }) {
             guard let slot = runtime.document.slot(named: name) else { throw LoomToolError("unknown state slot \(name)") }
             runtime.set(slot: slot, value)

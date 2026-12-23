@@ -1,7 +1,7 @@
 use super::stage::{self, corners, rect};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, BgraImage, Bounds, Corners, ImageFrame, ImageId, Pixels, RenderImage, Window};
-use loom_media::{MAX_LOTTIE_JSON_BYTES, STICKER_REST, loom_media_close, loom_media_duration, loom_media_frame_at, loom_media_frame_count, loom_media_frame_index, loom_media_frame_start, loom_media_height, loom_media_open_lottie_json, loom_media_open_path, loom_media_rest, loom_media_take_still, loom_media_width};
+use loom_media::{MAX_LOTTIE_JSON_BYTES, STICKER_REST, loom_media_close, loom_media_duration, loom_media_frame_count, loom_media_frame_index, loom_media_frame_start, loom_media_height, loom_media_open_lottie_json, loom_media_open_path, loom_media_rest, loom_media_take_frame, loom_media_take_still, loom_media_width};
 use safer_ffi::prelude::*;
 use std::{
     cell::RefCell,
@@ -241,11 +241,7 @@ fn frame(media: u64, seconds: f64) -> Option<Pixmap> {
         return Pixmap::from_rgba(width, height, bytes);
     }
     let (width, height) = (loom_media_width(media), loom_media_height(media));
-    let mut data = vec![0; width as usize * height as usize * 4];
-    if !loom_media_frame_at(media, seconds, data.as_mut_slice().into()) {
-        return None;
-    }
-    Pixmap::from_rgba(width, height, data)
+    Pixmap::from_rgba(width, height, loom_media_take_frame(media, seconds)?)
 }
 
 fn submit(job: Job) {

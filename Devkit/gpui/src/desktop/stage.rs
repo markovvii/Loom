@@ -1,4 +1,5 @@
 mod conic;
+mod hidden;
 mod layer;
 mod drawing;
 pub(super) mod soft;
@@ -624,10 +625,14 @@ impl Scene {
             let clip = items[i].clip;
             let run = &items[i..end];
             window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                for item in run {
-                    match item.curve {
+                for (at, item) in (i..).zip(run) {
+                    let mut paint = |window: &mut Window| match item.curve {
                         CornerCurve::Circular => item.shape.paint(stops, window, &mut last_text),
                         curve => window.with_corner_curve(curve, |window| item.shape.paint(stops, window, &mut last_text)),
+                    };
+                    match items.get(at + 1).and_then(|next| item.hidden_by(next, window.scale_factor())) {
+                        Some(hidden) => hidden::around(clip, hidden).for_each(|bounds| window.with_content_mask(Some(ContentMask { bounds }), &mut paint)),
+                        None => paint(window),
                     }
                 }
             });

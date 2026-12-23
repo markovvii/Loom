@@ -27,6 +27,12 @@ final class LinearProgressTests: XCTestCase {
         XCTAssertNil(o.preview)
     }
 
+    func testRangesWithoutEndsKeepFiniteFramesOnATrackWithoutWidth() {
+        let g = geometry(["ranges": .list([.list(["-inf", "inf"]), .list(["nan", 1]), .list([0, .double(.nan)])])])
+        XCTAssertEqual(g.options.ranges, [-1e7..<1e7])
+        XCTAssertEqual(g.frame(of: g.options.ranges[0], in: CGRect(x: 0, y: 0, width: 0, height: 4), scale: 2), CGRect(x: 0, y: 0, width: 0, height: 4))
+    }
+
     func testPlaybackNeedsADurationAndTruncatesTheSeek() {
         XCTAssertNil(LoomLinearOptions.playback(.record(["begin": 1])))
         let p = LoomLinearOptions.playback(.record(["duration": 10, "seek": 2.9]))

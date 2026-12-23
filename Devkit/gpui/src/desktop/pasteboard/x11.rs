@@ -1,6 +1,6 @@
 use super::{Changes, Clipboard, Contents, FORMAT_LIMIT, PATIENCE, locked};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -10,7 +10,7 @@ use x11rb::{
     errors::{ReplyError, ReplyOrIdError},
     protocol::{
         Event,
-        xfixes::{ConnectionExt as _, SelectionEventMask, SelectionNotifyEvent as OwnerEvent},
+        xfixes::{ConnectionExt as _, SelectionEventMask},
         xproto::{
             Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property, PropertyNotifyEvent,
             SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass,
@@ -141,22 +141,20 @@ impl Desktop {
         Ok(self.peer.connection.get_selection_owner(self.peer.atoms.CLIPBOARD)?.reply()?.owner)
     }
 
-    fn changed(&self, event: &OwnerEvent, changes: Changes) -> Result<(), ReplyError> {
+    fn changed(&self, changes: Changes) -> Result<(), ReplyError> {
+        let owner = self.owner()?;
+        if owner == self.peer.window {
+            return Ok(());
+        }
+        let formats = if owner == NONE { Vec::new() } else { Peer::connect().and_then(|peer| peer.formats()).unwrap_or_default() };
         let mut selection = locked(&self.selection);
-        if self.owner()? == self.peer.window {
-            if let Some(own) = selection.own.as_mut().filter(|_| event.owner == self.peer.window) {
-                own.time = event.selection_timestamp;
-            }
+        if self.owner()? != owner {
             return Ok(());
         }
         let lost = selection.own.take().is_some();
-        drop(selection);
-        let formats = if event.owner == NONE { Vec::new() } else { Peer::connect().and_then(|peer| peer.formats()).unwrap_or_default() };
-        let mut selection = locked(&self.selection);
         let had = !std::mem::replace(&mut selection.foreign, formats.clone()).is_empty();
-        let changed = selection.own.is_none() && (lost || had || event.owner != NONE);
         drop(selection);
-        if changed {
+        if lost || had || owner != NONE {
             changes.publish(&formats);
         }
         Ok(())
@@ -238,11 +236,20 @@ impl Desktop {
         written
     }
 
-    fn follow(&self, changes: Changes) {
+    fn follow(&self, refresh: mpsc::SyncSender<()>) {
         let mut transfers = Vec::new();
         while let Ok(event) = self.peer.connection.wait_for_event() {
             let _ = match event {
-                Event::XfixesSelectionNotify(e) => self.changed(&e, changes),
+                Event::XfixesSelectionNotify(e) => {
+                    if e.owner == self.peer.window {
+                        if let Some(own) = locked(&self.selection).own.as_mut() {
+                            own.time = e.selection_timestamp;
+                        }
+                    } else {
+                        let _ = refresh.try_send(());
+                    }
+                    Ok(())
+                }
                 Event::SelectionRequest(e) => self.answer(&e, &mut transfers),
                 Event::PropertyNotify(e) if e.state == Property::DELETE => self.proceed(&e, &mut transfers),
                 Event::DestroyNotify(e) => {
@@ -298,7 +305,14 @@ pub fn connect(changes: Changes) -> Option<Box<dyn Clipboard>> {
         locked(&desktop.selection).foreign = Peer::connect()?.formats().unwrap_or_default();
     }
     let desktop = Arc::new(desktop);
+    let (refresh, requests) = mpsc::sync_channel(1);
+    let observer = Arc::clone(&desktop);
+    thread::Builder::new().name("loom-pasteboard-formats".into()).spawn(move || {
+        while requests.recv().is_ok() {
+            let _ = observer.changed(changes);
+        }
+    }).ok()?;
     let follower = Arc::clone(&desktop);
-    thread::Builder::new().name("loom-pasteboard".into()).spawn(move || follower.follow(changes)).ok()?;
+    thread::Builder::new().name("loom-pasteboard".into()).spawn(move || follower.follow(refresh)).ok()?;
     Some(Box::new(Shared(desktop)))
 }

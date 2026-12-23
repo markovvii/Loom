@@ -76,6 +76,35 @@ public struct LoomTransition {
     }
 }
 
+public extension ElementStyle {
+    var ownFade: LoomCurve? { transition == "fade" || transition == "opacity" ? animationCurve : nil }
+}
+
+public enum LoomExit {
+    case transition(LoomTransition.Side, Element)
+    case own(LoomCurve)
+    case timed(Double)
+
+    public init?(_ element: Element, root: Element, ownFade: @autoclosure () -> LoomCurve?, animation: Double) {
+        var current: Element? = element
+        while let x = current {
+            if let side = LoomTransition(x.style.transition).exit {
+                self = .transition(side, x)
+                return
+            }
+            if x === root { break }
+            current = x.parent
+        }
+        if let own = ownFade() {
+            self = .own(own)
+        } else if animation > 0 {
+            self = .timed(animation)
+        } else {
+            return nil
+        }
+    }
+}
+
 private extension Substring {
     func cut(at separator: Character) -> (head: Substring, tail: Substring?) {
         guard let index = firstIndex(of: separator) else { return (self, nil) }

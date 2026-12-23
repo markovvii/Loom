@@ -15,6 +15,8 @@ final class ShaderBlockTests: XCTestCase {
     \"\"\"
     """
 
+    static let metalRed = red.replacingOccurrences(of: "return loom_color(u.args[0]);", with: "return loom_color(u.args[0]) * half(metal::fast::sin(1.5707964));")
+
     func compileError(_ source: String, trust: LoomTrust = .app) -> String? {
         do {
             _ = try LoomCompiler.compile(source, trust: trust)
@@ -52,8 +54,9 @@ final class ShaderBlockTests: XCTestCase {
     }
 
     func testUntrustedDocumentsGetOnlyTheBuiltIns() {
-        XCTAssertNotNil(compileError(ShaderBlockTests.red + "\nText(\"a\")", trust: .untrusted)?.range(of: "needs app trust"))
-        XCTAssertNotNil(compileError(ShaderBlockTests.red + "\nText(\"a\")", trust: .user)?.range(of: "needs app trust"))
+        XCTAssertNotNil(compileError(ShaderBlockTests.metalRed + "\nText(\"a\")", trust: .untrusted)?.range(of: "needs app trust"))
+        XCTAssertNotNil(compileError(ShaderBlockTests.metalRed + "\nText(\"a\")", trust: .user)?.range(of: "needs app trust"))
+        XCTAssertNil(compileError(ShaderBlockTests.red + "\nMetalView(\"solid\", \"red\")", trust: .untrusted))
         XCTAssertNotNil(compileError("Text(\"a\").shader(\"mine\")", trust: .untrusted)?.range(of: "built-in"))
         XCTAssertNil(compileError("Text(\"a\").colorEffect(\"glow\", \"red\")", trust: .untrusted))
     }
@@ -115,21 +118,31 @@ final class ShaderBlockTests: XCTestCase {
         while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     }
 
-    func testOnlyAppDocumentsCompileCustomBlocks() throws {
+    func testDocumentsBelowAppTrustRunOnlyTheirLoomShaders() throws {
         try XCTSkipUnless(LoomShaders.isAvailable, "no Metal device")
-        let source = ShaderBlockTests.red.replacingOccurrences(of: "solid", with: "solidAtLoad") + "\nVStack { MetalView(\"solidAtLoad\", \"red\").frame(width: 20, height: 20).id(\"m\") }"
-        let (user, w1) = try view(source, trust: .user)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        XCTAssertNil(shaded(user, "m"))
-        let (untrusted, w2) = try view(source, trust: .untrusted)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        XCTAssertNil(shaded(untrusted, "m"))
-        w1.close(); w2.close()
+        let portable = ShaderBlockTests.red.replacingOccurrences(of: "solid", with: "solidPortable") + "\nVStack { MetalView(\"solidPortable\", \"red\").frame(width: 20, height: 20).id(\"m\") }"
+        let metal = ShaderBlockTests.metalRed.replacingOccurrences(of: "solid", with: "solidAtLoad") + "\nVStack { MetalView(\"solidAtLoad\", \"red\").frame(width: 20, height: 20).id(\"m\") }"
+        for trust in [LoomTrust.user, .untrusted] {
+            let (shown, w1) = try view(portable, trust: trust)
+            wait { shaded(shown, "m") != nil }
+            XCTAssertEqual(shaded(shown, "m")?.budget, 0.002)
+            let (plain, w2) = try view(metal, trust: trust)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            XCTAssertNil(shaded(plain, "m"))
+            w1.close(); w2.close()
+        }
+        var doc = try LoomCompiler.compile(portable)
+        try LoomShaderBuild.embedLibrary(&doc, file: "portable.loom")
+        var info = try XCTUnwrap(LoomShaderCode.shaders(in: doc.meta).first)
+        info.source = "LOOM_FILL(solidPortable) { return half4(0, 1, 0, 1); }"
+        XCTAssertEqual(LoomShaderCode.portable(info)?.source, LoomShaderCode.shaders(in: doc.meta).first?.source)
+        info.name = "solidPortable) { } fragment half4 x("
+        XCTAssertNil(LoomShaderCode.portable(info))
     }
 
     func testRaisingTrustAfterTheFirstRenderLoadsTheBlocks() throws {
         try XCTSkipUnless(LoomShaders.isAvailable, "no Metal device")
-        let source = "shader stripesLate \"\"\"\nLOOM_COLOR_EFFECT(stripesLate) {\n    float band = step(0.5, fract((position.x + position.y) / loom_arg(u, 0, 12.0)));\n    return mix(color, color * 0.6h, half(band));\n}\n\"\"\"\nVStack { Text(\"a\").padding(10).background(\"accent\").colorEffect(\"stripesLate\", 10).id(\"s\") }"
+        let source = "shader stripesLate \"\"\"\nLOOM_COLOR_EFFECT(stripesLate) {\n    float band = metal::step(0.5, fract((position.x + position.y) / loom_arg(u, 0, 12.0)));\n    return mix(color, color * 0.6h, half(band));\n}\n\"\"\"\nVStack { Text(\"a\").padding(10).background(\"accent\").colorEffect(\"stripesLate\", 10).id(\"s\") }"
         let (v, w) = try view(source, trust: .untrusted)
         XCTAssertNil(shaded(v, "s"))
         v.trust = .app
