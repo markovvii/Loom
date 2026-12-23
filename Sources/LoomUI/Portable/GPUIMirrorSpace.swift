@@ -47,6 +47,7 @@ struct GPUIMirrorSpace {
     var surface = CGAffineTransform.identity
     var clip: CGRect
     var flipped = true
+    var snapsToSurface = false
     var projection: GPUIProjection?
 
     var upright: CGAffineTransform {
@@ -67,12 +68,31 @@ struct GPUIMirrorSpace {
         return CGRect(x: min(x, x + width), y: min(y, y + height), width: abs(width), height: abs(height))
     }
 
+    func scrolling(scale: CGFloat) -> (transform: CGAffineTransform, space: GPUIMirrorSpace)? {
+        let t = upright
+        guard projection == nil, surface.isIdentity, t.a == 1, t.b == 0, t.c == 0, t.d == 1,
+              t.tx.isFinite, t.ty.isFinite, clip.minX.isFinite, clip.minY.isFinite,
+              clip.minX >= t.tx, clip.minY >= t.ty, scale == 1 || scale == 2,
+              (t.tx * scale).rounded() == t.tx * scale, (t.ty * scale).rounded() == t.ty * scale else { return nil }
+        let block: CGFloat = 2048
+        let x = t.tx + floor((clip.minX - t.tx) / block) * block
+        let y = t.ty + floor((clip.minY - t.ty) / block) * block
+        var next = self
+        next.local.tx -= x
+        next.local.ty -= y
+        next.clip = clip.offsetBy(dx: -x, dy: -y)
+        next.surface = CGAffineTransform(translationX: x, y: y)
+        next.snapsToSurface = true
+        return (next.surface, next)
+    }
+
     func pushed() -> (transform: CGAffineTransform, space: GPUIMirrorSpace)? {
         let transform = upright
         guard abs(transform.a * transform.d - transform.b * transform.c) > 1e-9 else { return nil }
         var next = self
         next.local = CGAffineTransform(a: 1, b: 0, c: 0, d: flipped ? 1 : -1, tx: 0, ty: 0)
         next.surface = transform.concatenating(surface)
+        next.snapsToSurface = false
         next.clip = clip.applying(transform.inverted())
         return (transform, next)
     }
