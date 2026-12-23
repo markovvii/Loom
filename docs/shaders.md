@@ -121,6 +121,8 @@ Input preparation shares a serial worker. Each consumer retains its textures unt
 - **Limits.** 512 instances below app trust and 16,384 at app trust, checked by the compiler for literal lists and at run time. Fields are finite and clamped to ±10⁶; opacity to 0…1; `"cell"` to 0…65,535; at most 4 `"args"`.
 - **Cost.** Documents without `instances:` don't reach this code: the state checks one optional field and the plain draw path is unchanged.
 
+LoomDesktop draws solid `quad` instances without textures and, at app trust, baseline-aligned `atlas` glyphs like the Wallet currency symbol. Supply one glyph texture with the default sampler and no outlines. Each glyph uses its natural size, unit scale and zero rotation. Transform the enclosing view to scale or rotate it. LoomDesktop skips unsupported glyphs, quads whose scaled dimensions exceed `LoomRuntimeLimits.coordinate`, and batches with shader passes.
+
 ## Glyph atlases
 
 A texture input `["glyphs": "0123456789.,", "size": 32, "weight": "semibold"]` renders each distinct grapheme of the string into one cell of an atlas, so instances can draw text one glyph at a time (rolling digits, morphing amounts) without capturing a live text view.

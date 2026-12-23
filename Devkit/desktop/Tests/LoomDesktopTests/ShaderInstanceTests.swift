@@ -8,6 +8,10 @@ final class ShaderInstanceTests: XCTestCase {
 
     private func shot(_ body: String, scale: Int = 1, state: [String: Value] = [:]) throws -> Data {
         let screen = try Screen(document: LoomCompiler.compile(body), title: "", size: CGSize(width: 96, height: 96), state: state)
+        return try shot(screen, scale: scale)
+    }
+
+    private func shot(_ screen: Screen, scale: Int = 1) throws -> Data {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: file) }
         XCTAssertTrue(try Desktop.run(screen, Options(["instances.loom", "--scale", "\(scale)", "--shot", file.path])))
@@ -80,11 +84,44 @@ final class ShaderInstanceTests: XCTestCase {
         }
     }
 
-    func testNewPositionsAnimateUntilSettledOrMotionIsReduced() throws {
+    func testAnUnchangedBatchIsAdmittedAgainWhenTrustChanges() throws {
+        let bar: Value = ["x": 48, "y": 40, "width": 16, "height": 64]
+        let state: [String: Value] = ["bars": .list(Array(repeating: bar, count: LoomShaderCode.maxInstances + 1))]
+        let empty = try shot(blank)
+        for body in [
+            #"MetalView("quad", "red", instances: bars)"#,
+            #"MetalView("atlas", "red", instances: [["glyph": "$", "x": 32, "y": 64]], textures: [["glyphs": "$", "size": 34]])"#,
+        ] {
+            let source = "state bars = []\n" + body + ##".frame(width: 96, height: 96).background("#FFFFFF")"##
+            let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: CGSize(width: 96, height: 96), state: state)
+            let painted = try shot(screen)
+            XCTAssertNotEqual(painted, empty)
+            screen.runtime.trust = .untrusted
+            XCTAssertEqual(try shot(screen), empty)
+            screen.runtime.trust = .app
+            XCTAssertEqual(try shot(screen), painted)
+        }
+    }
+
+    func testUnsupportedGlyphGeometryAndSamplersAreSkipped() throws {
+        let source = ##"""
+        state factor = 1
+        state sampler = "linear"
+        MetalView("atlas", "#219949", instances: [["glyph": "$", "x": 32, "y": 64, "scale": factor]],
+            textures: [["glyphs": "$", "size": 34, "filter": sampler]])
+            .frame(width: 96, height: 96).background("#FFFFFF")
+        """##
+        let empty = try shot(blank)
+        XCTAssertNotEqual(try shot(source), empty)
+        XCTAssertEqual(try shot(source, state: ["factor": 2]), empty)
+        XCTAssertEqual(try shot(source, state: ["sampler": "trilinear"]), empty)
+    }
+
+    private func animated(_ parameters: String) throws -> (LoomRuntime, Painter, (Double) -> Double?) {
         let source = """
         state position = 12
         MetalView("quad", "red", instances: [["x": position, "y": 30, "width": 10, "height": 10]])
-            .frame(width: 96, height: 96).animation(duration: 1, curve: "linear")
+            .frame(width: 96, height: 96).animation(\(parameters))
         """
         let images = try Images(icons: nil, media: nil)
         let type = Typesetter(palette: try Palette(file: nil, name: "Day"), images: images)
@@ -95,15 +132,31 @@ final class ShaderInstanceTests: XCTestCase {
             painter.time = time
             return painter.paint(session.layout(in: size), size: size, background: .clear)
         }
+        return (session.runtime, painter, frame)
+    }
+
+    func testNewPositionsAnimateUntilSettledOrMotionIsReduced() throws {
+        let (runtime, painter, frame) = try animated(#"duration: 1, curve: "linear""#)
         XCTAssertNil(frame(0))
-        session.runtime.set("position", 48)
+        runtime.set("position", 48)
         XCTAssertNotNil(frame(1))
         XCTAssertNotNil(frame(1.5))
         XCTAssertNil(frame(2.1))
-        session.runtime.set("position", 80)
+        runtime.set("position", 80)
         XCTAssertNotNil(frame(3))
         painter.reducesMotion = true
         XCTAssertNil(frame(3.1))
+    }
+
+    func testSpringsDoNotIntegrateTheirDelayOrKeepRedrawingForever() throws {
+        for damping in [0, 40] {
+            let (runtime, _, frame) = try animated("mass: 1, stiffness: 400, damping: \(damping), delay: 1")
+            XCTAssertNil(frame(0))
+            runtime.set("position", 48)
+            XCTAssertNotNil(frame(1))
+            XCTAssertNotNil(frame(2))
+            XCTAssertNil(frame(4.1))
+        }
     }
 
     func testInvalidOrOversizedBatchesDoNotDrawAPrefix() throws {
@@ -115,6 +168,7 @@ final class ShaderInstanceTests: XCTestCase {
         let empty = try shot(blank)
         XCTAssertNotEqual(try shot(source, state: ["bars": .list([bar])]), empty)
         XCTAssertEqual(try shot(source, state: ["bars": .list([bar, ["x": "bad"]])]), empty)
+        XCTAssertEqual(try shot(source, state: ["bars": [["x": 48, "y": 48, "width": 1000000, "height": 1, "scale": 1000000]]]), empty)
         XCTAssertEqual(try shot(source, state: ["bars": .list(Array(repeating: bar, count: LoomShaderCode.maxAppInstances + 1))]), empty)
     }
 }
