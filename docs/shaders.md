@@ -60,7 +60,7 @@ Call `LoomShaders.register(bundle: .module)` once before a screen uses it, then 
 
 GPUI gives a host no way to run its own shaders on Windows, so LoomDesktop draws the built-in `MetalView` fills on the CPU on every desktop system. `gradient`, `aurora` and `meshGradient` are evaluated on a 128 × 128 grid that GPUI scales to the view, within 2 levels of the shader's colours. `blob` is a path. A frame evaluates at most 16 such grids; further views start with 16 × 16 points, and those that stay still sharpen in the next frames.
 
-On a fill, `clock:`, `passes:` and `animatesArgs:` are ignored. An animated fill runs at normal speed, also in Low Power Mode, and stands still with Reduce Motion. With `.mask(image:)` a fill is not drawn. `atlas`, `quad` and custom Metal are not drawn: the view stays plain.
+On a fill, `clock:`, `passes:` and `animatesArgs:` are ignored. An animated fill runs at normal speed, also in Low Power Mode, and stands still with Reduce Motion. With `.mask(image:)` a fill is not drawn. LoomDesktop supports solid `quad` instances and glyph `atlas` instances with the [limits below](#instances). Custom Metal leaves the view plain.
 
 The built-in shaders over a view's content (`grayscale`, `tint`, `shimmer`, `noise`, `wave`, `ripple`, `pixellate`, `mosaic`, `glow`) also run on the CPU. The host draws the view into a bitmap at the window's scale and applies the shader's formula to it. The view's own shadow and `.blur` stay outside the effect, and a shadow with `path: false` has the shape of the effect's result.
 
@@ -122,6 +122,8 @@ Input preparation shares a serial worker. Each consumer retains its textures unt
 - **Trails.** A record with `"trail"` expands into its motion-blur copies in Swift while the list is admitted (`LoomShaderTrail`), with the same arithmetic a document would use, so a moving glyph costs one record instead of up to 18 (`ShaderTrailTests`).
 - **Limits.** 512 instances below app trust and 16,384 at app trust, checked by the compiler for literal lists and at run time. Fields are finite and clamped to ±10⁶; opacity to 0…1; `"cell"` to 0…65,535; at most 4 `"args"`.
 - **Cost.** Documents without `instances:` don't reach this code: the state checks one optional field and the plain draw path is unchanged.
+
+LoomDesktop draws solid `quad` instances without textures and, at app trust, baseline-aligned `atlas` glyphs like the Wallet currency symbol. Supply one glyph texture with the default sampler and no outlines. Each glyph uses its natural size, unit scale and zero rotation. Transform the enclosing view to scale or rotate it. LoomDesktop skips unsupported glyphs, quads whose scaled dimensions exceed `LoomRuntimeLimits.coordinate`, and batches with shader passes.
 
 ## Glyph atlases
 
