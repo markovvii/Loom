@@ -5,6 +5,7 @@ import XCTest
 
 private final class FakeVideoLayer: CALayer {
     var shown: (buffer: NSObject, image: CGImage)?
+    var gravity: LoomGravity = .fill
     override func action(forKey event: String) -> CAAction? { NSNull() }
 }
 
@@ -21,7 +22,7 @@ final class GPUIMirrorVideoTests: XCTestCase {
         GPUIMirror.nativeClasses.append(FakeVideoLayer.self)
         GPUIVideoFrames.displayed = { layer in
             guard let video = layer as? FakeVideoLayer, let frame = video.shown else { return nil }
-            return (frame.buffer, { frame.image }, .fill)
+            return (frame.buffer, { frame.image }, video.gravity)
         }
     }
 
@@ -85,6 +86,32 @@ final class GPUIMirrorVideoTests: XCTestCase {
         let cropped = try XCTUnwrap(sink.images.first)
         XCTAssertEqual(cropped.rect, CGRect(x: 10, y: 22, width: 80, height: 40))
         XCTAssertEqual(cropped.source.width, 0.5, accuracy: 0.001)
+
+        video.gravity = .aspect
+        XCTAssertEqual(record(), [])
+        let fitted = try XCTUnwrap(sink.images.first)
+        XCTAssertEqual(fitted.resource, cropped.resource)
+        XCTAssertEqual(fitted.rect, CGRect(x: 10, y: 32, width: 80, height: 20))
+        XCTAssertEqual(fitted.source.width, 1, accuracy: 0.001)
+
+        video.gravity = .resize
+        XCTAssertEqual(record(), [])
+        let stretched = try XCTUnwrap(sink.images.first)
+        XCTAssertEqual(stretched.resource, cropped.resource)
+        XCTAssertEqual(stretched.rect, cropped.rect)
+        XCTAssertEqual(stretched.source.width, 1, accuracy: 0.001)
+
+        GPUIVideoFrames.displayed = { _ in (NSObject(), { nil }, .aspect) }
+        XCTAssertEqual(record(), [])
+        XCTAssertEqual(sink.images.first?.rect, fitted.rect)
+        XCTAssertEqual(sink.images.first?.resource, cropped.resource)
+
+        GPUIVideoFrames.plays = { _ in false }
+        XCTAssertEqual(record(), [cropped.rect])
+        XCTAssertTrue(sink.images.isEmpty)
+        GPUIVideoFrames.plays = { $0 is FakeVideoLayer }
+        XCTAssertEqual(record(), [cropped.rect])
+        XCTAssertTrue(sink.images.isEmpty)
     }
 }
 #endif
