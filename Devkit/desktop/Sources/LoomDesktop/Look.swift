@@ -121,7 +121,7 @@ final class Look {
             return text
         }
         let made = Text(e, type, width: width, ink: ink)
-        text = made.content.marks.contains { $0.image != nil || $0.spoiler } ? nil : made
+        text = made.content.needsFrameUpdate ? nil : made
         return made
     }
 }

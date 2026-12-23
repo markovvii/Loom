@@ -208,6 +208,47 @@ final class PaintTests: XCTestCase {
         XCTAssertEqual(shown(), [1])
     }
 
+    func testEmojiKeepTheirLayoutWhileThePainterDrawsEveryFrame() throws {
+        prepareDesktopText()
+        let source = """
+        state icon = "smile"
+        VStack { Text(spans: [["text": "Hi "], ["text": "*", "emoji": icon]]).id("label") }
+        """
+        let screen = try open(source)
+        let first = painted(screen)
+        XCTAssertEqual(first.count, 1)
+        var found: Element?
+        screen.runtime.root.forEachDescendant { if $0.style.id == "label" { found = $0 } }
+        let label = try XCTUnwrap(found)
+        func text(_ width: CGFloat, ink: Ink? = nil) -> Look.Text {
+            screen.painter.look(label).text(label, screen.type, width: width, ink: ink)
+        }
+        let width = label.frame.width
+        let smile = text(width)
+        XCTAssertEqual(smile.content.marks.compactMap(\.image), ["smile"])
+        XCTAssertEqual(painted(screen, at: 1), first)
+        XCTAssertTrue(text(width) === smile)
+        screen.runtime.set("icon", .string("wave"))
+        let changed = painted(screen, at: 2)
+        XCTAssertNotEqual(changed, first)
+        XCTAssertEqual(changed, try painted(open(source, ["icon": .string("wave")])))
+        let wave = text(width)
+        let wider = text(width + 10)
+        XCTAssertFalse(wave === wider)
+        XCTAssertFalse(text(width + 10, ink: Ink(1, 0, 0)) === wider)
+    }
+
+    func testAnUnresolvedImageStillNeedsItsSizeNextToAnEmoji() throws {
+        let (_, label, type, painter) = try label("""
+        VStack { Text { Span("*").emoji("smile"); Span("#").image("badge") }.id("label") }
+        """)
+        func text() -> Look.Text { painter.look(label).text(label, type, width: 100) }
+        let first = text()
+        XCTAssertEqual(first.content.marks.compactMap(\.image), ["smile", "badge"])
+        XCTAssertNil(first.content.marks.last?.height)
+        XCTAssertFalse(first === text())
+    }
+
     func testTextFollowsItsContainerAndTheTheme() throws {
         let (runtime, label, type, painter) = try label("""
         state loud = false

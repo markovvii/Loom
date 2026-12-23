@@ -257,6 +257,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         var lineHeight: Double?
         var base: Face?
         var secret = false
+        var needsFrameUpdate = false
     }
 
     var palette: Palette { didSet { generation += 1 } }
@@ -419,6 +420,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         let ascii = bytes.count == length
         var source: [UInt16] = []
         var spans: [Span] = [], marks: [Mark] = [], backgrounds: [LoomSpanBackground<Ink>] = []
+        var needsFrameUpdate = false
         var offset = 0
         for run in rich.runs where run.location >= 0 && run.length >= 0 && run.location + run.length <= length {
             let piece: String
@@ -448,11 +450,15 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             var mark = Mark(start: offset, end: offset + piece.utf8.count, link: run.link, spoiler: run.spoiler, shown: run.spoiler ? shown * shown * (3 - 2 * shown) : 1)
             if let image = run.image ?? run.emoji {
                 mark.image = image
+                if run.image != nil { needsFrameUpdate = true }
                 let own = run.image.flatMap { size($0, for: element) }
                 mark.height = own.map { Double($0.height) }
                 span.attachment = own.map { Double($0.width) } ?? (face.size * 1.25).rounded(.up)
             }
-            if run.spoiler { span.ink = span.ink.faded(mark.shown) }
+            if run.spoiler {
+                needsFrameUpdate = true
+                span.ink = span.ink.faded(mark.shown)
+            }
             if let ink = run.background.map({ palette.ink($0, "surface") }), ink.a > 0 {
                 let metrics = shaper.metrics(face), range = NSRange(location: offset, length: piece.utf8.count)
                 let background = LoomSpanBackground(run, range: range, color: ink.faded(mark.shown), ascent: CGFloat(metrics.ascent), descent: CGFloat(metrics.descent))
@@ -464,7 +470,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             offset += piece.utf8.count
             spans.append(span)
         }
-        return Content(spans: spans, marks: marks, backgrounds: backgrounds, quotes: quoted(rich, spec))
+        return Content(spans: spans, marks: marks, backgrounds: backgrounds, quotes: quoted(rich, spec), needsFrameUpdate: needsFrameUpdate)
     }
 
     func block(_ e: Element, content: Content, width: CGFloat) -> TextBlock {
