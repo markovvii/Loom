@@ -21,6 +21,12 @@ public struct LoomTickBudget {
         }
     }
 
+    mutating func configure(_ fields: LoomRecord?, trust: LoomTrust) {
+        let limit = Self.defaultMs(trust)
+        let requested = fields?["tickBudget"]?.asDouble ?? limit
+        budgetMs = max(0.0001, min(limit, requested.isFinite ? requested : limit))
+    }
+
     mutating func record(_ ms: Double) -> Bool {
         ticks += 1
         guard ticks > LoomTickBudget.warmupTicks else { return false }
