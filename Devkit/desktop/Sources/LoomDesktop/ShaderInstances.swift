@@ -47,8 +47,7 @@ final class ShaderInstances {
         trusted = painter.trusted
         let items = instances(fields)
         guard items != targets || reset && motion.isMoving else { return }
-        let style = e.style
-        var curve = reset || style.animation <= 0 ? nil : style.animationCurve ?? LoomCurve(kind: .timing("default"), duration: style.animation, delay: 0)
+        var curve = reset ? nil : painter.animations.curves(e.style).dress
         previous = now
         springEnd = .infinity
         if let timing = curve, case .spring = timing.kind {
