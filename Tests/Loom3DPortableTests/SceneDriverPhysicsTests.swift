@@ -93,6 +93,39 @@ final class SceneDriverPhysicsTests: XCTestCase {
         }
     }
 
+    func testFixedTimeIsIndependentOfHowStepsAreGroupedIntoFrames() throws {
+        func sample(_ frames: Int) throws -> [Double] {
+            var samples: [Double] = []
+            let driver = SceneDriver3D(trust: .app, handlers: ["fixedTick"]) { _, _ in }
+            let runtime = try attach("Scene3D(tickHz: 60) { Mesh(.box) }", to: driver)
+            let physics = try XCTUnwrap(driver.physics)
+            physics.fixedTick = { [weak physics, weak driver] in
+                guard let driver, let t = physics?.query("g3d.fixedTime", [], in: driver.scene).asDouble else { return }
+                samples.append(t)
+            }
+            for _ in 0..<frames { driver.advance(1.0 / Double(frames)) }
+            withExtendedLifetime(runtime) {}
+            XCTAssertEqual(samples.count, 60)
+            XCTAssertEqual(samples.last, 1)
+            return samples
+        }
+        let reference = try sample(60)
+        XCTAssertEqual(try sample(30), reference)
+        XCTAssertEqual(try sample(15), reference)
+    }
+
+    func testAnElementKeepsItsBodyWhenANewDriverPicksItUp() throws {
+        let runtime = LoomRuntime(document: try LoomCompiler.compile(drop), trust: .app)
+        do {
+            let driver = SceneDriver3D(trust: .app)
+            try sync(runtime, driver)
+            XCTAssertNotNil(driver.physics)
+        }
+        let replacement = SceneDriver3D(trust: .app)
+        try sync(runtime, replacement)
+        XCTAssertTrue(replacement.perform("g3d.push", [.string("ball"), .double(1), .double(0), .double(0)]))
+    }
+
     func testNoWorldUntilNeededAndNoSteppingWhilePaused() throws {
         let still = SceneDriver3D(trust: .app)
         _ = try attach("Scene3D { Mesh(.box) }", to: still)

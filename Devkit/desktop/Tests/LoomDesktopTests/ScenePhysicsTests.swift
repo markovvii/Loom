@@ -102,9 +102,29 @@ final class ScenePhysicsTests: XCTestCase {
             screen.frame(screen.size, scale: 1, time: Double(step) / 60)
         }
         XCTAssertEqual(screen.runtime.value(of: "ticks")?.asInt, 20)
-        XCTAssertGreaterThan(screen.runtime.value(of: "elapsed")?.asDouble ?? 0, 0)
+        XCTAssertEqual(screen.runtime.value(of: "elapsed")?.asDouble ?? 0, 20.0 / 60, accuracy: 0.001)
         XCTAssertGreaterThan(screen.runtime.value(of: "x")?.asDouble ?? 0, 0.7)
-        XCTAssertEqual(screen.runtime.value(of: "y")?.asDouble ?? 0, 1, accuracy: 0.02)
+        XCTAssertEqual(screen.runtime.value(of: "y")?.asDouble ?? 0, 1, accuracy: 0.001)
+    }
+
+    func testTheDocumentReceivesFixedTicksOnlyOnceWithBothKindsOfPhysics() throws {
+        let screen = try open("""
+        state elapsed = 0.0
+        state paused2d = false
+        on fixedTick(dt) { elapsed += dt }
+        VStack(spacing: 0) {
+            Physics(paused: paused2d) {
+                Circle().frame(width: 8, height: 8).body(.dynamic)
+            }.frame(width: 96, height: 48)
+            Scene3D(shadows: false) { Mesh(.box) }.frame(width: 96, height: 48)
+        }
+        """)
+        for (index, paused) in [false, true, false].enumerated() {
+            screen.runtime.set("paused2d", .bool(paused))
+            screen.frame(screen.size, scale: 1, time: screen.clock.advanced)
+            advance(screen, seconds: 1)
+            XCTAssertEqual(screen.runtime.value(of: "elapsed")?.asDouble ?? 0, Double(index + 1), accuracy: 0.02)
+        }
     }
 
     func testSpaceThrowsAPebbleInPebbleMill() throws {
