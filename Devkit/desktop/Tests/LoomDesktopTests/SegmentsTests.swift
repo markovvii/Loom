@@ -460,6 +460,33 @@ final class SegmentsTests: XCTestCase {
         XCTAssertEqual(try open("ZStack { Segments(titles: [\"One\"], selected: 0) }").segments.glassBackdrop, .null)
     }
 
+    func testVariableBlurUsesTheTintOnlyWithGlass() throws {
+        let requested = GlassSetting.requested, supported = GlassSetting.supported, reduced = GlassSetting.reducesTransparency
+        defer {
+            GlassSetting.requested = requested
+            GlassSetting.supported = supported
+            GlassSetting.reducesTransparency = reduced
+        }
+        GlassSetting.requested = .flat
+        let control = #"Segments(titles: ["One", "Two"], selected: 0)"#
+        let blur = #".backdrop(material: "variableBlur", fade: "top")"#
+        let tinted = ##".backdrop(material: "variableBlur", fade: "top", tint: "#5d8ce8")"##
+        func draw(_ modifiers: String) throws -> Data {
+            try shot("ZStack { \(control)\(modifiers) }")
+        }
+        let segments = try open("ZStack { \(control)\(tinted) }").segments
+        XCTAssertEqual(segments.glassBackdrop, .null)
+        XCTAssertEqual(try draw(tinted), try draw(blur))
+        XCTAssertEqual(try draw(tinted + ".rotation(10)"), try draw(".rotation(10)"))
+        GlassSetting.requested = .gpui
+        GlassSetting.supported = { true }
+        GlassSetting.reducesTransparency = false
+        XCTAssertTrue(LoomSegmentsGeometry.isTinted(segments.segmentBackdrop))
+        XCTAssertEqual(segments.glassBackdrop.fields?["material"]?.text, "glass")
+        GlassSetting.reducesTransparency = true
+        XCTAssertEqual(segments.glassBackdrop, .null)
+    }
+
     func testADisabledControlIsDimmed() throws {
         let segments = "ZStack { Segments(titles: [\"Off\", \"On\"], selected: 1)"
         let dimmed = try shot(segments + ".disabled(true) }")
