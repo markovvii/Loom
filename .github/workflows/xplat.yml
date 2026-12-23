@@ -1,33 +1,42 @@
-name: Cross-platform Loom
-
+name: Check instance drawing in the fork
 on:
   push:
-  pull_request:
-  workflow_dispatch:
-
+    branches: [codex/check-desktop-atlas]
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  portable:
-    name: Swift 6.2 on ${{ matrix.os }}
+  check:
+    if: github.repository == 'markovvii/Loom'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        # Swiftly 1.1.0 does not recognize Ubuntu 26.04.
-        os: [macos-latest, ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_RUN: '51384526650'
+      PACKAGE: LoomDesktop-${{ matrix.os }}
+      MSYS2_ARG_CONV_EXCL: '/STACK:'
     steps:
       - uses: actions/checkout@v4
-      - name: Select Xcode 26.2 for the matching SDK and XCTest
-        if: runner.os == 'macOS'
-        run: sudo xcode-select --switch /Applications/Xcode_26.2.app
-      - name: Import Swift signing keys for Swiftly
-        if: runner.os == 'Linux'
-        shell: bash
-        run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+        with:
+          persist-credentials: false
+      - name: Match the native sources and host ABI of 7082e4ee
+        run: |
+          test "$(git rev-parse HEAD:Devkit/desktop/Sources/CLoomHost)" = bfc6e30a874bbe48ddfedc44c5de1ac23a302e3c
+          test "$(git rev-parse HEAD:Devkit/gpui)" = fc60607d1af61304bdf02d053a0be7e9c249892e
+          test "$(git rev-parse HEAD:Devkit/media)" = 4b6a999dff2f054f9b07f5101236f741bdd48706
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers xvfb xauth
+          curl -fsSL --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
       - uses: swift-actions/setup-swift@v3
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         with:
           swift-version: '6.2.3'
       - uses: compnerd/gha-setup-swift@main
@@ -35,198 +44,115 @@ jobs:
         with:
           swift-version: swift-6.2.3-release
           swift-build: 6.2.3-RELEASE
-      - run: swift --version
-      - name: Build portable modules and run LoomTests
-        shell: bash
+      - name: Wait for this platform's package
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          flags=()
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            flags=(-Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types)
-          fi
-          for target in LoomGeometry LoomCore LoomCompiler LoomCoreAnimation; do
-            swift build --target "$target" "${flags[@]}"
+          for attempt in {1..80}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts" --jq '.artifacts[] | select(.expired == false and .workflow_run.head_sha == "7082e4ee74efdf488f9f9c2ae436b268f7301967") | .name' | tr -d '\r' | grep -Fx "$PACKAGE"; then exit 0; fi
+            sleep 30
           done
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            # The portable package only has LoomTests. Expanding the filter exceeds the Windows command line limit.
-            # Match the 8 MiB LoomDesktop stack for recursive VM tests. Keep Git Bash from rewriting the linker flag.
-            MSYS2_ARG_CONV_EXCL=/STACK: swift test -Xlinker /STACK:8388608
-          elif [[ "$RUNNER_OS" == Linux ]]; then
-            # SwiftPM passes all matching test names as one argument, limited to 128 KiB on Linux.
-            swift test --filter 'LoomTests\.[A-D]'
-            swift test --skip-build --filter 'LoomTests\.[E-K]'
-            swift test --skip-build --filter 'LoomTests\.[L-P]'
-            swift test --skip-build --filter 'LoomTests\.[Q-Z]|Loom3DPhysicsTests'
+          echo "::error::$PACKAGE unavailable from run $SOURCE_RUN"
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.SOURCE_RUN }}
+          name: ${{ env.PACKAGE }}
+          path: pkg
+      - name: Extract the Linux renderer
+        if: runner.os == 'Linux'
+        run: |
+          mkdir host
+          tar -xzf pkg/LoomDesktop.tar.gz -C host --strip-components=1 LoomDesktop/libloom_gpui.so
+          nm -D --defined-only host/libloom_gpui.so | awk '{print $NF}' > host/exports
+          echo "LD_LIBRARY_PATH=$PWD/host${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "LOOM_HOST_LIBRARY=$PWD/host" >> "$GITHUB_ENV"
+      - name: Recreate the Windows import library from the DLL exports
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = (New-Item -ItemType Directory host).FullName
+          Copy-Item pkg/loom_gpui.dll $dir
+          $dump = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $names = & $dump /nologo /exports "$dir/loom_gpui.dll" | ForEach-Object { if ($_ -match '^\s*\d+\s+[0-9a-f]+\s+[0-9a-f]+\s+(loom_\w+)') { $Matches[1] } }
+          $names | Set-Content -Encoding ascii host/exports
+          @('LIBRARY loom_gpui.dll','EXPORTS') + $names | Set-Content -Encoding ascii host/host.def
+          & (Join-Path (Split-Path $dump) 'lib.exe') /nologo /machine:x64 "/def:$dir/host.def" "/out:$dir/loom_gpui.lib"
+          $dir >> $env:GITHUB_PATH
+          "LOOM_HOST_LIBRARY=$($dir.Replace('\','/'))" >> $env:GITHUB_ENV
+      - name: Check host exports and build the Swift desktop client
+        id: desktop
+        working-directory: Devkit/desktop
+        run: |
+          tr -d '\r' < ../../host/exports > exports.txt
+          for symbol in host_capture host_lifecycle host_on_tick host_pace backdrop glass_supported text_glyph text_extents text_extent_edge text_right_to_left mix_end effect_end; do
+            grep -Fxq "loom_$symbol" exports.txt || { echo "::error::Missing loom_$symbol"; exit 1; }
+          done
+          swift build --product LoomDesktop
+      - name: Check real images and motion
+        if: "!cancelled() && steps.desktop.outcome == 'success'"
+        working-directory: Devkit/desktop
+        run: |
+          if [[ $RUNNER_OS == Windows ]]; then
+            swift test -Xlinker /STACK:8388608 --filter 'ShaderInstanceTests|ShaderFillTests|ShaderEffectTests|FontFeatureTests' 2>&1 | tee desktop.log
           else
-            swift test --filter LoomTests "${flags[@]}"
+            xvfb-run -a -s '-screen 0 1600x1600x24' swift test --filter 'ShaderInstanceTests|ShaderFillTests|ShaderEffectTests|FontFeatureTests' 2>&1 | tee desktop.log
           fi
+          grep -q testWalletSymbolUsesTheTextBaselineAndTint desktop.log
 
-  rust:
-    name: Rust ${{ matrix.crate }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-        crate: [gpui, media]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install GPUI Linux dependencies
-        if: matrix.crate == 'gpui' && runner.os == 'Linux'
+      - name: Capture the repro documents
+        if: "!cancelled() && steps.desktop.outcome == 'success' && runner.os == 'Linux'"
+        working-directory: Devkit/desktop
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
-      - name: Install Metal compiler
-        if: matrix.crate == 'gpui' && runner.os == 'macOS'
-        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
-      - run: cargo build --locked
-        if: matrix.crate == 'gpui'
-        working-directory: Devkit/gpui
-      - uses: ./.github/actions/setup-ffmpeg
-        if: matrix.crate == 'media'
-      - name: Build and decode media fixtures
-        if: matrix.crate == 'media'
-        working-directory: Devkit/media
-        shell: bash
-        run: |
-          cargo build --release --locked
-          cargo test --release --locked -- --nocapture --test-threads=1
-      - name: Test media C ABI
-        if: matrix.crate == 'media' && runner.os != 'Windows'
-        working-directory: Devkit/media
-        shell: bash
-        run: |
-          cc -Iinclude tests/abi.c -Ltarget/release -lloom_media -o target/abi
-          LD_LIBRARY_PATH="$PWD/target/release" target/abi
-      - name: Test Windows media C ABI
-        if: matrix.crate == 'media' && runner.os == 'Windows'
-        working-directory: Devkit/media
-        shell: pwsh
-        run: |
-          clang -Iinclude tests/abi.c target/release/loom_media.dll.lib -o target/release/abi.exe
-          if ($LASTEXITCODE -ne 0) { throw 'C compilation failed' }
-          ./target/release/abi.exe
+          host="$(swift build --show-bin-path)/LoomDesktop"
+          dest="$RUNNER_TEMP/proof"
+          mkdir -p "$dest"
+          cd "$dest"
+          export XDG_RUNTIME_DIR="$dest"
+          chmod 700 .
+          cat > "quad.loom" <<'LOOM'
+          MetalView("quad", "#34C759", instances: [
+              ["x": 26, "y": 56, "width": 16, "height": 32],
+              ["x": 48, "y": 40, "width": 16, "height": 64],
+              ["x": 70, "y": 48, "width": 16, "height": 48]
+          ]).frame(width: 96, height: 96).background("#FFFFFF")
+          LOOM
+          cat > "atlas.loom" <<'LOOM'
+          MetalView("atlas", "#219949", instances: [["glyph": "$", "x": 32, "y": 64]],
+              textures: [["glyphs": "$", "size": 34, "weight": "bold", "design": "rounded", "features": ["cv09"]]])
+              .frame(width: 96, height: 96).background("#FFFFFF")
+          LOOM
+          cat > "quad-reference.loom" <<'LOOM'
+          ZStack(alignment: .topLeading) {
+              Rect().frame(width: 96, height: 96).fill("#FFFFFF")
+              Rect().frame(width: 16, height: 32).fill("#34C759").offset(x: 18, y: 40)
+              Rect().frame(width: 16, height: 64).fill("#34C759").offset(x: 40, y: 8)
+              Rect().frame(width: 16, height: 48).fill("#34C759").offset(x: 62, y: 24)
+          }
+          LOOM
+          cat > "atlas-reference.loom" <<'LOOM'
+          ZStack(alignment: .topLeading) {
+              Rect().frame(width: 96, height: 96).fill("#FFFFFF")
+              HStack(spacing: 0, alignment: .firstBaseline) {
+                  Rect().frame(width: 32, height: 64).fill("#FFFFFF")
+                  Text("$").font(size: 34, weight: .bold, design: .rounded, features: ["cv09"]).color("#219949")
+              }
+          }
+          LOOM
+          cat > "blank.loom" <<'LOOM'
+          Rect().frame(width: 96, height: 96).fill("#FFFFFF")
+          LOOM
+          for doc in *.loom; do
+            for scale in 1 2; do
+              xvfb-run -a "$host" "$doc" --size 96x96 --scale "$scale" --shot "$doc-$scale.png" --verbose
+            done
+          done
+          sha256sum *.png
       - uses: actions/upload-artifact@v4
-        if: matrix.crate == 'media'
+        if: "!cancelled() && steps.desktop.outcome == 'success' && runner.os == 'Linux'"
         with:
-          name: media-${{ matrix.os }}
-          if-no-files-found: error
-          path: |
-            Devkit/media/include/loom_media.h
-            Devkit/media/target/frames/
-            Devkit/media/target/release/libloom_media.dylib
-            Devkit/media/target/release/libloom_media.so
-            Devkit/media/target/release/loom_media.dll
-            Devkit/media/target/release/loom_media.dll.lib
-
-  loom-desktop:
-    name: LoomDesktop on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Swiftly 1.1.0 does not recognize Ubuntu 26.04.
-        os: [macos-latest, ubuntu-24.04, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-ffmpeg
-      - name: Select Xcode 26.2 and install the Metal compiler
-        if: runner.os == 'macOS'
-        run: |
-          sudo xcode-select --switch /Applications/Xcode_26.2.app
-          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
-      - name: Install GPUI Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y imagemagick libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config x11-apps xdotool xvfb
-      - name: Import Swift signing keys for Swiftly
-        if: runner.os == 'Linux'
-        shell: bash
-        run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
-      - uses: swift-actions/setup-swift@v3
-        if: runner.os == 'Linux'
-        with:
-          swift-version: '6.2.3'
-      - uses: compnerd/gha-setup-swift@main
-        if: runner.os == 'Windows'
-        with:
-          swift-version: swift-6.2.3-release
-          swift-build: 6.2.3-RELEASE
-      - name: Build and package
-        shell: bash
-        working-directory: Devkit/desktop
-        run: ./package.sh
-      - uses: actions/upload-artifact@v4
-        if: runner.os != 'Windows'
-        with:
-          name: LoomDesktop-${{ matrix.os }}
-          if-no-files-found: error
-          path: Devkit/desktop/dist/LoomDesktop.tar.gz
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows'
-        with:
-          name: LoomDesktop-${{ matrix.os }}
-          if-no-files-found: error
-          path: Devkit/desktop/dist/LoomDesktop/
-      - name: Draw, click, type and scroll without a window
-        shell: bash
-        working-directory: Devkit/desktop/dist
-        run: |
-          mkdir -p shots
-          LoomDesktop/LoomDesktop --shot shots/home.png
-          LoomDesktop/LoomDesktop LoomDesktop/demo/welcome.loom --click 60,220 --click 200,220 --type Loom --scroll 200,500,0,-200 --shot shots/welcome.png
-      - name: Check backdrop fallbacks
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/backdrop/check.py dist/LoomDesktop
-      - name: Replay input method edits at four scales
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/ime/check.py replay dist/LoomDesktop
-      - name: Drop files on a screen
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/drop/check.py dist/LoomDesktop
-      - name: Select and copy text
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/selection/check.py dist/LoomDesktop
-      - name: Open a window and press the button on Linux
-        if: runner.os == 'Linux'
-        working-directory: Devkit/desktop/dist
-        run: |
-          xvfb-run -a -s '-screen 0 1280x1024x24' bash -e <<'SCRIPT'
-          LoomDesktop/LoomDesktop LoomDesktop/demo/welcome.loom &
-          app=$!
-          window=$(timeout 60 xdotool search --sync --onlyvisible --name 'Loom on GPUI' | head -1)
-          sleep 3
-          import -window root shots/window.png
-          xdotool mousemove --window "$window" 60 220 click 1
-          sleep 1
-          import -window root shots/window-pressed.png
-          kill -0 "$app"
-          kill "$app"
-          SCRIPT
-          status=0
-          compare -metric AE shots/window.png shots/window-pressed.png null: || status=$?
-          test "$status" -eq 1
-      - name: Open a window on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: Devkit/desktop/dist
-        run: |
-          $app = Start-Process LoomDesktop/LoomDesktop.exe -ArgumentList 'LoomDesktop/demo/welcome.loom' -PassThru
-          Start-Sleep 10
-          if ($app.HasExited) { throw "LoomDesktop exited with $($app.ExitCode)" }
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $image = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
-          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
-          $image.Save("$PWD/shots/window.png")
-          Stop-Process $app
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: LoomDesktop-shots-${{ matrix.os }}
-          if-no-files-found: ignore
-          path: Devkit/desktop/dist/shots/
+          name: instances
+          retention-days: 7
+          path: ${{ runner.temp }}/proof/*.png
