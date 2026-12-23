@@ -173,6 +173,22 @@ final class SceneDriverEmitterTests: XCTestCase {
         XCTAssertEqual(result.z, 255)
     }
 
+    func testLinearEmittersAverageLightAtTheEdgeOfASprite() throws {
+        for linear in [false, true] {
+            let stage = try Stage("""
+            Emitter3D(image: "spark", rate: 2, life: 3, velocity: 0, size: 0.4375, warmUp: 0.6)
+            """, linear: linear)
+            stage.sprites["spark"] = try spark()
+            XCTAssertTrue(stage.draw())
+            XCTAssertEqual(stage.pixel(57), red)
+            let edge = stage.pixel(58)
+            XCTAssertEqual(Int(edge.x), linear ? 188 : 128, accuracy: 1)
+            XCTAssertEqual(Int(edge.z), linear ? 188 : 128, accuracy: 1)
+            XCTAssertEqual(edge.w, 255)
+            XCTAssertEqual(stage.pixel(59), blue)
+        }
+    }
+
     func testOnlyAlphaBlendingAttenuatesTheBackground() throws {
         let stage = try Stage("""
         Emitter3D(image: "spark", rate: 2, life: 3, velocity: 0, size: 0.5, warmUp: 0.6, blend: .alpha).position([-1, 0, 0])

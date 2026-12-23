@@ -63,11 +63,23 @@ struct RasterSpriteBrush3D {
         return emission.sprite.sample(uv, extra: emission.extra, color: emission.color, level: level, linear: emission.linear)
     }
 
+    private static let decoded: [Float] = (0...255).map { SceneLight3D.linear(Float($0) / 255) }
+
+    static func resolveLinear(_ a: SIMD4<UInt8>, _ b: SIMD4<UInt8>, _ c: SIMD4<UInt8>, _ d: SIMD4<UInt8>) -> SIMD4<UInt8> {
+        if a == b && b == c && c == d { return a }
+        func channel(_ i: Int) -> UInt8 {
+            let sum = decoded[Int(a[i])] + decoded[Int(b[i])] + decoded[Int(c[i])] + decoded[Int(d[i])]
+            return UInt8(SceneSprite3D.encoded(sum * 0.25) * 255 + 0.5)
+        }
+        let alpha = (Int(a.w) + Int(b.w) + Int(c.w) + Int(d.w) + 2) / 4
+        return SIMD4(channel(0), channel(1), channel(2), UInt8(alpha))
+    }
+
     func blend(_ source: F4, over target: SIMD4<UInt8>) -> SIMD4<UInt8> {
         let scale = emission.additive ? 1 : 1 - source.w
         if emission.linear {
             func channel(_ s: Float, _ d: UInt8) -> UInt8 {
-                let light = s + SceneLight3D.linear(Float(d) / 255) * scale
+                let light = s + Self.decoded[Int(d)] * scale
                 return UInt8(min(1, SceneSprite3D.encoded(light)) * 255 + 0.5)
             }
             return SIMD4(channel(source.x, target.x), channel(source.y, target.y), channel(source.z, target.z),

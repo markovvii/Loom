@@ -266,10 +266,17 @@ final class RasterLane3D {
                 }
             }
         }
-        for i in stride(from: 0, to: count * 4, by: 4) {
-            var sum = SIMD4<UInt32>(repeating: 2)
-            for s in 0..<4 { sum &+= SIMD4(truncatingIfNeeded: samples[i + s]) }
-            put(SIMD4(truncatingIfNeeded: sum &>> 2), &pixels, start + i)
+        if frame.emissions.first?.linear == true {
+            for i in stride(from: 0, to: count * 4, by: 4) {
+                let pixel = RasterSpriteBrush3D.resolveLinear(samples[i], samples[i + 1], samples[i + 2], samples[i + 3])
+                put(pixel, &pixels, start + i)
+            }
+        } else {
+            for i in stride(from: 0, to: count * 4, by: 4) {
+                var sum = SIMD4<UInt32>(repeating: 2)
+                for s in 0..<4 { sum &+= SIMD4(truncatingIfNeeded: samples[i + s]) }
+                put(SIMD4(truncatingIfNeeded: sum &>> 2), &pixels, start + i)
+            }
         }
     }
 
