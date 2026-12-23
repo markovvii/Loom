@@ -3,10 +3,9 @@ import AVFoundation
 import VideoToolbox
 
 struct GPUIVideoFrame {
-    let buffer: AnyObject
     let image: CGImage
     let gravity: LoomGravity
-    var drawn: CGImage?
+    let drawn: CGImage?
 }
 
 final class GPUIVideoFrames {
@@ -17,32 +16,20 @@ final class GPUIVideoFrames {
     }
     static var displayed: (CALayer) -> (buffer: AnyObject, image: () -> CGImage?, gravity: LoomGravity)? = GPUIVideoFrames.sampleBufferFrame
 
-    private var shown: [ObjectIdentifier: GPUIVideoFrame] = [:]
-    private var next: [ObjectIdentifier: GPUIVideoFrame] = [:]
+    private var cache = LoomVideoFrameCache<CGImage>()
 
     func beginFrame() {
-        swap(&shown, &next)
-        next.removeAll(keepingCapacity: true)
+        cache.beginFrame()
     }
 
     func frame(of layer: CALayer) -> GPUIVideoFrame? {
-        let id = ObjectIdentifier(layer)
-        guard let current = Self.displayed(layer) else { return nil }
-        if let known = shown[id], known.buffer === current.buffer {
-            next[id] = known
-            return known
-        }
-        guard let image = current.image() else {
-            if let known = shown[id] { next[id] = known }
-            return shown[id]
-        }
-        let made = GPUIVideoFrame(buffer: current.buffer, image: image, gravity: current.gravity, drawn: shown[id]?.drawn)
-        next[id] = made
-        return made
+        guard let current = Self.displayed(layer),
+              let frame = cache.frame(for: layer, buffer: current.buffer, image: current.image) else { return nil }
+        return GPUIVideoFrame(image: frame.image, gravity: current.gravity, drawn: frame.drawn)
     }
 
     func drew(_ image: CGImage, of layer: CALayer) {
-        next[ObjectIdentifier(layer)]?.drawn = image
+        cache.drew(image, for: layer)
     }
 
     private static func sampleBufferFrame(_ layer: CALayer) -> (buffer: AnyObject, image: () -> CGImage?, gravity: LoomGravity)? {
