@@ -2,6 +2,8 @@ import Foundation
 import LoomCore
 
 final class ShaderInstances {
+    private var link: ElementLink?
+    private var turn = 0
     private var stamp: UInt32?
     private var trusted = false
     private var targets: [LoomShaderInstanceSpec] = []
@@ -29,7 +31,10 @@ final class ShaderInstances {
     }
 
     private func update(_ e: Element, _ fields: LoomRecord, _ painter: Painter) {
-        let now = painter.animations.local(e, painter.time), changed = trusted != painter.trusted
+        let now = painter.animations.local(e, painter.time)
+        let follows = link === e.link && (turn == painter.turn || turn &+ 1 == painter.turn)
+        turn = painter.turn
+        let changed = !follows || trusted != painter.trusted
         let reset = changed || painter.reducesMotion
         if !reset, motion.isMoving, now > previous {
             if now >= springEnd { motion.retarget(old: [], new: targets, curve: nil) }
@@ -37,6 +42,7 @@ final class ShaderInstances {
             previous = now
         }
         guard stamp != e.styleStamp || changed || reset && motion.isMoving else { return }
+        link = e.link
         stamp = e.styleStamp
         trusted = painter.trusted
         let items = instances(fields)
