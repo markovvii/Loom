@@ -6,15 +6,19 @@ import XCTest
 final class ShaderInstanceTests: XCTestCase {
     private let blank = ##"Rect().frame(width: 96, height: 96).fill("#FFFFFF")"##
 
-    private func shot(_ body: String, scale: Int = 1, state: [String: Value] = [:]) throws -> Data {
+    private func shot(_ body: String, scale: Int = 1, state: [String: Value] = [:], changes: [LoomTrust] = []) throws -> Data {
         let screen = try Screen(document: LoomCompiler.compile(body), title: "", size: CGSize(width: 96, height: 96), state: state)
-        return try shot(screen, scale: scale)
-    }
-
-    private func shot(_ screen: Screen, scale: Int = 1) throws -> Data {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: file) }
-        XCTAssertTrue(try Desktop.run(screen, Options(["instances.loom", "--scale", "\(scale)", "--shot", file.path])))
+        let pause = Desktop.pause, ahead = Desktop.ahead
+        defer { Desktop.pause = pause; Desktop.ahead = ahead }
+        var pending = changes.makeIterator()
+        Desktop.pause = { _ in
+            if let trust = pending.next() { screen.runtime.trust = trust }
+        }
+        let steps = changes.flatMap { _ in ["--wait", "0"] }
+        XCTAssertTrue(try Desktop.run(screen, Options(["instances.loom", "--scale", "\(scale)", "--shot", file.path] + steps)))
+        XCTAssertNil(pending.next())
         return try Data(contentsOf: file)
     }
 
@@ -93,13 +97,10 @@ final class ShaderInstanceTests: XCTestCase {
             #"MetalView("atlas", "red", instances: [["glyph": "$", "x": 32, "y": 64]], textures: [["glyphs": "$", "size": 34]])"#,
         ] {
             let source = "state bars = []\n" + body + ##".frame(width: 96, height: 96).background("#FFFFFF")"##
-            let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: CGSize(width: 96, height: 96), state: state)
-            let painted = try shot(screen)
+            let painted = try shot(source, state: state)
             XCTAssertNotEqual(painted, empty)
-            screen.runtime.trust = .untrusted
-            XCTAssertEqual(try shot(screen), empty)
-            screen.runtime.trust = .app
-            XCTAssertEqual(try shot(screen), painted)
+            XCTAssertEqual(try shot(source, state: state, changes: [.untrusted]), empty)
+            XCTAssertEqual(try shot(source, state: state, changes: [.untrusted, .app]), painted)
         }
     }
 
