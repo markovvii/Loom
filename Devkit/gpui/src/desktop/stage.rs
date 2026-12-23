@@ -1756,13 +1756,22 @@ mod speck_tests {
         loom_quad(0., 0., 80., 60., 0., 0., 0., 0., 0x1c2733ff, 0., 0);
         record();
         loom_quad(30., 6., 20., 12., 0., 0., 0., 0., 0x3390ec80, 0., 0);
-        let scene = end();
+        shot(end)
+    }
+
+    fn shot(stage: impl FnOnce() -> Scene) -> Vec<u8> {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::current_text_system(),
             Arc::new(()),
             gpui_platform::current_headless_renderer,
         );
-        let window = cx.open_window(size(px(80.), px(60.)), |_, cx| cx.new(|_| Shown(scene))).unwrap();
+        let window = cx
+            .open_window(size(px(80.), px(60.)), |window, cx| {
+                text::install(window.text_system().clone());
+                let scene = stage();
+                cx.new(|_| Shown(scene))
+            })
+            .unwrap();
         cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
         cx.capture_screenshot(window.into()).unwrap().into_bytes()
     }
@@ -1785,6 +1794,33 @@ mod speck_tests {
             i = end;
         }
         assert_eq!(runs, vec![(0..2, a), (2..5, b), (5..6, a)]);
+    }
+
+    #[test]
+    fn a_zoom_ends_with_a_frame_of_the_exact_size() {
+        let last = |scales: &[f32], single: bool| {
+            shot(|| {
+                text::reset();
+                reset();
+                text::loom_text_begin();
+                text::loom_text_span(c"Zoom".into(), c".SystemUIFont".into(), 20., 400., 0, 0xffffffff, 0., 0.);
+                text::loom_text_line(0, u32::MAX, false, 0, 0);
+                let id = text::loom_text_end();
+                if single {
+                    expect_single_frame();
+                }
+                let frames = scales.iter().map(|&scale| {
+                    begin(rect(0., 0., 80., 60.), 1.);
+                    loom_text_paint(id, 0, 4., 40., scale, 1., false, 0);
+                    end()
+                });
+                frames.last().unwrap()
+            })
+        };
+        let exact = last(&[0.9345], true);
+        assert!(last(&[0.9, 0.9345], false) != exact);
+        assert!(last(&[0.9, 0.9345, 0.9345], false) == exact);
+        text::reset();
     }
 
     #[test]

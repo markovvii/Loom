@@ -44,6 +44,26 @@ public enum LoomImageSampling: String {
         }
     }
 
+    public static func nearest(pixels: [UInt8], width: Int, height: Int, to targetWidth: Int, height targetHeight: Int) -> (pixels: [UInt8], width: Int)? {
+        guard width > 0, height > 0, targetWidth > 0, targetHeight > 0, pixels.count == width * height * 4,
+              targetWidth <= Self.pixelLimit / 4 / targetHeight else { return nil }
+        var made = [UInt8](repeating: 0, count: targetWidth * targetHeight * 4)
+        let columns = (0..<targetWidth).map { min(width - 1, (2 * $0 + 1) * width / (2 * targetWidth)) }
+        for y in 0..<targetHeight {
+            let sourceRow = min(height - 1, (2 * y + 1) * height / (2 * targetHeight)) * width
+            let destinationRow = y * targetWidth
+            for x in 0..<targetWidth {
+                let source = (sourceRow + columns[x]) * 4
+                let destination = (destinationRow + x) * 4
+                made[destination] = pixels[source]
+                made[destination + 1] = pixels[source + 1]
+                made[destination + 2] = pixels[source + 2]
+                made[destination + 3] = pixels[source + 3]
+            }
+        }
+        return (made, targetWidth)
+    }
+
     private static func enlarged(_ pixels: [UInt8], _ width: Int, _ height: Int, _ factor: Int) -> [UInt8] {
         var made: [UInt8] = []
         made.reserveCapacity(pixels.count * factor * factor)

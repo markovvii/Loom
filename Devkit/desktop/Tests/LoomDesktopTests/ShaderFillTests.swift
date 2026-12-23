@@ -251,4 +251,73 @@ final class ShaderFillTests: XCTestCase {
         XCTAssertEqual(hostile.opacity(1, 1), 0)
         XCTAssertEqual(try blob([.null, .list([.int(0), .int(-5)])]).outlines(in: .zero, at: 0)[0].count, 48)
     }
+
+    private func render(_ source: String, width: Int, height: Int) throws -> TestPNG.Picture {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let page = folder.appendingPathComponent("shader.loom"), picture = folder.appendingPathComponent("shader.png")
+        try Data(source.utf8).write(to: page)
+        let options = try Options([page.path, "--size", "\(width)x\(height)", "--scale", "1", "--wait", "0", "--shot", picture.path])
+        XCTAssertTrue(try Desktop.run(Screen(options), options))
+        return try XCTUnwrap(TestPNG.decode(try Data(contentsOf: picture)))
+    }
+
+    func testGradientRotatesAndMirrorsWithItsView() throws {
+        let rotated = try render("""
+        ZStack {
+            MetalView("gradient", "#ff3b30", "#007aff", 90).frame(width: 100, height: 100).rotation(45)
+        }.frame(width: 150, height: 150).background("#FFFFFF")
+        """, width: 150, height: 150)
+        let outer = rotated.rgb(20, 20), topTip = rotated.rgb(75, 15)
+        XCTAssertEqual(outer.r, 255)
+        XCTAssertEqual(outer.g, 255)
+        XCTAssertEqual(outer.b, 255)
+        XCTAssertGreaterThan(topTip.r, 180)
+        XCTAssertLessThan(topTip.g, 120)
+
+        let mirrored = try render("""
+        ZStack {
+            MetalView("gradient", "#ff3b30", "#007aff", 90).frame(width: 130, height: 90).cornerRadius(topLeading: 40).scaleX(-1)
+        }.frame(width: 150, height: 150).background("#FFFFFF")
+        """, width: 150, height: 150)
+        let left = mirrored.rgb(20, 75), right = mirrored.rgb(130, 75), topRight = mirrored.rgb(135, 35)
+        XCTAssertGreaterThan(left.b, left.r + 100)
+        XCTAssertGreaterThan(right.r, right.b + 100)
+        XCTAssertEqual(topRight.r, 255)
+        XCTAssertEqual(topRight.g, 255)
+        XCTAssertEqual(topRight.b, 255)
+    }
+
+    func testShaderFillsClipToARoundedParent() throws {
+        let reference = try render("""
+        ZStack {
+            ZStack {
+                Rect().fill("#000000").frame(width: 150, height: 90)
+            }.frame(width: 150, height: 110).background("#d8dce3").cornerRadius(40).clip()
+        }.frame(width: 200, height: 200).background("#FFFFFF")
+        """, width: 200, height: 200)
+        for fill in [
+            ##"MetalView("gradient", "#ff3b30", "#007aff", 90).frame(width: 150, height: 90).cornerRadius(10)"##,
+            ##"MetalView("aurora").frame(width: 150, height: 90).cornerRadius(10)"##,
+            ##"MetalView("meshGradient").frame(width: 150, height: 90).cornerRadius(10)"##,
+        ] {
+            let rendered = try render("""
+            ZStack {
+                ZStack {
+                    \(fill)
+                }.frame(width: 150, height: 110).background("#d8dce3").cornerRadius(40).clip()
+            }.frame(width: 200, height: 200).background("#FFFFFF")
+            """, width: 200, height: 200)
+            var leaked = 0
+            for y in 0..<200 {
+                for x in 0..<200 {
+                    let ref = reference.rgb(x, y), got = rendered.rgb(x, y)
+                    if ref == (255, 255, 255), got != (255, 255, 255) { leaked += 1 }
+                }
+            }
+            XCTAssertEqual(leaked, 0, fill)
+            XCTAssertFalse(rendered.rgb(40, 58) == (216, 220, 227), fill)
+        }
+    }
 }

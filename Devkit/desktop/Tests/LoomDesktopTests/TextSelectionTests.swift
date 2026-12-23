@@ -1,4 +1,5 @@
 @testable import LoomDesktop
+import LoomCore
 import LoomCompiler
 import XCTest
 
@@ -79,5 +80,54 @@ final class TextSelectionTests: XCTestCase {
                 XCTAssertEqual(try shot(colors, active: false, dark: dark), try shot("\"selection\": \"#aaaaaa\"", dark: dark))
             }
         }
+    }
+
+    func testSelectionShapeSegmentsCoverAllLineLayouts() {
+        let single = LoomSelectionShapeModel.segments([CGRect(x: 10, y: 10, width: 80, height: 20)], radius: 5)
+        XCTAssertEqual(single.filter { if case .arc = $0 { return true }; return false }.count, 4)
+
+        let multi = LoomSelectionShapeModel.segments([
+            CGRect(x: 10, y: 10, width: 120, height: 20),
+            CGRect(x: 10, y: 34, width: 60, height: 20),
+        ], radius: 5)
+        XCTAssertEqual(multi.filter { if case .close = $0 { return true }; return false }.count, 1)
+        XCTAssertEqual(multi.filter { if case .arc = $0 { return true }; return false }.count, 6)
+
+        let apart = LoomSelectionShapeModel.segments([
+            CGRect(x: 10, y: 10, width: 80, height: 20),
+            CGRect(x: 10, y: 60, width: 80, height: 20),
+        ], radius: 5)
+        XCTAssertEqual(apart.filter { if case .close = $0 { return true }; return false }.count, 2)
+
+        let rtl = LoomSelectionShapeModel.segments([
+            CGRect(x: 40, y: 10, width: 100, height: 20),
+            CGRect(x: 80, y: 34, width: 60, height: 20),
+        ], radius: 5)
+        XCTAssertEqual(rtl.filter { if case .close = $0 { return true }; return false }.count, 1)
+    }
+
+    func testMultiLineSelectedTextFillsOneRoundedShapeAcrossLineGap() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let theme = folder.appendingPathComponent("theme.json"), page = folder.appendingPathComponent("page.loom"), image = folder.appendingPathComponent("page.png")
+        try Data(##"{"Mine": {"isDark": false, "fonts": {}, "colors": {"text": "#000000", "selection": "#ff0000"}}}"##.utf8).write(to: theme)
+        try Data(##"Text("First line of text\nSecond").fontSize(20).lineHeight(1.6).selectable().frame(width: 240, height: 80).background("#ffffff")"##.utf8).write(to: page)
+        let options = try Options([page.path, "--theme", theme.path + ":Mine", "--size", "240x80", "--scale", "1", "--select", "4,16,100,60,1", "--shot", image.path])
+        let screen = try Screen(options)
+        XCTAssertTrue(try Desktop.run(screen, options))
+        let rects = screen.type.placed(screen.runtime.root).rects(try XCTUnwrap(screen.painter.selection).range)
+        guard rects.count == 2 else { return XCTFail("expected 2 selection rects, got \(rects.count): \(rects), text=\(screen.selectedText ?? "nil")") }
+        XCTAssertGreaterThan(rects[1].minY - rects[0].maxY, 2)
+        let decoded = try XCTUnwrap(TestPNG.decode(try Data(contentsOf: image)))
+        let gapY = Int(((rects[0].maxY + rects[1].minY) / 2).rounded())
+        let gapX = Int((rects[0].minX + 10).rounded())
+        let gap = decoded.rgb(gapX, gapY)
+        XCTAssertGreaterThan(gap.r, 200)
+        XCTAssertLessThan(gap.g, 40)
+        XCTAssertLessThan(gap.b, 40)
+        let corner = decoded.rgb(Int(rects[0].minX.rounded(.down)), Int(rects[0].minY.rounded(.down)))
+        XCTAssertGreaterThan(corner.g, 200)
+        XCTAssertGreaterThan(corner.b, 200)
     }
 }

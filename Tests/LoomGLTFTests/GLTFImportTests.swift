@@ -106,6 +106,34 @@ final class GLTFImportTests: XCTestCase {
         XCTAssertEqual(resolutions, 2)
     }
 
+    func testTextureAlphaIsIgnoredUnlessTheMaterialUsesIt() throws {
+        let png = Data(try XCTUnwrap(LoomPortablePNG.encodeRGBA(width: 2, height: 1, pixels: [200, 100, 50, 0, 40, 80, 160, 128])))
+        let webp = try XCTUnwrap(Data(base64Encoded: "UklGRiIAAABXRUJQVlA4TBYAAAAvAQAAEA9wMvaDIV/GbQBDGhWI6H8A"))
+        for (name, image) in [("png", png), ("webp", webp)] {
+            var w = triangleWriter()
+            let texture = w.image(png: image)
+            let look: [String: Any] = ["baseColorTexture": ["index": texture], "metallicRoughnessTexture": ["index": texture]]
+            w.materials = [["pbrMetallicRoughness": look], ["pbrMetallicRoughness": look, "alphaMode": "OPAQUE"], ["pbrMetallicRoughness": look, "alphaMode": "MASK"]]
+            let primitive = try XCTUnwrap((w.meshes[0]["primitives"] as? [[String: Any]])?.first)
+            w.meshes[0]["primitives"] = w.materials.indices.map { primitive.merging(["material": $0]) { $1 } }
+            let payload = try GLTFImporter.payload(from: w.glb())
+            XCTAssertEqual(payload.materials.map(\.texture), [0, 0, 1], name)
+            XCTAssertEqual(payload.textures.map { Array($0.pixels) }, [[200, 100, 50, 255, 40, 80, 160, 255], [0, 0, 0, 0, 20, 40, 80, 128]], name)
+            XCTAssertEqual(payload.materials[0].roughness, 90 / 255.0, accuracy: 0.003, name)
+            XCTAssertEqual(payload.materials[0].metalness, 105 / 255.0, accuracy: 0.003, name)
+        }
+    }
+
+    func testOpaqueAndMaskedMaterialsShareATextureWithoutAlpha() throws {
+        var w = triangleWriter()
+        let texture = w.image(png: Data(try XCTUnwrap(LoomPortablePNG.encodeRGBA(width: 1, height: 1, pixels: [200, 100, 50, 255]))))
+        let look = ["baseColorTexture": ["index": texture]]
+        w.materials = [["pbrMetallicRoughness": look, "alphaMode": "BLEND"], ["pbrMetallicRoughness": look]]
+        let payload = try GLTFImporter.payload(from: w.glb())
+        XCTAssertEqual(payload.materials.prefix(2).map(\.texture), [0, 0])
+        XCTAssertEqual(payload.textures.count, 1)
+    }
+
     func testMaterialNamesReachThePayload() throws {
         var w = triangleWriter()
         w.materials = [["name": "Scarf.002"], ["name": "bad/name"]]

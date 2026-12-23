@@ -1,5 +1,5 @@
 import LoomCompiler
-import LoomCore
+@testable import LoomCore
 import XCTest
 
 final class LayoutSessionTests: XCTestCase {
@@ -837,6 +837,52 @@ final class LayoutSessionTests: XCTestCase {
         session.runtime.set("title", .int(70))
         _ = session.layout(in: Self.chatSize)
         XCTAssertEqual(visibleRows(scroll).filter { $0.key != "61" }.mapValues(\.minY), before.filter { $0.key != "61" }.mapValues(\.minY))
+    }
+
+    func testGridAnchorFollowsTheFirstColumnAcrossASectionBoundary() throws {
+        let session = try makeSession("""
+        state above = 100
+        state title = 30
+        state photos = []
+        ScrollView { VStack(spacing: 0) {
+            Rect().frame(height: above)
+            LazyGrid(columns: 3, spacing: 0, rowSpacing: 0, cellHeight: 50) {
+                for m in photos key m.id {
+                    Text(m.text).frame(width: 10, height: m.id == 60 ? title : m.id % 60 == 0 ? 30 : 50)
+                        .id(str(m.id)).section(m.id % 60 == 0)
+                }
+            }
+        } }
+        """, ["photos": .list(Self.messages(240))])
+        let scroll = try scrolled(session, to: 1_085)
+        let grid = try XCTUnwrap(session.runtime.lazyForEaches.first)
+        var sections = GridSectionCursor(try XCTUnwrap(grid.sectionRows))
+        let columns = try XCTUnwrap(grid.gridGeometry).columns
+        let indices = [58, 59, 60, 61, 63, 58, 60, 62]
+        XCTAssertEqual(indices.map { sections.column($0, columns: columns) },
+                       indices.map { grid.gridColumn($0) })
+        let beforeBoundary = visibleRows(scroll)
+        XCTAssertEqual(try XCTUnwrap(beforeBoundary["58"]).minY, -5)
+        XCTAssertEqual(try XCTUnwrap(beforeBoundary["59"]).minY, -5)
+
+        session.runtime.set("above", .int(120))
+        _ = session.layout(in: Self.chatSize)
+        XCTAssertEqual(scroll.scrollOffset.y, 1_105)
+        XCTAssertEqual(visibleRows(scroll), beforeBoundary)
+
+        _ = try scrolled(session, to: 1_160)
+        let afterBoundary = visibleRows(scroll)
+        XCTAssertNil(afterBoundary["58"])
+        XCTAssertEqual(try XCTUnwrap(afterBoundary["60"]).minY, -10)
+        XCTAssertEqual(try XCTUnwrap(afterBoundary["61"]).minY, 20)
+
+        session.runtime.set("above", .int(150))
+        session.runtime.set("title", .int(70))
+        _ = session.layout(in: Self.chatSize)
+        XCTAssertEqual(scroll.scrollOffset.y, 1_230)
+        let updated = visibleRows(scroll)
+        XCTAssertEqual(try XCTUnwrap(updated["60"]).minY, -50)
+        XCTAssertEqual(updated.filter { $0.key != "60" }, afterBoundary.filter { $0.key != "60" })
     }
 
     func testAGridScrolledToItsTopIsPushedDownByAHeader() throws {

@@ -74,7 +74,8 @@ Fills the background with a gradient, following `cornerRadius`. `angle` is in de
 ### shader
 
 `shader("name", a, b, …, animated: true)` (also `colorEffect`, `distortionEffect`, `layerEffect`) runs a Metal function over the view's rendered content. Up to 8 arguments: numbers, colour tokens or lists of up to 4 numbers; a change redraws without layout.
-Built-ins: `identity`, `grayscale(amount)`, `tint(color, amount)`, `shimmer(color, width, period)`, `wave(amplitude, wavelength, speed)`, `ripple([x, y, 1], amplitude, frequency, decay, speed, period)`, `pixellate(cell)`, `mosaic([columns, rows], step, [coarse, fine], [x, y])` (a cell-by-cell staged reveal, the `shaders` topic), `glow(color, radius, strength)`, `noise(amount)`, `scatter(…)` (blocks that fly off in a sweeping front, the `shaders` topic).
+Built-ins: `identity`, `grayscale(amount)`, `tint(color, amount)`, `shimmer(color, width, period)`, `wave(amplitude, wavelength, speed)`, `ripple([x, y, 1], amplitude, frequency, decay, speed, period)`, `pixellate(cell)`, `mosaic([columns, rows], step, [coarse, fine], [x, y])` (a cell-by-cell staged reveal, the `shaders` topic), `glow(color, radius, strength)`, `noise(amount)`.
+`scatter(…)` is built in too: blocks that fly off in a sweeping front ("Scattering blocks" below).
 `animated: true` gives the function a running `time`. App documents can write their own (the `shaders` topic). Without Metal the plain view shows.
 
 ### stroke
@@ -258,3 +259,30 @@ Changing only `x`, `y`, `width` or `height` moves the origin of new particles wi
 ### replicate
 
 `replicate(count:, x:, y:, rotation:, scale:, delay:, opacity:)` repeats the view's content `count` times, each copy moved, rotated and scaled from the previous one; `delay` offsets each copy's animations (spinners, waves).
+
+## Scattering blocks
+
+`layerEffect("scatter", …, animated: true)` splits the view into square blocks and moves each block on its own path: a front sweeps over the view, and each block it reaches leaves its place, flies with a push, a wind and drag, sways, shrinks or grows and fades. Before the front a block stays in place, so at 0 s the view looks plain.
+
+It draws only the blocks with content, and nothing outside the view's bounds: give the view room around the content for the blocks to fly into.
+
+Every argument is a list; a missing value or 0 takes the default.
+
+| # | Argument | Meaning |
+|---|---|---|
+| 1 | `[block, seed, most]` | Block side in points (2). The seed picks the random paths (0: one from the grid). At most `most` blocks (65,536, or 1,048,576 in app documents); past it the blocks get larger. |
+| 2 | `[sweep, ragged, jitter, sway]` | Seconds the front takes to cross the view (0: every block leaves at once). `ragged` bends the front with noise and `jitter` spreads single blocks, both as shares of the crossing. `sway` is a wobble in points that grows over a block's life. |
+| 3 | `[dx, dy]` or `[x, y, 1]` | The front's direction ([1, 0]: left to right), or its origin in points for a front that grows from that point. |
+| 4 | `[kick, floor, bx, by]` | The push in points per second in a random direction, at least `floor` (0…1) of it, plus `[bx, by]` times the push. From an origin, `bx` pushes outwards. |
+| 5 | `[wx, wy, spread, drag]` | Wind in points per second², varied by `spread` (0.8: 0.6…1.4 times). From an origin, `wx` blows outwards. With `drag` a block reaches the wind's speed divided by `drag` instead of speeding up for ever. |
+| 6 | `[shortest, longest, fade, ease]` | Life in seconds (0.5), random between the two. The block fades from `fade` (0…1) of its life to the end. With `ease` a block speeds up from rest over that many seconds. |
+| 7 | `[from, to, glow, until]` | The block's scale at the start and end of its life (1 and 1), and a brightening `glow` that fades by `until` of its life. |
+| 8 | `[specks, seconds]` | The share of blocks that only shrink and fade in place, within about `seconds`. |
+
+```loom
+state since = 0.0
+ZStack { Image("card").frame(width: 280, height: 120) }.padding(60)
+    .layerEffect("scatter", [1], [0.8], [1, 0], [60, 0.5], [0, -240], [0.35, 0.75, 0.75, 0.35], animated: true, clock: ["since": since])
+```
+
+A block's path is a formula of the time, so a frame costs the same at any moment and a clock with `since` can start or skip anywhere. Swap the effect for nothing when the last block's life is over: the shader keeps asking for frames while it is shown.

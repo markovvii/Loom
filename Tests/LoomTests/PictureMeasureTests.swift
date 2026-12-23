@@ -8,10 +8,12 @@ final class PictureMeasureTests: XCTestCase {
         var sizes: [String: CGSize]
         private(set) var asked: [String] = []
         private(set) var placed: [String] = []
+        private(set) var texts: [String] = []
 
         init(_ sizes: [String: CGSize] = [:]) { self.sizes = sizes }
 
         func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize {
+            texts.append(element.style.text)
             let width = CGFloat(element.style.text.count) * 7
             return width <= maxWidth ? CGSize(width: width, height: 16) : CGSize(width: maxWidth, height: 16 * (width / max(1, maxWidth)).rounded(.up))
         }
@@ -67,6 +69,115 @@ final class PictureMeasureTests: XCTestCase {
             XCTAssertEqual(layouts[1], layouts[0], source)
             XCTAssertEqual(layouts[2], layouts[0], source)
         }
+    }
+
+    func testAspectGridTileMeasuresItsDurationBadgeDuringPlacement() throws {
+        let document = try LoomCompiler.compile("""
+        state duration = "0:42"
+        LazyGrid(columns: 3, spacing: 0) {
+            for i in range(1) key i {
+                ZStack(alignment: .bottomTrailing) {
+                    ZStack {
+                        Rect().fillWidth().fillHeight()
+                        Image("photo").fillWidth().fillHeight().id("photo")
+                    }.clip().fillWidth().fillHeight()
+                    HStack(spacing: 3) {
+                        Image("play.fill").frame(width: 7, height: 8)
+                        Text(duration).id("duration")
+                    }.padding(h: 6, v: 2).margin(5).id("badge")
+                }.frame(width: "100%").aspect(1)
+            }
+        }
+        """)
+        let runtime = LoomRuntime(document: document)
+        let rows = try XCTUnwrap(runtime.lazyForEaches.first)
+        let row = try XCTUnwrap(runtime.realize(rows, row: 0))
+        _ = runtime.flush()
+        let tile = try XCTUnwrap(row.layoutChildren.first)
+        let album = Album()
+        let engine = LayoutEngine(measurer: album)
+        let cellWidth: CGFloat = 301.0 / 3
+        let proposal = CGSize(width: cellWidth, height: .infinity)
+
+        XCTAssertEqual(engine.size(tile, proposal), CGSize(width: 100, height: 100))
+        XCTAssertTrue(album.texts.isEmpty)
+        XCTAssertTrue(album.asked.isEmpty)
+
+        let viewport = CGSize(width: 301, height: 200)
+        engine.layout(runtime.root, in: viewport)
+        XCTAssertEqual(Set(album.texts), ["0:42"])
+        XCTAssertFalse(album.asked.contains("photo"))
+        XCTAssertEqual(album.placed, ["photo"])
+        XCTAssertEqual(tile.frame, CGRect(x: 0, y: 0, width: cellWidth, height: 100))
+        XCTAssertEqual(try frame("photo", in: tile), CGRect(x: 0, y: 0, width: cellWidth, height: 100))
+        XCTAssertEqual(try frame("badge", in: tile), CGRect(x: cellWidth - 60 + 5, y: 75, width: 50, height: 20))
+        XCTAssertEqual(try frame("duration", in: tile), CGRect(x: 16, y: 2, width: 28, height: 16))
+
+        let count = album.texts.count
+        engine.layout(runtime.root, in: viewport)
+        XCTAssertEqual(album.texts.count, count)
+
+        runtime.set("duration", .string("12:04"))
+        _ = runtime.flush()
+        engine.layout(runtime.root, in: viewport)
+        XCTAssertTrue(album.texts.contains("12:04"))
+        XCTAssertEqual(tile.frame.size, CGSize(width: cellWidth, height: 100))
+        XCTAssertEqual(try frame("badge", in: tile), CGRect(x: cellWidth - 67 + 5, y: 75, width: 57, height: 20))
+        XCTAssertEqual(try frame("duration", in: tile), CGRect(x: 16, y: 2, width: 35, height: 16))
+    }
+
+    func testPercentAspectOverlayKeepsItsFrameLimitsAndMargins() throws {
+        let document = try LoomCompiler.compile("""
+        VStack {
+            ZStack {
+                Image("photo").fillWidth().fillHeight().id("photo")
+                Text("0:42")
+            }.frame(width: "100%", minWidth: 100, maxWidth: 120, minHeight: 52, maxHeight: 56)
+                .aspect(2).padding(3).margin(2).id("tile")
+        }
+        """)
+        let runtime = LoomRuntime(document: document)
+        let tile = try XCTUnwrap(LayoutEngine.descendant(of: runtime.root, id: "tile"))
+        let album = Album()
+        let engine = LayoutEngine(measurer: album)
+        let sizes: [(CGFloat, CGSize)] = [
+            (91.75, CGSize(width: 104, height: 56)),
+            (109.75, CGSize(width: 113, height: 58.5)),
+            (151.25, CGSize(width: 124, height: 60)),
+        ]
+        for (width, expected) in sizes {
+            XCTAssertEqual(engine.size(tile, CGSize(width: width, height: .infinity)), expected)
+            XCTAssertEqual(tile.widthRange, .exact)
+        }
+        let measurements = engine.measureCount
+        for (width, expected) in sizes.reversed() {
+            XCTAssertEqual(engine.size(tile, CGSize(width: width, height: .infinity)), expected)
+        }
+        XCTAssertEqual(engine.measureCount, measurements)
+        XCTAssertTrue(album.texts.isEmpty)
+
+        let cell = CGRect(x: 0, y: 0, width: 109.75, height: 58.5)
+        engine.place(tile, cell)
+        XCTAssertEqual(tile.frame, CGRect(x: 2, y: 2, width: 105.75, height: 54.5))
+        XCTAssertEqual(try frame("photo", in: tile), CGRect(x: 3, y: 3, width: 99.75, height: 48.5))
+        let count = album.texts.count
+        engine.place(tile, cell)
+        XCTAssertEqual(album.texts.count, count)
+    }
+
+    func testPercentAspectOverlayWithUnspecifiedWidthMeasuresItsContent() throws {
+        let document = try LoomCompiler.compile("""
+        VStack {
+            ZStack { Text("0:42") }.frame(width: "100%").aspect(2).id("tile")
+        }
+        """)
+        let runtime = LoomRuntime(document: document)
+        let tile = try XCTUnwrap(LayoutEngine.descendant(of: runtime.root, id: "tile"))
+        let album = Album()
+        let engine = LayoutEngine(measurer: album)
+
+        XCTAssertEqual(engine.size(tile, CGSize(width: CGFloat.infinity, height: 120)), CGSize(width: 28, height: 16))
+        XCTAssertEqual(album.texts, ["0:42"])
     }
 
     func testPicturesKeepTheirSizeWhereLayoutReadsIt() throws {

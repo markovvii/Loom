@@ -365,6 +365,62 @@ final class ReorderTests: XCTestCase {
         XCTAssertEqual(events, [])
     }
 
+    private func startScrolledReorder() throws -> Screen {
+        let screen = try open("""
+        state rows = range(100)
+        ScrollView { List(spacing: 0) { for row in rows key row { Rect().frame(width: 200, height: 40).id("\\(row)") }.onMove { emit("move", from, to) } } }
+        """)
+        screen.scroll(CGPoint(x: 100, y: 100), dx: 0, dy: -800, precise: true)
+        settle(screen)
+        XCTAssertEqual(ids(screen, [CGPoint(x: 100, y: 20)]), "20")
+        press(screen, 100, 60)
+        drag(screen, 100, 150)
+        XCTAssertEqual(screen.reorder?.drag.hole, 23)
+        XCTAssertNotNil(screen.reorder?.loop.displayOrder)
+        return screen
+    }
+
+    func testRemovingTheDraggedRowBeforeTheNextInputKeepsTheScrollAnchor() throws {
+        for escape in [false, true] {
+            let screen = try startScrolledReorder()
+            let reorder = try XCTUnwrap(screen.reorder)
+            let scroll = try XCTUnwrap(reorder.scroll)
+            let rows = (1..<100).filter { $0 != 21 }
+            screen.change(0) { $0.set("rows", .list(rows.map { .int($0) })) }
+            if escape {
+                XCTAssertTrue(screen.takes("escape", modifiers: 0))
+            } else {
+                drag(screen, 100, 175)
+            }
+            XCTAssertNil(screen.reorder)
+            release(screen, 100, 175)
+            settle(screen)
+            XCTAssertNil(reorder.loop.displayOrder)
+            XCTAssertEqual(scroll.scrollOffset.y, 760, accuracy: 0.5)
+            XCTAssertEqual(ids(screen, [CGPoint(x: 100, y: 20)]), "20")
+            XCTAssertEqual(ids(screen, [CGPoint(x: 100, y: 60)]), "22")
+            XCTAssertEqual(events, [])
+        }
+    }
+
+    func testChangingTheListOrderWhileTheRowLandsDiscardsTheMove() throws {
+        let screen = try startScrolledReorder()
+        let reorder = try XCTUnwrap(screen.reorder)
+        let scroll = try XCTUnwrap(reorder.scroll)
+        release(screen, 100, 150)
+        XCTAssertTrue(reorder.drag.isLanding)
+        XCTAssertEqual(events, [])
+        let rows = Array(1..<100) + [0]
+        screen.change(0) { $0.set("rows", .list(rows.map { .int($0) })) }
+        settle(screen)
+        XCTAssertNil(screen.reorder)
+        XCTAssertNil(reorder.loop.displayOrder)
+        XCTAssertEqual(scroll.scrollOffset.y, 760, accuracy: 0.5)
+        XCTAssertEqual(ids(screen, [CGPoint(x: 100, y: 20)]), "20")
+        XCTAssertEqual(ids(screen, [CGPoint(x: 100, y: 60)]), "21")
+        XCTAssertEqual(events, [])
+    }
+
     func testAStripScrollsWhileThePointerIsPastItsEdge() throws {
         let screen = try open("""
         VStack(alignment: .leading, spacing: 0) { ScrollView(.horizontal) { HStack(spacing: 0) { for chip in range(20) key chip { Rect().frame(width: 50, height: 40).id("\\(chip)") }.onMove { emit("move", from, to) } } }.frame(width: 160, height: 40); Spacer() }

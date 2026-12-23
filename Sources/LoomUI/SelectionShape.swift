@@ -96,23 +96,14 @@ public enum LoomSelectionShape {
     }
 
     static func append(_ points: [CGPoint], outerRadius: CGFloat, innerRadius: CGFloat, to path: CGMutablePath) {
-        let n = points.count
-        guard n >= 3 else { return }
-        func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(b.x - a.x, b.y - a.y) }
-        let last = points[n - 1], first = points[0]
-        path.move(to: CGPoint(x: (last.x + first.x) / 2, y: (last.y + first.y) / 2))
-        for i in 0..<n {
-            let prev = points[(i + n - 1) % n], p = points[i], next = points[(i + 1) % n]
-            let turn = (p.x - prev.x) * (next.y - p.y) - (p.y - prev.y) * (next.x - p.x)
-            let radius = turn > 0 ? outerRadius : innerRadius
-            let r = min(radius, distance(prev, p) / 2, distance(p, next) / 2)
-            if r > 0.01 {
-                path.addArc(tangent1End: p, tangent2End: next, radius: r)
-            } else {
-                path.addLine(to: p)
+        for segment in LoomSelectionShapeModel.segments(points, outerRadius: outerRadius, innerRadius: innerRadius) {
+            switch segment {
+            case let .move(point): path.move(to: point)
+            case let .line(point): path.addLine(to: point)
+            case let .arc(corner, next, radius): path.addArc(tangent1End: corner, tangent2End: next, radius: radius)
+            case .close: path.closeSubpath()
             }
         }
-        path.closeSubpath()
     }
 
     public static func svg(_ path: CGPath, offset: CGPoint = .zero) -> String {

@@ -61,6 +61,7 @@ struct Surface {
     scene: Scene,
     list: List,
     spare: List,
+    list_usage: list::ListUsage,
     painted: bool,
     pending: Damage,
     marks_damage: bool,
@@ -108,6 +109,7 @@ impl Surface {
             scene: Scene::default(),
             list: List::default(),
             spare: List::default(),
+            list_usage: list::ListUsage::default(),
             painted: false,
             pending: Damage::Full,
             marks_damage: std::env::var_os("LOOM_GPUI_DAMAGE").is_some_and(|v| v == "1"),
@@ -170,6 +172,7 @@ impl Surface {
         }
         self.meter.since(Track::Parse, start);
         self.spare.clear();
+        self.list_usage.trim(&mut self.list, &mut self.spare);
         // Cache keys name resources by handle and generation, so new or
         // released resources never alias cached work and need no reset.
         changes.apply(&mut self.resources);

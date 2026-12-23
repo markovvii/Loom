@@ -49,6 +49,11 @@ final class Reorder {
         return top === session.runtime.root
     }
 
+    func reconcile(in screen: Screen) -> Bool {
+        if session.runtime.hasPendingChanges { screen.relayout() }
+        return isCurrent
+    }
+
     var scroll: Element? {
         var node: Element? = container
         while let e = node {
@@ -136,7 +141,7 @@ final class Reorder {
     }
 
     func revert(in screen: Screen) {
-        if drag.hasMoved, isCurrent { _ = shift(to: drag.from, in: screen) }
+        if drag.hasMoved, reconcile(in: screen) { _ = shift(to: drag.from, in: screen) }
     }
 
     func drop(at time: Double) -> Double {

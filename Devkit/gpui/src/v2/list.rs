@@ -68,6 +68,46 @@ pub(super) struct List {
     indices: Vec<Group>,
 }
 
+const SHRINK_BYTES: usize = 16 * 1024;
+pub(super) const SHRINK_LOW_FRAMES: u8 = 64;
+
+#[derive(Default)]
+struct LowUsage {
+    frames: u8,
+    peak: usize,
+}
+
+impl LowUsage {
+    fn trim<T>(&mut self, active: &mut Vec<T>, spare: &mut Vec<T>) {
+        let capacity = active.capacity().max(spare.capacity());
+        if capacity * size_of::<T>() <= SHRINK_BYTES || active.len() > capacity / 4 {
+            *self = Self::default();
+            return;
+        }
+        self.peak = self.peak.max(active.len());
+        self.frames += 1;
+        if self.frames == SHRINK_LOW_FRAMES {
+            let keep = (2 * self.peak).max(SHRINK_BYTES / 4 / size_of::<T>());
+            active.shrink_to(keep);
+            spare.shrink_to(keep);
+            *self = Self::default();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ListUsage {
+    items: LowUsage,
+    bytes: LowUsage,
+}
+
+impl ListUsage {
+    pub fn trim(&mut self, active: &mut List, spare: &mut List) {
+        self.items.trim(&mut active.items, &mut spare.items);
+        self.bytes.trim(&mut active.bytes, &mut spare.bytes);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Space {
     matrix: Transform,
@@ -690,6 +730,42 @@ mod tests {
             out.extend_from_slice(&word.to_le_bytes());
         }
         out
+    }
+
+    #[test]
+    fn list_buffers_trim_independently_after_sustained_low_usage() {
+        let mut usage = ListUsage::default();
+        let mut active = List::default();
+        let mut spare = List::default();
+        for list in [&mut active, &mut spare] {
+            list.items.reserve_exact(1024);
+            list.bytes.reserve_exact(128 * 1024);
+        }
+        let record = raw(8, &[]);
+        for _ in 0..512 {
+            active.push(8, &record, None, Content::Plain).unwrap();
+        }
+        let items = active.items.capacity();
+        let bytes = active.bytes.capacity();
+        for _ in 1..SHRINK_LOW_FRAMES {
+            usage.trim(&mut active, &mut spare);
+        }
+        assert_eq!(active.bytes.capacity(), bytes);
+        active.bytes.resize(bytes / 4 + 1, 0);
+        usage.trim(&mut active, &mut spare);
+        active.bytes.truncate(8192);
+        usage.trim(&mut active, &mut spare);
+        active.bytes.truncate(512 * record.len());
+        for _ in 2..SHRINK_LOW_FRAMES {
+            usage.trim(&mut active, &mut spare);
+        }
+        assert_eq!(spare.bytes.capacity(), bytes);
+        usage.trim(&mut active, &mut spare);
+        for list in [&active, &spare] {
+            assert_eq!(list.items.capacity(), items);
+            assert!((8192..bytes).contains(&list.bytes.capacity()));
+        }
+        assert_eq!(active.raw(511), record);
     }
 
     #[test]

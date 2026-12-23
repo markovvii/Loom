@@ -18,7 +18,7 @@ use unicode_bidi::{BidiClass, BidiInfo, Level, ParagraphBidiInfo, ParagraphInfo}
 
 const ELLIPSIS: &str = "\u{2026}";
 const MAX_TEXT: usize = 1 << 20;
-const RASTER_STEPS: f32 = 8.;
+const RASTER_STEPS: f32 = 4.;
 const EMOJI_STEPS: f32 = 2.;
 
 #[derive(Clone, PartialEq)]
@@ -1977,18 +1977,18 @@ pub mod tests {
     }
 
     #[test]
-    fn a_zooming_text_is_rastered_in_eighths_of_a_pixel() {
+    fn a_zooming_text_is_rastered_in_quarters_of_a_pixel() {
         for device in [1., 1.25, 2.] {
             let mut sizes = vec![];
             for step in 0..=300 {
                 let exact = 14. * (1. - step as f32 / 10_000.);
                 assert_eq!(raster_size(exact, false, RASTER_STEPS, device), px(exact));
                 let size = raster_size(exact, true, RASTER_STEPS, device);
-                assert!((f32::from(size) - exact).abs() * device < 0.0626, "{size} instead of {exact} at {device}");
+                assert!((f32::from(size) - exact).abs() * device < 0.1251, "{size} instead of {exact} at {device}");
                 sizes.push(size);
             }
             sizes.dedup();
-            assert!(sizes.len() < 10, "{} sizes at {device}", sizes.len());
+            assert!(sizes.len() < 6, "{} sizes at {device}", sizes.len());
         }
         assert!(raster_size(0.001, true, RASTER_STEPS, 1.) > px(0.));
     }

@@ -197,12 +197,34 @@ struct ShaderBlob {
 
 extension Canvas {
     fileprivate func shader(_ kind: UInt32, _ arguments: ShaderArguments, at time: Float, _ rect: CGRect, _ radii: Radii) -> Bool {
-        let whole = t.area(rect), (shown, corners) = shaped(rect, radii)
-        guard shown.width > 0, shown.height > 0 else { return true }
-        for v in arguments.values { loom_shader_argument(v.x, v.y, v.z, v.w) }
-        return loom_shader_paint(kind, time, Float(shown.left), Float(shown.top), Float(shown.width), Float(shown.height),
-                                 Float(whole.left), Float(whole.top), Float(whole.width), Float(whole.height),
-                                 Float(corners.tl), Float(corners.tr), Float(corners.br), Float(corners.bl), Float(alpha))
+        let whole = t.area(rect), scaled = radii.isZero ? radii : radii.map { $0 * t.magnitude }
+        guard whole.width > 0, whole.height > 0 else { return true }
+        func paint(_ shown: Area, _ corners: Radii, opacity: Double) -> Bool {
+            guard shown.width > 0, shown.height > 0 else { return true }
+            for v in arguments.values { loom_shader_argument(v.x, v.y, v.z, v.w) }
+            return loom_shader_paint(kind, time, Float(shown.left), Float(shown.top), Float(shown.width), Float(shown.height),
+                                     Float(whole.left), Float(whole.top), Float(whole.width), Float(whole.height),
+                                     Float(corners.tl), Float(corners.tr), Float(corners.br), Float(corners.bl), Float(opacity))
+        }
+        guard !clips.isEmpty else { return paint(whole, scaled, opacity: alpha) }
+        let wholePixels = pixels(whole)
+        let cut = clips.reduce((rect: wholePixels, radii: scaled.map { $0 * scale }, isExact: true)) { shape, clip in
+            let next = clip.quad(shape.rect, shape.radii)
+            return (next.rect, next.radii, shape.isExact && next.isExact)
+        }
+        guard cut.rect.width > 0, cut.rect.height > 0 else { return true }
+        if cut.isExact {
+            return paint(cut.rect == wholePixels ? whole : points(cut.rect), cut.radii.map { $0 / scale }, opacity: alpha)
+        }
+        if loom_turn_begin() {
+            let painted = paint(whole, scaled, opacity: 1)
+            for clip in clips {
+                let area = points(clip.rect), r = clip.radii.map { $0 / scale }
+                loom_turn_clip(Float(area.left), Float(area.top), Float(area.width), Float(area.height), Float(r.tl), Float(r.tr), Float(r.br), Float(r.bl))
+            }
+            if loom_turn_end(1, 0, 0, 1, 0, 0, Float(alpha)) { return painted }
+        }
+        return paint(cut.rect == wholePixels ? whole : points(cut.rect), cut.radii.map { $0 / scale }, opacity: alpha)
     }
 }
 

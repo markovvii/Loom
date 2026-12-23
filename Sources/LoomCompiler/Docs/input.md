@@ -331,16 +331,15 @@ With `.secretField` focused, `on paste` gets empty `text`. The host reads the cl
 
 ### on swipe
 
-Host only. `on swipe(direction)` runs on a three-finger swipe anywhere in the window (`direction` -1 previous, 1 next); two-finger swipes reach `onSwipe` instead.
+Host only. `on swipe(direction)` runs on a three-finger swipe in the window (`direction` -1 previous, 1 next); two-finger swipes reach `onSwipe`.
 
 ## Focus
 
-Tab and Shift-Tab move focus through buttons, tappable views, toggles, sliders and enabled text fields in document order, with a focus ring; Space or Return activates the focused control, the arrows move a focused slider, and Escape clears focus. A host can focus a field with `ui.focus(id)`; tests use `focus("id")`.
+Tab and Shift-Tab visit buttons, tappable views, toggles, sliders and enabled text fields in document order, with a focus ring; Space or Return activates the focused control, arrows move a focused slider, and Escape clears focus. A host focuses a field with `ui.focus(id)`; tests use `focus("id")`.
 
-A tappable view is one stop, followed by the controls inside it in document order; a `Button` is one stop with its contents. Shift-Tab visits the same stops in reverse. Disabled views and views under `accessibility(role: "none")` are not stops, except text fields.
-Tab and Shift-Tab visit only the chosen `ViewThatFits` alternative or selected `Pager` page.
-Switching alternatives or pages clears focus from controls in the outgoing one.
-`focusable(false)` excludes the view and its contents, like native controls outside the key-view order. See `focusable`.
+The controls inside a tappable view follow it; a `Button` is one stop. Disabled views and those under `accessibility(role: "none")` are no stops, except text fields.
+Only the chosen `ViewThatFits` alternative and `Pager` page have stops; switching clears focus in the old one.
+`focusable(false)` excludes the view and its contents.
 
 ## Text input
 

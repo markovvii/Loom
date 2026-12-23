@@ -25,12 +25,13 @@ struct GLTFPNG {
     private let kind: Int
     private let channels: Int
     private let isInterlaced: Bool
+    private let keepsAlpha: Bool
     private var colors: [UInt8] = []
     private var clear: [UInt8] = []
 
-    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max) -> Image? {
+    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max, keepsAlpha: Bool = true) -> Image? {
         guard bytes.count > 33, bytes.starts(with: signature), number(bytes, 8) == 13, number(bytes, 12) == header,
-              var png = GLTFPNG(header: bytes[16..<29], maxSourcePixels: maxSourcePixels) else { return nil }
+              var png = GLTFPNG(header: bytes[16..<29], maxSourcePixels: maxSourcePixels, keepsAlpha: keepsAlpha) else { return nil }
         var compressed: [UInt8] = []
         var cursor = 8
         var isFinished = false
@@ -66,7 +67,7 @@ struct GLTFPNG {
         return png.decode(compressed, maxDimension: maxDimension)
     }
 
-    private init?(header: ArraySlice<UInt8>, maxSourcePixels: Int) {
+    private init?(header: ArraySlice<UInt8>, maxSourcePixels: Int, keepsAlpha: Bool) {
         let bytes = Array(header)
         let width = Int(Self.number(bytes, 0))
         let height = Int(Self.number(bytes, 4))
@@ -79,6 +80,7 @@ struct GLTFPNG {
         kind = Int(bytes[9])
         channels = [1, 0, 3, 1, 2, 0, 4][Int(bytes[9])]
         isInterlaced = bytes[12] == 1
+        self.keepsAlpha = keepsAlpha
     }
 
     private static func number(_ bytes: [UInt8], _ index: Int) -> UInt32 {
@@ -187,6 +189,7 @@ struct GLTFPNG {
     }
 
     private func store(_ red: Int, _ green: Int, _ blue: Int, _ alpha: Int, _ pixels: inout [UInt8], _ target: Int) {
+        let alpha = keepsAlpha ? alpha : 255
         pixels[target] = UInt8((red * alpha + 127) / 255)
         pixels[target + 1] = UInt8((green * alpha + 127) / 255)
         pixels[target + 2] = UInt8((blue * alpha + 127) / 255)

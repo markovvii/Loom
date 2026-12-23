@@ -35,20 +35,14 @@ extension LoomScenePlugin {
             rig.shakeDecay = max(0.01, min(20, Scene3DModel.float(cr["shakeDecay"], 1.6)))
         }
         rig.seed(config.seed)
-        let trustBudget = LoomTickBudget.defaultMs(view?.trust ?? .untrusted)
-        let asked = r?["tickBudget"]?.asDouble ?? trustBudget
-        game.budget.budgetMs = max(0.0001, min(trustBudget, asked.isFinite ? asked : trustBudget))
+        game.budget.configure(r, trust: view?.trust ?? .untrusted)
         game.rig = rig
         game.rigged = rigged
         if let ph = physics { applyTiming(ph, r) }
     }
 
     func applyTiming(_ ph: ScenePhysics, _ r: LoomRecord?) {
-        if let names = r?["layers"]?.asList, ph.layerNames.isEmpty {
-            ph.layerNames = names.prefix(27).compactMap { $0.asString }
-        }
-        let timeScale = r?["timeScale"]?.asDouble ?? 1
-        ph.setTiming(timeScale: view?.trust == .untrusted ? min(1, timeScale) : timeScale, tickHz: r?["tickHz"]?.asDouble, ticking: game.fixedTicking, cap: scene.limits.ticksPerSecond)
+        ph.applyTiming(r, trust: view?.trust ?? .untrusted, fixedTicking: game.fixedTicking, ticksPerSecond: scene.limits.ticksPerSecond)
         if game.fixedTicking, ph.fixedTick == nil {
             ph.fixedTick = { [weak self, weak ph] in
                 guard let self, let ph, let view = self.view else { return }
@@ -86,17 +80,9 @@ extension LoomScenePlugin {
         return game.rig.shakeOffset
     }
 
-    func layerMask(_ ph: ScenePhysics, _ args: [Value], _ i: Int) -> UInt32 {
-        guard i < args.count, args[i] != .null else { return .max }
-        return ph.layerBits(args[i]) ?? .max
-    }
-
     func queryGame(_ name: String, _ args: [Value]) -> Value? {
         func num(_ i: Int) -> Float? { args.clampedFloat(at: i, limit: 1e6) }
         switch name {
-        case "g3d.fixedTime":
-            guard let ph = physics else { return .double(0) }
-            return .double((ph.clock.time * 10_000).rounded() / 10_000)
         case "g3d.navPath":
             guard let x1 = num(0), let y1 = num(1), let z1 = num(2), let x2 = num(3), let y2 = num(4), let z2 = num(5),
                   let path = game.navPath(scene, F3(x1, y1, z1), F3(x2, y2, z2)) else { return .null }

@@ -323,6 +323,42 @@ struct Canvas {
         }
     }
 
+    func fill(selection rects: [CGRect], radius: Double, _ ink: Ink) {
+        guard alpha > 0, ink.a > 0 else { return }
+        let segments = LoomSelectionShapeModel.segments(rects, radius: CGFloat(radius))
+        guard !segments.isEmpty else { return }
+        loom_path_begin()
+        var current = CGPoint.zero
+        for segment in segments {
+            switch segment {
+            case let .move(point):
+                move(Double(point.x), Double(point.y))
+                current = point
+            case let .line(point):
+                line(Double(point.x), Double(point.y))
+                current = point
+            case let .arc(corner, next, r):
+                let dx1 = Double(corner.x - current.x), dy1 = Double(corner.y - current.y), l1 = hypot(dx1, dy1)
+                let dx2 = Double(next.x - corner.x), dy2 = Double(next.y - corner.y), l2 = hypot(dx2, dy2)
+                guard l1 > 1e-6, l2 > 1e-6 else {
+                    line(Double(corner.x), Double(corner.y))
+                    current = corner
+                    continue
+                }
+                let ux1 = dx1 / l1, uy1 = dy1 / l1, ux2 = dx2 / l2, uy2 = dy2 / l2
+                let radius = Double(r), k = Self.arc
+                let sx = Double(corner.x) - ux1 * radius, sy = Double(corner.y) - uy1 * radius
+                let ex = Double(corner.x) + ux2 * radius, ey = Double(corner.y) + uy2 * radius
+                line(sx, sy)
+                cubic(sx + ux1 * radius * k, sy + uy1 * radius * k, ex - ux2 * radius * k, ey - uy2 * radius * k, ex, ey)
+                current = CGPoint(x: ex, y: ey)
+            case .close:
+                loom_path_close()
+            }
+        }
+        loom_path_fill(ink.faded(alpha).packed, false)
+    }
+
     private func fill(block rects: [CGRect], _ ink: Ink) {
         guard rects.count > 1 else { return rects.forEach { fill($0, Radii(Double($0.height / 2)), ink) } }
         guard ink.a * alpha > 0 else { return }

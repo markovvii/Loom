@@ -122,4 +122,40 @@ final class GlassWaveTests: XCTestCase {
             for (a, b) in zip(arcs, arcs.dropFirst()) { XCTAssertEqual(a.end, b.start) }
         }
     }
+
+    private func render(_ source: String, width: Int, height: Int, wait: Double = 0) throws -> TestPNG.Picture {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let page = folder.appendingPathComponent("wave.loom"), picture = folder.appendingPathComponent("wave.png")
+        try Data(source.utf8).write(to: page)
+        let options = try Options([page.path, "--size", "\(width)x\(height)", "--scale", "1", "--wait", "\(wait)", "--shot", picture.path])
+        XCTAssertTrue(try Desktop.run(Screen(options), options))
+        return try XCTUnwrap(TestPNG.decode(try Data(contentsOf: picture)))
+    }
+
+    func testDiscRespectsCrestsAndComputesExactCubicHorizontalBounds() throws {
+        let one = try render("ZStack { GlassWave(level: 1.5, animated: false, disc: 40, crests: 1, colors: [\"#FF3B30\", \"#0A84FF\"], seed: 7).frame(width: 40, height: 40) }.frame(width: 100, height: 100).background(\"#FFFFFF\")", width: 100, height: 100)
+        let three = try render("ZStack { GlassWave(level: 1.5, animated: false, disc: 40, crests: 3, colors: [\"#FF3B30\", \"#0A84FF\"], seed: 7).frame(width: 40, height: 40) }.frame(width: 100, height: 100).background(\"#FFFFFF\")", width: 100, height: 100)
+        XCTAssertNotEqual(one.rgba, three.rgba)
+        let arc = GlassWave.Arc(start: CGPoint(x: 10, y: 0), out: CGPoint(x: -10, y: 5), into: CGPoint(x: 30, y: 10), end: CGPoint(x: 10, y: 15))
+        let range = arc.boundsX
+        XCTAssertLessThan(range.min, 10)
+        XCTAssertGreaterThan(range.max, 10)
+    }
+
+    func testHalfOpacityMatchesHalfOfOpaqueWaveAndTurnsGradient() throws {
+        let opaque = try render("GlassWave(level: 1.5, animated: false, colors: [\"#FF3B30\", \"#0A84FF\"], seed: 7).frame(width: 220, height: 80).background(\"#FFFFFF\")", width: 220, height: 80)
+        let half = try render("ZStack { GlassWave(level: 1.5, animated: false, colors: [\"#FF3B30\", \"#0A84FF\"], seed: 7).frame(width: 220, height: 80).opacity(0.5) }.frame(width: 220, height: 80).background(\"#FFFFFF\")", width: 220, height: 80)
+        for y in 2..<78 {
+            let a = opaque.rgb(110, y), b = half.rgb(110, y)
+            XCTAssertLessThanOrEqual(abs(b.r - (a.r + 255) / 2), 2)
+            XCTAssertLessThanOrEqual(abs(b.g - (a.g + 255) / 2), 2)
+            XCTAssertLessThanOrEqual(abs(b.b - (a.b + 255) / 2), 2)
+        }
+        let turned = try render("ZStack { GlassWave(level: 1.5, animated: false, colors: [\"#FF3B30\", \"#0A84FF\"], seed: 7).frame(width: 150, height: 70).rotation(90) }.frame(width: 180, height: 180).background(\"#FFFFFF\")", width: 180, height: 180)
+        let top = turned.rgb(105, 30), bottom = turned.rgb(105, 150)
+        XCTAssertGreaterThan(top.r, bottom.r + 40)
+        XCTAssertGreaterThan(bottom.b, top.b + 40)
+    }
 }

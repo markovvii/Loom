@@ -27,6 +27,27 @@ struct Input {
     file: NamedTempFile,
     demuxer: &'static str,
     decoder: &'static str,
+    is_fragmented: bool,
+}
+
+fn has_fragments(mut data: &[u8]) -> bool {
+    while let [a, b, c, d, kind @ ..] = data {
+        if kind.starts_with(b"moof") {
+            return true;
+        }
+        let size = match u32::from_be_bytes([*a, *b, *c, *d]) {
+            1 => kind
+                .get(4..12)
+                .and_then(|long| Some(u64::from_be_bytes(long.try_into().ok()?))),
+            size => Some(size.into()),
+        };
+        let next = size
+            .filter(|size| *size >= 8)
+            .and_then(|size| data.get(usize::try_from(size).ok()?..));
+        let Some(next) = next else { return false };
+        data = next;
+    }
+    false
 }
 
 impl Input {
@@ -37,6 +58,7 @@ impl Input {
             file,
             demuxer,
             decoder,
+            is_fragmented: demuxer == "mov" && has_fragments(data),
         })
     }
 
@@ -226,12 +248,15 @@ impl Clip {
         });
         seats.push(Arc::downgrade(&self.player));
         drop(seats);
-        let seek = index
+        let shown = index
             .checked_sub(1)
-            .map(|before| (starts[index.saturating_sub(MAX_REORDERED)], starts[before].midpoint(starts[index])));
-        let from = seek.map(|(from, _)| self.first + from as i64);
+            .map(|before| starts[before].midpoint(starts[index]));
+        let earlier = shown
+            .filter(|_| self.input.is_fragmented)
+            .map(|_| starts[index.saturating_sub(MAX_REORDERED)]);
+        let from = earlier.or(shown).map(|from| self.first + from as i64);
         let mut command = self.input.command(from, starts.len() - index);
-        if let Some((from, shown)) = seek {
+        if let Some((from, shown)) = earlier.zip(shown) {
             command.args(["-ss", &format!("{}us", shown - from)]);
         }
         command.args(["-f", "rawvideo", "pipe:1"]);
@@ -673,6 +698,10 @@ mod tests {
         let whole = Media::open(include_bytes!("../fixtures/long.mp4")).unwrap();
         let fragmented = Media::open(&data.unwrap()).unwrap();
         assert_eq!(fragmented.starts, whole.starts);
+        assert_eq!(
+            [&whole, &fragmented].map(|media| matches!(&media.source, Source::Clip(clip) if clip.input.is_fragmented)),
+            [false, true]
+        );
         let (mut expected, mut out) = (vec![0; whole.size.bytes], vec![0; whole.size.bytes]);
         for index in [359, 119, 239, 118, 480, 121, 658] {
             let seconds = whole.starts[index] as f64 / SECOND as f64;
@@ -680,6 +709,21 @@ mod tests {
             fragmented.render(seconds, &mut out).unwrap();
             assert!(out == expected, "{index}");
         }
+    }
+
+    #[test]
+    fn fragments_are_found_only_as_whole_boxes() {
+        let sized = |size: u32, kind: &[u8], body: &[u8]| [&size.to_be_bytes()[..], kind, body].concat();
+        let moof = sized(8, b"moof", b"");
+        let long = sized(1, b"free", &[&20u64.to_be_bytes()[..], b"moof"].concat());
+        assert!(has_fragments(&[sized(12, b"ftyp", b"isom"), moof.clone()].concat()));
+        assert!(has_fragments(&[long.clone(), moof.clone()].concat()));
+        assert!(!has_fragments(&long));
+        assert!(!has_fragments(&sized(16, b"mdat", &moof)));
+        for size in [0, 7, u32::MAX] {
+            assert!(!has_fragments(&[sized(size, b"free", b""), moof.clone()].concat()));
+        }
+        assert!(!has_fragments(b""));
     }
 
     #[test]

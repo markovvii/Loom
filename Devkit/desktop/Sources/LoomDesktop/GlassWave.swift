@@ -13,6 +13,30 @@ final class GlassWave {
             func mix(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t) }
             return Arc(start: mix(start, o.start), out: mix(out, o.out), into: mix(into, o.into), end: mix(end, o.end))
         }
+
+        var boundsX: (min: CGFloat, max: CGFloat) {
+            let p0 = Double(start.x), p1 = Double(out.x), p2 = Double(into.x), p3 = Double(end.x)
+            var low = min(p0, p3), high = max(p0, p3)
+            let a = 3 * (-p0 + 3 * p1 - 3 * p2 + p3), b = 6 * (p0 - 2 * p1 + p2), c = 3 * (p1 - p0)
+            func sample(_ t: Double) {
+                guard t > 0, t < 1 else { return }
+                let u = 1 - t
+                let x = u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3
+                low = min(low, x)
+                high = max(high, x)
+            }
+            if abs(a) < 1e-12 {
+                if abs(b) > 1e-12 { sample(-c / b) }
+            } else {
+                let d = b * b - 4 * a * c
+                if d >= 0 {
+                    let root = d.squareRoot()
+                    sample((-b - root) / (2 * a))
+                    sample((-b + root) / (2 * a))
+                }
+            }
+            return (CGFloat(low), CGFloat(high))
+        }
     }
 
     static let barAlphas = [0.35, 0.55, 1], discAlphas = [0.15, 0.3, 1]
@@ -94,17 +118,19 @@ final class GlassWave {
     }
 
     func paint(_ c: Canvas, _ bounds: CGRect, at time: Double) {
+        if c.alpha < 1, c.faded({ self.paint($0, bounds, at: time); return true }) { return }
         let ends = colors(at: time)
-        func ink(_ x: CGFloat) -> Ink { ends[0].mixed(ends[1], max(0, min(1, Double(x / bounds.width) / 2))).opaque(1) }
+        let angle = atan2(c.t.b, c.t.a) * 180 / .pi + 90
         func fill(_ from: CGFloat, _ to: CGFloat, _ alpha: Double) {
-            loom_gradient(90)
-            loom_gradient_stop(0, ink(from).faded(alpha * c.alpha).packed)
-            loom_gradient_stop(1, ink(to).faded(alpha * c.alpha).packed)
+            let span = max(0.001, Double(to - from))
+            loom_gradient(Float(angle))
+            loom_gradient_stop(Float(-Double(from) / span), ends[0].opaque(alpha * c.alpha).packed)
+            loom_gradient_stop(Float((Double(bounds.width) * 2 - Double(from)) / span), ends[1].opaque(alpha * c.alpha).packed)
             loom_path_fill(0, false)
         }
         if spec.disc == nil, spec.flat {
             let bar = CGRect(x: 0, y: 0, width: bounds.width, height: min(spec.rest, bounds.height))
-            return c.fill(bar, Radii(Double(spec.rest) / 2).clamped(bar.size), nil, gradient: Gradient(stops: [(0, ink(0)), (1, ink(bounds.width))], angle: 90))
+            return c.fill(bar, Radii(Double(spec.rest) / 2).clamped(bar.size), nil, gradient: Gradient(stops: [(0, ends[0].opaque(1)), (1, ends[0].mixed(ends[1], 0.5).opaque(1))], angle: angle))
         }
         c.clipping(bounds, Radii()) { c in
             if let side = spec.disc { ring(c, bounds, side, fill) } else { bar(c, bounds, fill) }
@@ -114,14 +140,21 @@ final class GlassWave {
     private func ring(_ c: Canvas, _ bounds: CGRect, _ side: CGFloat, _ fill: (CGFloat, CGFloat, Double) -> Void) {
         let values = disc.parameters(disc: side, flat: spec.flat), count = LoomGlassDiscModel.pointCount
         let size = CGFloat(values[values.count - 2]), handle = CGFloat(values[values.count - 1])
-        for shape in (spec.flat ? 2 : 0)..<3 {
+        let first = spec.flat ? 2 : 3 - spec.crests
+        for shape in first..<3 {
             let scale = size * CGFloat(values[shape * (count * 4 + 2) + count * 4 + 1])
             let arcs = Self.arcs(values, shape, corners: count, handle: handle, closed: true) { CGPoint(x: bounds.midX + $0.x * scale, y: bounds.midY + $0.y * scale) }
             loom_path_begin()
             c.move(Double(arcs[0].start.x), Double(arcs[0].start.y))
-            for arc in arcs { c.cubic(Double(arc.out.x), Double(arc.out.y), Double(arc.into.x), Double(arc.into.y), Double(arc.end.x), Double(arc.end.y)) }
+            var low = CGFloat.infinity, high = -CGFloat.infinity
+            for arc in arcs {
+                c.cubic(Double(arc.out.x), Double(arc.out.y), Double(arc.into.x), Double(arc.into.y), Double(arc.end.x), Double(arc.end.y))
+                let range = arc.boundsX
+                low = min(low, range.min)
+                high = max(high, range.max)
+            }
             loom_path_close()
-            fill(arcs.map(\.start.x).min() ?? 0, arcs.map(\.start.x).max() ?? 0, Self.discAlphas[shape])
+            fill(low.isFinite ? low : 0, high.isFinite ? high : bounds.width, Self.discAlphas[shape])
         }
     }
 
@@ -163,9 +196,7 @@ final class GlassWave {
             let dy = LoomGlassWaveSpec.shadowDrop + step * LoomGlassWaveSpec.shadowBlur, side = rest + max(0, dy)
             let left = x * (1 - (Double(i) + 0.5) / Double(Self.steps.count) / 2)
             loom_path_begin()
-            c.move(x, rest / 2)
-            c.line(width - x, rest / 2)
-            c.line(width - x, rest)
+            c.move(width - x, rest)
             c.line(width - left, rest)
             c.line(width - left, side)
             c.line(width - x, side)

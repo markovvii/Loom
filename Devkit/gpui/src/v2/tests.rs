@@ -2733,6 +2733,37 @@ fn delta(base: u32, last: &[u8], sequence: u32, next: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn a_small_kept_frame_releases_both_large_lists_and_keeps_its_image() -> Result<()> {
+    let mut s = surface(32, 32);
+    for color in [RED, BLUE] {
+        let mut large = List::new();
+        for _ in 0..1024 {
+            large.quad([0., 0., 1., 1.], color);
+        }
+        s.stage(&[&large.finish()])?;
+    }
+    let mut small = List::new();
+    small.upload(1);
+    small.image(1, 0., 0.);
+    let expected = s.read(&small.finish())?;
+    let mut keep = List::new();
+    keep.push(frame::KEEP, &[1, 0, 0, 1]);
+    let keep = keep.finish();
+    for _ in 2..list::SHRINK_LOW_FRAMES {
+        s.stage(&[&keep])?;
+    }
+    let mut invalid = List::new();
+    invalid.push(frame::KEEP, &[1, 0, 0, 2]);
+    assert!(s.stage(&[&invalid.finish()]).is_err());
+    assert!(s.list.items.capacity() >= 1024 && s.spare.items.capacity() >= 1024);
+    s.stage(&[&keep])?;
+    assert!(s.list.items.capacity() < 1024 && s.spare.items.capacity() < 1024);
+    s.resize(32, 32, 1.)?;
+    assert_eq!(s.read(&keep)?, expected);
+    Ok(())
+}
+
+#[test]
 fn kept_records_need_the_frame_they_name() {
     let mut first = List::new();
     first.quad([0., 0., 32., 32.], BLUE);

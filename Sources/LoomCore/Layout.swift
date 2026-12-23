@@ -452,8 +452,16 @@ public final class LayoutEngine {
         if let h = maxHeight, h.isFinite { inner.height = min(inner.height, h) }
         inner.width = max(0, inner.width - padding.horizontal)
         inner.height = max(0, inner.height - padding.vertical)
-        let fixed = e.kind == .zstack && LayoutEngine.hasFixedSize(e, in: p, width: width, height: height)
-        let content = e.kind == .svg ? svgSize(e, inner, width: width, height: height) : arrange(e, inner, place: false, fixed: fixed, range: &range)
+        let content: CGSize
+        if e.kind == .zstack, width?.isFinite == true, height == nil,
+           e.storedStyle.widthPercent != nil, let aspect = e.storedStyle.aspect, aspect > 0 {
+            content = .zero
+        } else if e.kind == .svg {
+            content = svgSize(e, inner, width: width, height: height)
+        } else {
+            let fixed = e.kind == .zstack && LayoutEngine.hasFixedSize(e, in: p, width: width, height: height)
+            content = arrange(e, inner, place: false, fixed: fixed, range: &range)
+        }
         var w = content.width + padding.horizontal
         var h = content.height + padding.vertical
         if let fw = width { w = fw.isFinite ? fw : (p.width.isFinite ? p.width : w) } else if maxWidth == .infinity, p.width.isFinite { w = max(w, p.width) }

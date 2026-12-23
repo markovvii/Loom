@@ -18,7 +18,8 @@ MetalView("aurora", "accent", "#FF2D55", "#34C759", 0.5, animated: true).frame(w
 - Full Metal needs `app` trust at compile time and at render time, and so does a call to a name that is neither a built-in nor a block of the document.
 - A shader that goes over its budget three frames in a row is switched off and the plain view is shown.
 - With no Metal device, or an unknown name at run time, the view is drawn plain. The exception is `.layerEffect("identity", passes:)` with only `blur` passes: without Metal it is blurred on the CPU off the main thread, with the same `within`, `edge` and `linear` results.
-- On LoomDesktop (Linux and Windows) a `MetalView` whose block is Loom shader is drawn on the CPU from the same program: at most 384 pixels on its longer side, or 128 while it animates, scaled up to the view. A `LOOM_MATERIAL` in Loom shader shades the CPU scene renderer once per vertex and the colours are blended across each triangle, so keep the colour detail in the geometry there. Effects (`.colorEffect`, `.layerEffect`, `.distortionEffect`) of your own are not drawn on LoomDesktop yet.
+- On LoomDesktop (Linux and Windows) a `MetalView` whose block is Loom shader is drawn on the CPU from the same program: at most 384 pixels on its longer side, or 128 while it animates, scaled up to the view.
+- There, a `LOOM_MATERIAL` in Loom shader shades the CPU scene renderer once per vertex and the colours are blended across each triangle, so keep the colour detail in the geometry. Effects (`.colorEffect`, `.layerEffect`, `.distortionEffect`) of your own are not drawn on LoomDesktop yet.
 
 ## Built-in shaders
 
@@ -34,7 +35,7 @@ MetalView("aurora", "accent", "#FF2D55", "#34C759", 0.5, animated: true).frame(w
 | `pixellate` | `.layerEffect` | cell size |
 | `mosaic` | `.layerEffect`, `animated: true` | `[columns, rows]`, stage seconds, `[coarse, fine]` divisors, `[x, y]` block offset (below) |
 | `glow` | `.layerEffect` | colour, radius, strength |
-| `scatter` | `.layerEffect`, `animated: true` | blocks that leave in a sweeping front and fly by a formula (below) |
+| `scatter` | `.layerEffect`, `animated: true` | blocks that leave in a sweeping front and fly by a formula (the `surface` topic) |
 | `aurora` | `MetalView`, `animated: true` | three colours, speed |
 | `gradient` | `MetalView` | two colours, angle in degrees |
 | `meshGradient` | `MetalView`, `animated: true` | four colours, phase offset, `[brightness, saturation, white]`, `[x, y, w, h]` canvas (below) |
@@ -293,7 +294,8 @@ ZStack {
 
 - `.shader(name, args: [...], textures: [...])`: up to 8 arguments and 2 texture inputs. Nodes with the same mesh, shader and arguments draw in one call.
 - `Model` nodes and `.ascii` scenes draw their built-in materials instead.
-- `Mesh(geometry: ["positions": [x, y, z, …], "normals": [...], "colors": [r, g, b, a, …], "indices": [...]])` draws your own triangles: up to 65,536 vertices and 196,608 indices, colours from 0 to 1 (the material reads them as `surface.color`, so they can carry per-vertex data), normals computed from the triangles when left out, and every three vertices a triangle when `indices` is left out. Equal geometry values share one mesh.
+- `Mesh(geometry: ["positions": [x, y, z, …], "normals": [...], "colors": [r, g, b, a, …], "indices": [...]])` draws your own triangles: up to 65,536 vertices and 196,608 indices, colours from 0 to 1 (the material reads them as `surface.color`, so they can carry per-vertex data), normals computed from the triangles when left out.
+- Without `indices` every three vertices are a triangle. Equal geometry values share one mesh.
 
 ## Staged mosaic reveal
 
@@ -308,31 +310,6 @@ Image("avatar").frame(width: 60, height: 42).cornerRadius(21).clip()
 ```
 
 Swap the effect for the plain view when the last cell is sharp, so nothing ticks after the reveal.
-
-## Scattering blocks
-
-`layerEffect("scatter", …, animated: true)` splits the view into square blocks and moves each block on its own path: a front sweeps over the view, and each block it reaches leaves its place, flies with a push, a wind and drag, sways, shrinks or grows and fades. Before the front a block stays in place, so at 0 s the view looks plain. It draws only the blocks with content, and nothing outside the view's bounds: give the view room around the content for the blocks to fly into.
-
-Every argument is a list; a missing value or 0 takes the default.
-
-| # | Argument | Meaning |
-|---|---|---|
-| 1 | `[block, seed, most]` | Block side in points (2). The seed picks the random paths (0: one from the grid). At most `most` blocks (65,536, or 1,048,576 in app documents); past it the blocks get larger. |
-| 2 | `[sweep, ragged, jitter, sway]` | Seconds the front takes to cross the view (0: every block leaves at once). `ragged` bends the front with noise and `jitter` spreads single blocks, both as shares of the crossing. `sway` is a wobble in points that grows over a block's life. |
-| 3 | `[dx, dy]` or `[x, y, 1]` | The front's direction ([1, 0]: left to right), or its origin in points for a front that grows from that point. |
-| 4 | `[kick, floor, bx, by]` | The push in points per second in a random direction, at least `floor` (0…1) of it, plus `[bx, by]` times the push. From an origin, `bx` pushes outwards. |
-| 5 | `[wx, wy, spread, drag]` | Wind in points per second², varied by `spread` (0.8: 0.6…1.4 times). From an origin, `wx` blows outwards. With `drag` a block reaches the wind's speed divided by `drag` instead of speeding up for ever. |
-| 6 | `[shortest, longest, fade, ease]` | Life in seconds (0.5), random between the two. The block fades from `fade` (0…1) of its life to the end. With `ease` a block speeds up from rest over that many seconds. |
-| 7 | `[from, to, glow, until]` | The block's scale at the start and end of its life (1 and 1), and a brightening `glow` that fades by `until` of its life. |
-| 8 | `[specks, seconds]` | The share of blocks that only shrink and fade in place, within about `seconds`. |
-
-```loom
-state since = 0.0
-Image("card").frame(width: 280, height: 120).padding(60)
-    .layerEffect("scatter", [1], [0.8], [1, 0], [60, 0.5], [0, -240], [0.35, 0.75, 0.75, 0.35], animated: true, clock: ["since": since])
-```
-
-A block's path is a formula of the time, so a frame costs the same at any moment and a clock with `since` can start or skip anywhere. Swap the effect for nothing when the last block's life is over: the shader keeps asking for frames while it is shown.
 
 ## Shader clock and argument animation
 
