@@ -83,7 +83,7 @@ extension ScenePhysics {
         }
         switch name {
         case "g3d.fixedTime":
-            return .double((clock.time * 10_000).rounded() / 10_000)
+            return .double((fixedTime * 10_000).rounded() / 10_000)
         case "g3d.velocity":
             guard let n = target(args, in: scene) else { return .null }
             let v = world.linearVelocity(n.body)

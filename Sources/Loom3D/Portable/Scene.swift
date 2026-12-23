@@ -971,6 +971,7 @@ public final class Scene3DModel {
                     let n: Node3D
                     if let found = existing(c) {
                         n = found
+                        if n.bodySpec != .null { hasBodies = true }
                     } else {
                         n = Node3D(c)
                         attach(n, c)

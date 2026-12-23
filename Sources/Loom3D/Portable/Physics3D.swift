@@ -36,6 +36,8 @@ final class ScenePhysics {
     var clock = LoomFixedClock(hz: Int(ScenePhysics.hz), maxSteps: ScenePhysics.maxStepsPerFrame)
     var tickEvery = Int.max
     var fixedTick: (() -> Void)?
+    private var tickTime: Double?
+    var fixedTime: Double { tickTime ?? clock.time }
     var layerNames: [String] = []
     var navAgents: [Int32: P3NavAgent] = [:]
     var generation = 0
@@ -741,7 +743,11 @@ final class ScenePhysics {
         sensors.removeAll(keepingCapacity: true)
         let t0 = DispatchTime.now().uptimeNanoseconds
         while steps < due {
-            if let tick = fixedTick, (clock.steps - Int64(due - steps)) % Int64(tickEvery) == 0 { tick() }
+            if let tick = fixedTick, (clock.steps - Int64(due - steps)) % Int64(tickEvery) == 0 {
+                tickTime = clock.time - Double(due - steps - 1) * h
+                tick()
+                tickTime = nil
+            }
             if followers > 0 { follow(Float(h)) }
             if !fields.isEmpty { applyFields() }
             if grabbed != nil { applyGrab() }

@@ -1,6 +1,7 @@
 #if os(Linux) || os(Windows)
 import CLoomHost
 import Foundation
+import Loom2D
 import Loom3D
 import LoomCore
 
@@ -86,10 +87,17 @@ final class Scenes {
             if found.count < SceneDriver3D.maxScenes, element.kind == .scene3D, element.style.scene3d != .null { found.append(element) }
         }
         if found.isEmpty, screen.runtime.root.kind == .scene3D { found = [screen.runtime.root] }
+        if let primary = shown.first?.element, let i = found.firstIndex(where: { $0 === primary }), i > 0 {
+            found.remove(at: i)
+            found.insert(primary, at: 0)
+        }
         shown = found.map { element in
             shown.first { $0.element === element } ?? Shown(element, driver())
         }
-        for (index, element) in found.enumerated() { shown[index].driver.sync(element, primary: index == 0) }
+        let drivesClock = screen.physicsSimulation?.drivesDocumentClock != true
+        for (index, element) in found.enumerated() {
+            shown[index].driver.sync(element, primary: index == 0 && drivesClock)
+        }
     }
 
     func paint(_ element: Element, _ canvas: Canvas, _ bounds: CGRect, _ radii: Radii, turn: Int, visible: Area) {
