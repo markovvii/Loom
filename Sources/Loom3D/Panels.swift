@@ -279,7 +279,7 @@ extension LoomScenePlugin {
         let ascii = (scene.linear || r.asciiUnavailable ? nil : config.ascii).map { AsciiFrame(config: $0, background: config.background, fogColor: config.fogColor ?? config.background, time: Float(scene.time), scale: Float(r.layer.contentsScale)) }
         guard r.resize(size, scale: scale, textureCap: scene.limits.textureBytes, ascii: ascii != nil, tiltShift: config.tiltShift != nil) != .zero else { return }
         let shadows = uniforms.lightDir.w > 0.5
-        if shadows { r.ensureShadowMap(LoomScenePlugin.shadowMapSize) }
+        if shadows { r.ensureShadowMap(SceneShadows3D.mapSize) }
         let bg = panelsBehind ? 0 : config.background
         let color = ScenePluginPolicy.premultipliedClearRGBA(packedBGRA: bg)
         let clear = MTLClearColor(red: color.r, green: color.g, blue: color.b, alpha: color.a)

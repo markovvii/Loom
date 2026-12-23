@@ -21,6 +21,7 @@ public final class SceneDriver3D {
     private var spec = Value.null
     private var camera = SceneCamera3D()
     private var view = SceneView3D()
+    private var linear = false
     private var paused = false
     private var ticking = true
     private var size = CGSize.zero
@@ -127,6 +128,8 @@ public final class SceneDriver3D {
         view.fog = nil
         if let fog = fields?["fog"]?.asList, fog.count == 2 { view.fog = (Scene3DModel.float(fog[0], 10), Scene3DModel.float(fog[1], 40)) }
         view.triangles = scene.limits.triangles
+        view.shadows = SceneShadows3D(fields)
+        linear = fields?["linear"]?.isTruthy ?? false
         scene.wind = Scene3DModel.wind(fields?["fields"] ?? .null)
         gravity = Scene3DModel.vec(fields?["gravity"], F3(0, -9.81, 0))
         budget.configure(fields, trust: scene.trust)
@@ -263,9 +266,9 @@ public final class SceneDriver3D {
         let start = DispatchTime.now().uptimeNanoseconds
         if needsUpdate { scene.update() }
         needsUpdate = false
+        view.lighting = SceneLighting3D(scene.authoredNodes)
         look(after: unseen)
         unseen = 0
-        view.lighting = SceneLighting3D(scene.authoredNodes)
         needsDraw = false
         guard raster.draw(scene, view, width: width, height: height) else { return false }
         drawMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
@@ -281,7 +284,11 @@ public final class SceneDriver3D {
             target += camera.target
         }
         let turn = M3D.lookAt(eye: position, target: target)
-        view.viewProj = camera.projection(distance: max(0.1, simd_length(position - target)), aspect: Float(max(1, size.width)) / Float(max(1, size.height)), fov: camera.fov) * turn
+        let distance = max(0.1, simd_length(position - target))
+        view.viewProj = camera.projection(distance: distance, aspect: Float(max(1, size.width)) / Float(max(1, size.height)), fov: camera.fov) * turn
+        view.shadow = view.shadows.active(view.lighting, linear: linear)
+            ? SceneShadows3D.fit(direction: view.lighting.direction, viewProj: view.viewProj, distance: distance, ortho: camera.ortho, fogFar: view.fog?.far)
+            : nil
         view.eye = position
         view.right = F3(turn.columns.0.x, turn.columns.1.x, turn.columns.2.x)
         view.up = F3(turn.columns.0.y, turn.columns.1.y, turn.columns.2.y)

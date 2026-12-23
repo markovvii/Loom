@@ -14,6 +14,8 @@ struct RasterSurface3D {
     var texture = -1
     var culls = true
     var flipsBack = false
+    var casts = true
+    var receives = true
 
     init(material: UInt8, roughness: UInt8, metalness: UInt8) {
         kind = material == SceneMaterialShader.kind ? 1 : material & 3
@@ -38,6 +40,8 @@ struct RasterLight3D {
     var sun = F3(0, 0, 0)
     var ambient = F3(0, 0, 0)
     var points: [(position: F3, range: Float, color: F3)] = []
+    var shadow: RasterShadow3D?
+    var shadows = SceneShadows3D()
     var fogs = false
     var fogStart: Float = 0
     var fogDepth: Float = 1
@@ -50,7 +54,7 @@ struct RasterLight3D {
     }
 
     func isUniform(_ surface: RasterSurface3D) -> Bool {
-        surface.texture < 0 && (surface.kind == RasterSurface3D.unlit || surface.kind == 1 && points.isEmpty)
+        surface.texture < 0 && (surface.kind == RasterSurface3D.unlit || surface.kind == 1 && points.isEmpty && (shadow == nil || !surface.receives))
     }
 
     @inline(__always)
@@ -69,8 +73,15 @@ struct RasterLight3D {
     @inline(__always)
     private func lit(_ surface: RasterSurface3D, base: F3, occlusion: Float, world: F3, normal: F3) -> F3 {
         let facing = max((normal * towardsSun).sum(), 0)
-        var light = ambient * ((Self.skyShare + Self.slopeShare * normal.y) * occlusion)
-        light += sun * (facing * (Self.occludedSunShare + (1 - Self.occludedSunShare) * occlusion))
+        var visibility: Float = 1, ambientKeep: Float = 1, sunKeep: Float = 1
+        if let shadow, surface.receives {
+            if facing > 0 { visibility = shadow.visibility(world, normal) }
+            let t = min(1, facing * 5)
+            ambientKeep = shadows.ambient + (1 - shadows.ambient) * visibility * t * t * (3 - 2 * t)
+            sunKeep = 1 - shadows.strength * (1 - visibility)
+        }
+        var light = ambient * ((Self.skyShare + Self.slopeShare * normal.y) * occlusion * ambientKeep)
+        light += sun * (facing * (Self.occludedSunShare + (1 - Self.occludedSunShare) * occlusion) * sunKeep)
         for point in points {
             let offset = point.position - world
             let distance = (offset * offset).sum().squareRoot()
@@ -86,7 +97,7 @@ struct RasterLight3D {
         let graze = 1 - max((normal * towardsEye).sum(), 0)
         let squared = graze * graze
         let reflected = mirror + (F3(repeating: 1) - mirror) * (squared * squared * graze * surface.gloss * Self.rimShare)
-        return base * light * (1 - surface.metalness) + reflected * (sun * highlight + ambient * (Self.ambientReflection * occlusion))
+        return base * light * (1 - surface.metalness) + reflected * (sun * (highlight * visibility) + ambient * (Self.ambientReflection * occlusion))
     }
 }
 

@@ -88,7 +88,7 @@ public final class LoomScenePlugin: LoomViewPlugin {
         var background: UInt32 = 0
         var fog: (Float, Float)? = nil
         var fogColor: UInt32? = nil
-        var shadows = true
+        var shadows = SceneShadows3D()
         var paused = false
         var idleFps: Double = 0
         var gravity = F3(0, -9.81, 0)
@@ -98,8 +98,6 @@ public final class LoomScenePlugin: LoomViewPlugin {
         var ascii: Ascii3DConfig? = nil
         var vignette: Float = 0
         var tiltShift: TiltShift3D? = nil
-        var shadowStrength: Float = 0.65
-        var shadowAmbient: Float = 1
         var contactShadows = true
         var hoverPaused = false
         var frost: Float = 0
@@ -163,7 +161,6 @@ public final class LoomScenePlugin: LoomViewPlugin {
     public internal(set) var stats = LoomSceneStats()
     public var onFrame: ((LoomSceneStats) -> Void)?
     static let slowFramesToPause = 30
-    static let shadowMapSize = 1024
 
     let usesPanels: Bool
     let index: Int
@@ -474,7 +471,7 @@ public final class LoomScenePlugin: LoomViewPlugin {
             c.fieldSpec = r["fields"] ?? .null
             c.fields = LoomPhysicsField.parse(r["fields"], dimensions: 3)
             if let seed = r["seed"]?.asDouble, seed.isFinite { c.seed = UInt64(max(1, min(abs(seed), 9_007_199_254_740_991))) }
-            c.shadows = r["shadows"]?.isTruthy ?? true
+            c.shadows = SceneShadows3D(r)
             c.paused = r["paused"]?.isTruthy ?? false
             if let fps = r["idleFps"]?.asDouble, fps.isFinite, fps > 0 { c.idleFps = min(fps, LoomScenePlugin.ambientFps).rounded() } else { c.idleFps = 0 }
             c.ascii = Ascii3DConfig(r["ascii"])
@@ -482,8 +479,6 @@ public final class LoomScenePlugin: LoomViewPlugin {
             c.ticks = r["ticks"]?.isTruthy ?? true
             c.vignette = Scene3DModel.float(r["vignette"], 0).clamped(0...1)
             c.tiltShift = TiltShift3D(r["tiltShift"])
-            c.shadowStrength = Scene3DModel.float(r["shadowStrength"], 0.65).clamped(0...1)
-            c.shadowAmbient = Scene3DModel.float(r["shadowAmbient"], 1).clamped(0...1)
             c.contactShadows = r["contactShadows"]?.isTruthy ?? true
             c.hoverPaused = r["hoverPaused"]?.isTruthy ?? false
             c.frost = Scene3DModel.float(r["frost"], 0).clamped(0...1)
@@ -815,7 +810,7 @@ public final class LoomScenePlugin: LoomViewPlugin {
         uniforms.clock = F4(Float(scene.time.truncatingRemainder(dividingBy: Self.clockWrap)), config.vignette, Float(ripples), Float(occluders))
         let lights = SceneLighting3D(scene.authoredNodes)
         let dir = lights.direction
-        let shadowsOn = !config.linear && config.shadows && (lights.sun?.shadow ?? lights.isDefault) && renderer != nil
+        let shadowsOn = config.shadows.active(lights, linear: config.linear) && renderer != nil
         uniforms.lightDir = F4(dir, shadowsOn ? 1 : 0)
         uniforms.lightColor = F4(lights.color, 0)
         uniforms.ambient = F4(lights.ambient, Float(lights.points))
@@ -825,17 +820,16 @@ public final class LoomScenePlugin: LoomViewPlugin {
         let fogColor = config.fogColor.map { Scene3DModel.rgb($0) } ?? bg
         uniforms.fogColor = F4(fogColor, 1)
         if let (near, far) = config.fog {
-            uniforms.fog = F4(near, far, 1, Float(LoomScenePlugin.shadowMapSize))
+            uniforms.fog = F4(near, far, 1, Float(SceneShadows3D.mapSize))
         } else {
-            uniforms.fog = F4(0, 0, 0, Float(LoomScenePlugin.shadowMapSize))
+            uniforms.fog = F4(0, 0, 0, Float(SceneShadows3D.mapSize))
         }
         if shadowsOn {
-            let reach = config.fog.map { $0.1 } ?? (cam.ortho ? dist * 4 + 100 : dist * 3 + 20)
-            let fit = LoomScenePlugin.shadowFit(dir: dir, inverseViewProj: viewProj.inverse, reach: min(reach, dist * 3 + 40), size: Float(LoomScenePlugin.shadowMapSize))
+            let fit = SceneShadows3D.fit(direction: dir, viewProj: viewProj, distance: dist, ortho: cam.ortho, fogFar: config.fog?.1)
             uniforms.lightViewProj = fit.matrix
-            uniforms.shadow = F4(fit.texel, fit.bias, config.shadowStrength, config.shadowAmbient)
+            uniforms.shadow = F4(fit.texel, fit.bias, config.shadows.strength, config.shadows.ambient)
         } else {
-            uniforms.shadow = F4(0, 0, config.shadowStrength, 1)
+            uniforms.shadow = F4(0, 0, config.shadows.strength, 1)
         }
     }
 
@@ -880,36 +874,6 @@ public final class LoomScenePlugin: LoomViewPlugin {
         phases.time = now
     }
 
-    static func shadowFit(dir: F3, inverseViewProj inv: M4, reach: Float, size: Float) -> (matrix: M4, texel: Float, bias: Float) {
-        let rotation = M3D.lookAt(eye: -dir, target: .zero)
-        var lo = F3(repeating: .greatestFiniteMagnitude), hi = F3(repeating: -.greatestFiniteMagnitude)
-        for (x, y) in [(Float(-1), Float(-1)), (1, -1), (-1, 1), (1, 1), (0, 0), (0, -1), (0, 1)] {
-            let a = inv * F4(x, y, 0, 1), b = inv * F4(x, y, 1, 1)
-            guard abs(a.w) > 1e-9, abs(b.w) > 1e-9 else { continue }
-            let o = F3(a.x, a.y, a.z) / a.w, f = F3(b.x, b.y, b.z) / b.w
-            let span = simd_length(f - o)
-            guard span > 1e-6, span.isFinite else { continue }
-            let d = (f - o) / span
-            var t = min(reach, span)
-            if d.y < -1e-4, o.y > 0 { t = min(t, -o.y / d.y) }
-            for lift in [Float(-0.5), 4] {
-                let p = rotation * F4(o + d * max(0, t) + F3(0, lift, 0), 1)
-                lo = simd_min(lo, F3(p.x, p.y, p.z))
-                hi = simd_max(hi, F3(p.x, p.y, p.z))
-            }
-        }
-        guard lo.x <= hi.x, lo.y <= hi.y else { return (M3D.identity, 0, 0.0015) }
-        let raw = max(hi.x - lo.x, hi.y - lo.y) * 0.5 + 1
-        let extent = min(4096, pow(1.15, (log(max(raw, 1)) / log(1.15)).rounded(.up)))
-        let texel = extent * 2 / size
-        let cx = ((lo.x + hi.x) / 2 / texel).rounded() * texel, cy = ((lo.y + hi.y) / 2 / texel).rounded() * texel
-        var view = rotation
-        view.columns.3.x -= cx
-        view.columns.3.y -= cy
-        let near = -(hi.z + 80), far = -(lo.z - 2)
-        return (M3D.ortho(halfWidth: extent, halfHeight: extent, near: near, far: far) * view, texel, texel * 0.6 / max(far - near, 1))
-    }
-
     func contactOccluders(around target: F3) -> Int {
         var found: [(Float, F3, F3, Float)] = []
         for n in scene.authoredNodes where n.kind == .model && n.shown && n.hasBounds && n.castShadow {
@@ -948,7 +912,7 @@ public final class LoomScenePlugin: LoomViewPlugin {
     #endif
 
     @_spi(Benchmark) public func benchToggle(_ what: String, off: Bool) {
-        if what == "shadows" { config.shadows = !off; return }
+        if what == "shadows" { config.shadows.enabled = !off; return }
         let kinds: [String: Node3D.Kind] = ["grass": .grass, "particles": .particles, "models": .model, "terrain": .terrain, "meshes": .mesh]
         guard let kind = kinds[what] else { return }
         for n in scene.nodes where n.kind == kind { n.visible = !off }
