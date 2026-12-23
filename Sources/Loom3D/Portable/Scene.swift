@@ -465,10 +465,26 @@ public final class Scene3DModel {
     }
 
     private func resolveModelAsset(_ name: String) -> Model3DAsset? {
-        if let resolver = modelResolver {
-            return resolver(name, trust)
-        }
+        guard (1...200).contains(name.utf8.count) else { return nil }
+        if let resolver = modelResolver { return resolver(name, trust) }
+        guard trust == .app else { return nil }
         return ModelLibrary.asset(named: name, trust: trust)
+    }
+
+    func dispatchModelEvents(parameters: Int?, to handle: (String, [Value]) -> Void) {
+        guard !modelEvents.isEmpty else { return }
+        guard let parameters else {
+            modelEvents.removeAll(keepingCapacity: true)
+            return
+        }
+        let queued = modelEvents
+        modelEvents.removeAll(keepingCapacity: true)
+        for event in queued {
+            var args: [Value] = [.string(event.name)]
+            if parameters >= 2 { args.append(.string(event.id)) }
+            if parameters >= 3 { args.append(.string(event.clip)) }
+            handle("animationEvent", args)
+        }
     }
 
     func refreshPendingModels() -> Bool {

@@ -2,6 +2,7 @@ import Foundation
 import LoomSIMD
 import LoomCore
 import LoomModelPayload
+import protocol LoomUI.LoomModelAssetSource
 
 public struct ModelVertex3D {
     public var px: Float
@@ -1344,6 +1345,11 @@ public enum ModelLibrary {
         order.removeAll()
         cachedBytes = 0
         lock.unlock()
+    }
+
+    static func asset(named name: String, from source: LoomModelAssetSource, trust: LoomTrust) -> Model3DAsset? {
+        guard let data = source.modelPayloadData(named: name) else { return nil }
+        return asset(named: name, sourceScope: source.modelAssetScope, data: data, trust: trust)
     }
 
     public static func asset(named name: String, sourceScope: String? = nil, data: Data? = nil, trust: LoomTrust) -> Model3DAsset? {

@@ -50,11 +50,13 @@ final class Scenes {
     private var heldKeys: Set<String> = []
     private let handlers: Set<String>
     private let handlesKeys: Bool
+    private let animationEventParameters: Int
 
     init(_ screen: Screen) {
         self.screen = screen
         handlers = Set(screen.document.handlers.map(\.name))
         handlesKeys = handlers.contains("key")
+        animationEventParameters = screen.document.handlers.first { $0.name == "animationEvent" }?.parameters ?? 1
     }
 
     var takesKeys: Bool { handlesKeys && images > 0 }
@@ -75,7 +77,8 @@ final class Scenes {
     }
 
     private func driver() -> SceneDriver3D {
-        SceneDriver3D(trust: screen.runtime.trust, handlers: handlers) { [weak screen] name, args in
+        SceneDriver3D(trust: screen.runtime.trust, models: screen.options?.models, handlers: handlers,
+                      animationEventParameters: animationEventParameters) { [weak screen] name, args in
             _ = screen?.runtime.handle(name, args)
         }
     }

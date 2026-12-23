@@ -203,11 +203,7 @@ public final class LoomScenePlugin: LoomViewPlugin {
 
     private func resolveModel(named name: String, trust: LoomTrust) -> Model3DAsset? {
         if let lead = group { return lead.resolveModel(named: name, trust: trust) }
-        guard (1...200).contains(name.utf8.count) else { return nil }
-        if let source = view?.models {
-            guard let data = source.modelPayloadData(named: name) else { return nil }
-            return ModelLibrary.asset(named: name, sourceScope: source.modelAssetScope, data: data, trust: trust)
-        }
+        if let source = view?.models { return ModelLibrary.asset(named: name, from: source, trust: trust) }
         guard trust == .app else { return nil }
         if let asset = loadedModels[name] ?? ModelLibrary.asset(named: name, trust: trust) {
             return asset
@@ -664,23 +660,8 @@ public final class LoomScenePlugin: LoomViewPlugin {
     }
 
     private func dispatchModelEvents(_ view: LoomView) {
-        guard handlers.contains("animationEvent") else {
-            scene.modelEvents.removeAll(keepingCapacity: true)
-            return
-        }
-        let queued = scene.modelEvents
-        scene.modelEvents.removeAll(keepingCapacity: true)
-        for ev in queued {
-            let args: [Value]
-            if animationEventParameters >= 3 {
-                args = [.string(ev.name), .string(ev.id), .string(ev.clip)]
-            } else if animationEventParameters == 2 {
-                args = [.string(ev.name), .string(ev.id)]
-            } else {
-                args = [.string(ev.name)]
-            }
-            _ = view.handle("animationEvent", args)
-        }
+        let count = handlers.contains("animationEvent") ? animationEventParameters : nil
+        scene.dispatchModelEvents(parameters: count) { _ = view.handle($0, $1) }
     }
 
     func physicsEvents(_ view: LoomView) {
