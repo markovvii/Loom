@@ -151,7 +151,7 @@ struct ShaderParser {
             let start = tok
             if let n = identName(), n.hasPrefix("LOOM_"), isSymbol("(", peek(1)) {
                 let macro = String(n.dropFirst(5))
-                guard let kind = LoomShaderKind.allCases.first(where: { $0.macro == macro }) else { throw error("unknown entry \(n); use LOOM_FILL, LOOM_COLOR_EFFECT, LOOM_DISTORTION_EFFECT, LOOM_LAYER_EFFECT, LOOM_INSTANCE or LOOM_MATERIAL") }
+                guard let kind = LoomShaderKind.allCases.first(where: { $0.macro == macro }) else { throw error("unknown entry \(n); use LOOM_FILL, LOOM_COLOR_EFFECT, LOOM_DISTORTION_EFFECT, LOOM_LAYER_EFFECT, LOOM_INSTANCE, LOOM_MATERIAL or LOOM_PLACE") }
                 p += 2
                 let name = try ident()
                 try expect(")")

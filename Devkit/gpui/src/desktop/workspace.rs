@@ -10,7 +10,7 @@ use std::{
 };
 use winsafe::{CoInitializeEx, SHELLEXECUTEINFO, ShellExecuteEx, co};
 
-const PATIENCE: Duration = Duration::from_secs(1);
+pub(super) const PATIENCE: Duration = Duration::from_secs(1);
 
 thread_local! {
     static SLEEPING: Cell<Option<extern "C" fn(bool)>> = const { Cell::new(None) };
@@ -20,7 +20,7 @@ pub(super) fn lines(paths: &str) -> Vec<String> {
     paths.split('\n').filter(|path| !path.is_empty()).map(str::to_owned).collect()
 }
 
-fn worker(work: impl FnOnce() + Send + 'static) -> bool {
+pub(super) fn worker(work: impl FnOnce() + Send + 'static) -> bool {
     let run = || {
         let _apartment = CoInitializeEx(co::COINIT::APARTMENTTHREADED | co::COINIT::DISABLE_OLE1DDE);
         work();

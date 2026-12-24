@@ -52,4 +52,38 @@ final class PathDataTests: XCTestCase {
         }
         XCTAssertNil(parse("M0 0" + String(repeating: " L1 1", count: 14_000)))
     }
+
+    func testNumbersAreTheSameDoublesAsTheirText() throws {
+        var random = SystemRandomNumberGenerator()
+        func digits(_ range: ClosedRange<Int>) -> String {
+            String((0..<Int.random(in: range, using: &random)).map { _ in "0123456789".randomElement(using: &random)! })
+        }
+        var numbers = ["0", "-0", "+0", "-0.0", "00012.50", "5.", ".5", "-.25", "+7", "0.1", "53.3888407", "1000000000", "999999999.999999",
+                       "123456789.123456", "123456789.1234567", "0.000000000000001", "0.12345678901234567890", "000000000000000000001", "900719.9254740992", "900719.9254740993", "0.9007199254740993", "0.0000000000000000001",
+                       "0.00000000000000000001", "1e3", "-2.5E-3", "1e-320"]
+        for _ in 0..<4_000 {
+            let sign = ["", "-", "+"].randomElement(using: &random)!, exponent = Int.random(in: 0..<8, using: &random) == 0 ? "e-\(digits(1...2))" : ""
+            numbers.append(sign + digits(1...9) + (Bool.random(using: &random) ? "." + digits(0...18) : "") + exponent)
+        }
+        for number in numbers {
+            let expected = try XCTUnwrap(Double(number), number)
+            let point = try XCTUnwrap(parse("M\(number) 1")?.points.first, number)
+            XCTAssertEqual(Double(point.x).bitPattern, expected.bitPattern, number)
+        }
+        for number in ["1000000001", "-1000000000.01", "999999999999999", "1e10", "1000000000000000000000", "-", ".", "1e400"] {
+            XCTAssertNil(parse("M\(number) 1"), number)
+        }
+    }
+
+    func testOnlyPathLettersAreCommands() {
+        for byte in UInt8(0)..<128 {
+            let letter = String(UnicodeScalar(byte))
+            let isKnown = ["M 1 1": "MmLlTt", "M 1": "HhVv", "M 1 1 1 1": "SsQq", "M 1 1 1 1 1 1": "Cc", "M 1 1 0 0 0 9 9": "Aa", "M": "Zz"].first { $0.value.contains(letter) }
+            guard let isKnown else {
+                if !"0123456789 ,\n\t\r\u{0C}".contains(letter) { XCTAssertNil(parse("M0 0 \(letter)"), letter) }
+                continue
+            }
+            XCTAssertNotNil(parse("M0 0 \(letter)\(isKnown.key.dropFirst())"), letter)
+        }
+    }
 }

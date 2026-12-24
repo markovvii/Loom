@@ -1,6 +1,7 @@
 import Foundation
 import LoomCore
 import LoomDeformables
+import LoomGame
 import LoomSIMD
 import LoomUI
 
@@ -26,6 +27,8 @@ extension LoomView: LoomPhysicsHost {
     public func physicsPoint(_ point: CGPoint, in container: Element) -> CGPoint? {
         (container.renderObject as? LoomPluginLayer)?.convert(point, from: contentLayer)
     }
+
+    public var pixelsPerPoint: CGFloat { window?.backingScaleFactor ?? 2 }
 
     public func handlePhysics(_ name: String, _ arguments: [Value]) { _ = handle(name, arguments) }
 }
@@ -91,10 +94,6 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomViewPlugin {
         var gravityScale: Float
     }
 
-    public static func applies(to document: Document) -> Bool {
-        document.nodes.contains { n in n.props.contains { $0.key == .physics || $0.key == .game } }
-    }
-
     weak var view: LoomView?
     private let layered: LoomGame2D
     override var game: LoomGame2D { layered }
@@ -114,7 +113,6 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomViewPlugin {
     var focusObservers: [NSObjectProtocol] = []
     @_spi(Benchmark) public var isFocused: (LoomView) -> Bool = LoomPhysicsPlugin.focused
     var runGate = LoomUserActionGate(runsPerAction: 1)
-    private var tilemapSeen = Set<ObjectIdentifier>()
     private var deformableSeen = Set<ObjectIdentifier>()
     private var pausedAnimations = false
     let usesCamera: Bool
@@ -173,25 +171,8 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomViewPlugin {
 
     override func beginSync() {
         letterHosts.removeAll(keepingCapacity: true)
-        tilemapSeen.removeAll(keepingCapacity: true)
         deformableSeen.removeAll(keepingCapacity: true)
-        guard usesGame, let view else { return }
-        if owner == nil {
-            syncSprites(view.runtime.root, skipping: Set(followers.compactMap { $0.assigned.map(ObjectIdentifier.init) }))
-        } else if let c = assigned {
-            syncSprites(c)
-        }
-    }
-
-    func syncSprites(_ root: Element, skipping: Set<ObjectIdentifier> = []) {
-        var seen = Set<ObjectIdentifier>()
-        func visit(_ e: Element) {
-            guard skipping.isEmpty || !skipping.contains(ObjectIdentifier(e)) else { return }
-            if !e.style.hidden, case let .record(g) = e.style.game, g["kind"]?.asString == "sprite", syncSprite(e) { seen.insert(ObjectIdentifier(e)) }
-            for c in e.children { visit(c) }
-        }
-        visit(root)
-        pruneSprites(seen)
+        super.beginSync()
     }
 
     override func containerLeft() {
@@ -211,15 +192,6 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomViewPlugin {
         run = BoundedRun()
     }
 
-    override func applyExtraConfiguration(_ r: LoomRecord?) { applyCameraConfig(r?["camera"]) }
-
-    override func scaleChanged() {
-        for i in game.tilemaps.indices {
-            game.tilemaps[i].spec = .null
-            game.tilemaps[i].scale = 0
-        }
-    }
-
     override func containerFound(_ c: Element) {
         guard let view else { return }
         if pausedAnimations && !config.pauseAnimations { view.loomPauseAnimationsWhenHidden(in: nil) }
@@ -229,12 +201,12 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomViewPlugin {
         movesHostedViews = view.pluginHasHostedViews(in: c)
     }
 
-    override func containerResized() { resizeCamera() }
-
-    override func takesGameElement(_ e: Element, at origin: CGPoint) -> Bool {
-        if syncTilemap(e, origin: origin) { tilemapSeen.insert(ObjectIdentifier(e)) }
-        return true
-    }
+    override func spriteDrawing() -> P2GameDrawing? { LoomSpriteLayer() }
+    override func tilemapDrawing() -> P2GameDrawing? { LoomTilemapLayers() }
+    override func showSprite(_ i: Int) { attachSpriteLayer(i) }
+    override func showTilemap(_ i: Int) { attachTilemapRoot(i) }
+    override func loadAtlas(_ key: String, _ image: String, _ pixels: LoomPixelArt?) { readAtlas(key, image, pixels) }
+    override func showCamera(_ view: P2CameraView?) -> Bool { moveContent(view) }
 
     override func takesExtraBody(_ e: Element, spec: LoomRecord, parent: CGPoint, at origin: CGPoint, changed: inout Bool) -> Bool {
         if P2BodyPlan.isLetters(e.style.body) {
@@ -248,7 +220,7 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomViewPlugin {
     }
 
     override func finishElements() {
-        if !game.tilemaps.isEmpty || !tilemapSeen.isEmpty { pruneTilemaps(tilemapSeen) }
+        super.finishElements()
         guard !deformables.isEmpty else { return }
         for i in deformables.indices.reversed() {
             guard let e = deformables[i].element, deformableSeen.contains(ObjectIdentifier(e)) else { removeDeformable(i); continue }
@@ -304,11 +276,6 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomViewPlugin {
 
     override func wakeExtras() { wakeDeformables() }
 
-    override func stepExtras(_ h: Double) {
-        if !game.sprites.isEmpty { stepSprites(h) }
-        if game.camera != nil { stepCamera(Float(h)) }
-    }
-
     override func advanceExtras(_ elapsed: Double) -> [(String, [Value])] {
         let deformation = stepDeformables(elapsed)
         deformableAlpha = deformation.alpha
@@ -319,20 +286,6 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomViewPlugin {
     override func didRest(stopped: Bool) {
         if stopped || (particles?.count ?? 0) == 0 && particleRenderer != nil { releaseParticles() }
     }
-
-    override func tileOwner(_ body: Int32) -> String? {
-        guard let t = game.tileBodies[body], t < game.tilemaps.count else { return nil }
-        return game.tilemaps[t].element?.style.id ?? ""
-    }
-
-    override func tileSensorID(_ shape: Int32, _ body: Int32) -> String? {
-        guard let i = game.tileBodies[body], i < game.tilemaps.count else { return nil }
-        let u = Int(world.shapeUserData(shape))
-        if u > 0, u <= game.tilemaps[i].triggers.count { return game.tilemaps[i].triggers[u - 1] }
-        return game.tilemaps[i].element?.style.id
-    }
-
-    override func contentPoint(_ q: CGPoint) -> CGPoint { cameraView?.content(q) ?? q }
 
     override func pressPoint(_ p: CGPoint) -> CGPoint? {
         guard let view, let l = container?.renderObject as? LoomPluginLayer else { return nil }
@@ -368,7 +321,7 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomViewPlugin {
     }
 
     override func knowsExtra(_ id: String) -> Bool {
-        letterSet(id) != nil || deformables.contains { $0.element?.style.id == id } || game.sprites.contains { $0.element.style.id == id }
+        letterSet(id) != nil || deformables.contains { $0.element?.style.id == id } || super.knowsExtra(id)
     }
 
     override func extraTargets(_ id: String) -> [Int32]? {
@@ -380,10 +333,10 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomViewPlugin {
             startIfNeeded()
             return true
         }
-        return performGame(name, args) || performConfetti(name, args)
+        return super.performExtra(name, args) || performConfetti(name, args)
     }
 
-    override func queryExtra(_ name: String, _ args: [Value]) -> Value? { queryDeformable(name, args) ?? queryGame(name, args) }
+    override func queryExtra(_ name: String, _ args: [Value]) -> Value? { queryDeformable(name, args) ?? super.queryExtra(name, args) }
 
     override func appendExtraIDs(from a: V2, to b: V2, into result: inout [String]) { appendDeformableIDs(from: a, to: b, into: &result) }
 

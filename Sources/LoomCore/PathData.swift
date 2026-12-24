@@ -176,11 +176,13 @@ private struct SVGPathScanner {
         c == UInt8(ascii: " ") || c == UInt8(ascii: ",") || c == UInt8(ascii: "\n") || c == UInt8(ascii: "\t") || c == UInt8(ascii: "\r") || c == 0x0C
     }
 
-    private static func isDigit(_ c: UInt8) -> Bool {
-        c >= UInt8(ascii: "0") && c <= UInt8(ascii: "9")
+    private static func isCommand(_ c: UInt8) -> Bool {
+        switch c | 0x20 {
+        case UInt8(ascii: "m"), UInt8(ascii: "l"), UInt8(ascii: "h"), UInt8(ascii: "v"), UInt8(ascii: "c"), UInt8(ascii: "s"),
+             UInt8(ascii: "q"), UInt8(ascii: "t"), UInt8(ascii: "a"), UInt8(ascii: "z"): return true
+        default: return false
+        }
     }
-
-    private static let commands = Set("MmLlHhVvCcSsQqTtAaZz".utf8)
 
     mutating func skipSeparators() -> Bool {
         while index < bytes.count, Self.isSeparator(bytes[index]) { index += 1 }
@@ -188,7 +190,7 @@ private struct SVGPathScanner {
     }
 
     mutating func command() -> UInt8? {
-        guard index < bytes.count, Self.commands.contains(bytes[index]) else { return nil }
+        guard index < bytes.count, Self.isCommand(bytes[index]) else { return nil }
         index += 1
         return bytes[index - 1]
     }
@@ -210,34 +212,49 @@ private struct SVGPathScanner {
 
     mutating func number() -> CGFloat? {
         _ = skipSeparators()
+        guard let value = LoomNumberText.read(bytes, at: &index), abs(value) <= 1e9 else { return nil }
+        return CGFloat(value)
+    }
+}
+
+package enum LoomNumberText {
+    package static func read(_ bytes: [UInt8], at index: inout Int) -> Double? {
+        func isDigit(_ k: Int) -> Bool { k < bytes.count && bytes[k] >= UInt8(ascii: "0") && bytes[k] <= UInt8(ascii: "9") }
         let begin = index
-        if index < bytes.count, bytes[index] == UInt8(ascii: "-") || bytes[index] == UInt8(ascii: "+") { index += 1 }
+        var k = index
+        if k < bytes.count, bytes[k] == UInt8(ascii: "-") || bytes[k] == UInt8(ascii: "+") { k += 1 }
         var digits = 0
-        while index < bytes.count, Self.isDigit(bytes[index]) {
-            index += 1
+        var significand: UInt64 = 0, scale: UInt64 = 1
+        while isDigit(k) {
+            significand = significand &* 10 &+ UInt64(bytes[k] - UInt8(ascii: "0"))
+            k += 1
             digits += 1
         }
-        if index < bytes.count, bytes[index] == UInt8(ascii: ".") {
-            index += 1
-            while index < bytes.count, Self.isDigit(bytes[index]) {
-                index += 1
+        if k < bytes.count, bytes[k] == UInt8(ascii: ".") {
+            k += 1
+            while isDigit(k) {
+                significand = significand &* 10 &+ UInt64(bytes[k] - UInt8(ascii: "0"))
+                scale = scale &* 10
+                k += 1
                 digits += 1
             }
         }
-        guard digits > 0 else {
-            index = begin
-            return nil
-        }
-        if index < bytes.count, bytes[index] == UInt8(ascii: "e") || bytes[index] == UInt8(ascii: "E") {
-            var exponent = index + 1
+        guard digits > 0 else { return nil }
+        let end = k
+        if k < bytes.count, bytes[k] == UInt8(ascii: "e") || bytes[k] == UInt8(ascii: "E") {
+            var exponent = k + 1
             if exponent < bytes.count, bytes[exponent] == UInt8(ascii: "-") || bytes[exponent] == UInt8(ascii: "+") { exponent += 1 }
-            if exponent < bytes.count, Self.isDigit(bytes[exponent]) {
-                index = exponent
-                while index < bytes.count, Self.isDigit(bytes[index]) { index += 1 }
+            if isDigit(exponent) {
+                k = exponent
+                while isDigit(k) { k += 1 }
             }
         }
-        guard let text = String(bytes: bytes[begin..<index], encoding: .ascii), let value = Double(text),
-              value.isFinite, abs(value) <= 1e9 else { return nil }
-        return CGFloat(value)
+        index = k
+        if k == end, digits <= 19, significand <= 1 << 53 {
+            let value = Double(significand) / Double(scale)
+            return bytes[begin] == UInt8(ascii: "-") ? -value : value
+        }
+        guard let value = Double(String(decoding: bytes[begin..<k], as: UTF8.self)), value.isFinite else { return nil }
+        return value
     }
 }

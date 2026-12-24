@@ -540,21 +540,6 @@ extension Renderer {
     }
 }
 
-public protocol LoomHostedLayer: LoomHostedContent {
-    func update(_ element: Element, size: CGSize, scale: CGFloat, space: CGColorSpace, theme: LoomTheme)
-    var playsMedia: Bool { get }
-    var playbackVisibleAncestorID: String? { get }
-    var playsInBackgroundWindow: Bool { get }
-    func setPlayable(_ playable: Bool)
-}
-
-public extension LoomHostedLayer {
-    var playsMedia: Bool { false }
-    var playbackVisibleAncestorID: String? { nil }
-    var playsInBackgroundWindow: Bool { false }
-    func setPlayable(_ playable: Bool) {}
-}
-
 public enum LoomLayerProperty: String {
     case position, bounds, transform, sublayerTransform, opacity, contents, backgroundColor
     case cornerRadius, borderWidth, borderColor, shadowOpacity, shadowRadius, shadowOffset, shadowColor, shadowPath
@@ -604,10 +589,10 @@ public extension LoomCurve {
 
 extension Renderer {
     func rehostMedia(under root: CALayer) {
-        let view = mediaOwnerView?.appKitView
+        let host = mediaOwnerView, view = host?.appKitView
         var stack: [CALayer] = [root]
         while let layer = stack.popLast() {
-            if let l = layer as? LoomLayer, let h = l.hosted, h.layer.superlayer === l { h.hosted(in: view) }
+            if let l = layer as? LoomLayer, let h = l.hosted, h.layer.superlayer === l { h.mount(in: host) }
             if let text = layer as? TextLayer { text.rehostEmoji(in: view) }
             if let sublayers = layer.sublayers { stack.append(contentsOf: sublayers) }
         }

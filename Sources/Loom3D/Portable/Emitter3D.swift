@@ -249,6 +249,7 @@ final class Emitter3D {
     }
 
     func advance(_ dt: Float, world: M4, budget: Int) {
+        if particles.count > budget { particles.removeLast(particles.count - max(0, budget)) }
         if !warmed {
             warmed = true
             for _ in 0..<Int((spec.warmUp / Self.step).rounded()) { move(Self.step * spec.speed, world: world, budget: budget) }

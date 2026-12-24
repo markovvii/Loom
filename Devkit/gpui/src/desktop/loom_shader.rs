@@ -17,7 +17,7 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
                 .validate(&module)
                 .unwrap_or_else(|error| panic!("{}: {}", path.display(), error.emit_to_string(&source)));
-            assert!(module.entry_points.iter().any(|point| point.name == "loom_fragment"), "{}", path.display());
+            assert!(module.entry_points.iter().any(|point| matches!(point.name.as_str(), "loom_fragment" | "loom_place")), "{}", path.display());
             checked += 1;
         }
         assert!(checked >= 15, "{checked}");

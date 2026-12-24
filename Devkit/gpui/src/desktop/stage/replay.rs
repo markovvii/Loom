@@ -88,7 +88,7 @@ fn moved(shape: &Shape, by: Point<Pixels>, stops: impl FnOnce(u32, u16) -> u32) 
         Shape::Text(id, line, x, baseline, scale, zooms, opacity, ink) => {
             Shape::Text(*id, *line, x + f32::from(by.x), baseline + f32::from(by.y), *scale, *zooms, *opacity, *ink)
         }
-        Shape::Image(draw) => Shape::Image(Draw { bounds: draw.bounds + by, image: draw.image + by, radii: draw.radii, data: Arc::clone(&draw.data) }),
+        Shape::Image(draw) => Shape::Image(Draw { bounds: draw.bounds + by, image: draw.image + by, radii: draw.radii, opacity: draw.opacity, data: Arc::clone(&draw.data) }),
         Shape::Group(group, bounds) => Shape::Group(*group, *bounds + by),
         _ => return None,
     })
@@ -220,6 +220,26 @@ mod tests {
         let painted = frame(|| row(30.));
         assert_eq!(places(&replayed), places(&painted));
         assert_eq!(places(&replayed).len(), 3);
+        reset();
+    }
+
+    #[test]
+    fn a_replayed_picture_keeps_its_opacity() {
+        reset();
+        let pixels = gpui::BgraImage::from_bgra(1, 1, vec![0, 0, 255, 255]).unwrap();
+        let data = Arc::new(gpui::RenderImage::from_frames([gpui::ImageFrame { image: pixels, delay: std::time::Duration::ZERO }]));
+        let picture = |y: f32| {
+            let whole = rect(10., y, 40., 40.);
+            crate::desktop::stage::image(Draw { opacity: 0.5, ..Draw::whole(whole, data.clone()) });
+        };
+        let (mut row_at, mut number) = (LoomStretch::default(), 0);
+        frame(|| {
+            row_at = recorded(|| picture(50.));
+            number = loom_replay_number();
+        });
+        let replayed = frame(|| assert!(loom_replay(number, row_at.start, row_at.end, 0., -20.).whole));
+        let painted = frame(|| picture(30.));
+        assert!(replayed.items()[1].shape == painted.items()[1].shape);
         reset();
     }
 

@@ -22,6 +22,35 @@ final class ChildScreenTests: XCTestCase {
 
     private func frame(_ id: String, in screen: Screen) throws -> CGRect { try element(id, in: screen).frame }
 
+    func testReplacingMessagesReleasesTheOpeningList() throws {
+        let document = try LoomCompiler.compile("state messages = []\nRect()")
+        weak var first: LoomParsedSpans?
+        let screen: Screen
+        do {
+            let message = LoomParsedSpans(plain: "First")
+            first = message
+            screen = try Screen(document: document, title: "", size: size, state: ["messages": .list([.spans(message)])])
+        }
+        XCTAssertEqual(screen.runtime.value(of: "messages")?.asList?.count, 1)
+        screen.runtime.set("messages", .list([]))
+        draw(screen)
+        XCTAssertNil(first)
+        XCTAssertEqual(screen.runtime.value(of: "messages"), .list([]))
+    }
+
+    func testOpeningArgumentsStillSupplyMetadataAndRequirementsAfterAChange() throws {
+        for header in ["meta width = amount", "requires amount"] {
+            let document = try LoomCompiler.compile("state amount = 100\n\(header)\nRect()")
+            let screen = try Screen(document: document, title: "", size: size, state: ["amount": .int(200)])
+            screen.runtime.set("amount", .null)
+            if header == "requires amount" {
+                XCTAssertTrue(screen.unmetNeeds.isEmpty)
+            } else {
+                XCTAssertEqual(screen.meta("width"), .int(200))
+            }
+        }
+    }
+
     func testFieldsOfStateAreWrittenIntoTheChildWhenTheyChange() throws {
         let window = try open("""
         state name = "Alpha"
@@ -261,5 +290,110 @@ final class ChildScreenTests: XCTestCase {
         window.embedded = { _ in child }
         draw(window)
         XCTAssertEqual(child.background, window.background)
+    }
+
+    func testAnOverlayLeavesToTheScreenBelowWhatItsControlsDoNotTake() throws {
+        let inputs = ".onTap { emit(\"tap\") }.onHover { emit(\"hover\", hovering) }.onMenu { emit(\"menu\") }.onMagnify { emit(\"pinch\") }.onDrop { emit(\"drop\") }"
+        let page = try open("ZStack(alignment: .topLeading) { Media(\"below\").fillWidth().fillHeight(); Media(\"above\").fillWidth().fillHeight() }.fillWidth().fillHeight()")
+        let below = try open("ScrollView { Rect().frame(width: 200, height: 900)\(inputs) }.fillWidth().fillHeight()")
+        let above = try open("""
+        state shown = true
+        ZStack(alignment: .topLeading) {
+            Rect().frame(width: 40, height: 40).background("#FF0000").margin(leading: 10, top: 10)
+            Media("unclaimed").frame(width: 40, height: 40).margin(leading: 60, top: 10)
+            if shown { ZStack { Media("claimed").frame(width: 40, height: 40) }.frame(width: 40, height: 40).margin(leading: 120, top: 10)\(inputs) }
+        }.fillWidth().fillHeight()
+        """)
+        page.embedded = { $0 == "below" ? below : above }
+        var events: [String] = []
+        for (name, screen) in [("below", below), ("above", above)] {
+            screen.emitted = { event, arguments in
+                events.append(([name, event] + arguments.map(\.text)).joined(separator: " "))
+                return true
+            }
+        }
+        draw(page)
+        func heard(at x: CGFloat, _ y: CGFloat) throws -> [String] {
+            let p = CGPoint(x: x, y: y), scroll = try XCTUnwrap(below.hit(p) { $0.kind == .scroll }?.element)
+            events = []
+            page.move(p, held: false)
+            for button in [0, 1] as [UInt32] {
+                page.down(p, button: button, clicks: 1, modifiers: 0)
+                page.up(p, button: button, clicks: 1, modifiers: 0)
+            }
+            page.hold(p)
+            page.pinch(p, by: 0, .began)
+            page.pinch(p, by: 0, .cancelled)
+            page.files = ["a"]
+            page.dropFiles(at: p)
+            page.scroll(p, dx: 0, dy: -30, precise: true)
+            if scroll.scrollOffset.y != 0 { events.append("below scrolls") }
+            scroll.scrollOffset.y = 0
+            page.move(CGPoint(x: -10, y: -10), held: false)
+            return events
+        }
+        func all(_ name: String, scrolls: Bool = true) -> [String] {
+            ["hover true", "tap", "menu", "menu", "pinch", "pinch", "drop"].map { "\(name) \($0)" } + (scrolls ? ["below scrolls"] : []) + ["\(name) hover false"]
+        }
+        for (x, y) in [(30, 30), (80, 30), (28, 178)] as [(CGFloat, CGFloat)] { XCTAssertEqual(try heard(at: x, y), []) }
+        XCTAssertEqual(try heard(at: 140, 30), all("above", scrolls: false))
+        above.passesThroughNonInteractive = true
+        for (x, y) in [(30, 30), (80, 30), (28, 178)] as [(CGFloat, CGFloat)] { XCTAssertEqual(try heard(at: x, y), all("below")) }
+        XCTAssertEqual(try heard(at: 140, 30), all("above"))
+        above.runtime.set("shown", .bool(false))
+        draw(page)
+        XCTAssertEqual(try heard(at: 140, 30), all("below"))
+    }
+
+    func testAWheelGoesToTheFirstScreenThatScrolls() throws {
+        let page = try open("ZStack(alignment: .topLeading) { for name in [\"list\", \"strip\", \"button\"] key name { Media(name).fillWidth().fillHeight() } }.fillWidth().fillHeight()")
+        let screens = try [
+            "list": open("ScrollView { Rect().frame(width: 200, height: 900) }.fillWidth().fillHeight()"),
+            "strip": open("ZStack(alignment: .topLeading) { ScrollView { Rect().frame(width: 40, height: 100).onTap { } }.frame(width: 40, height: 40) }.fillWidth().fillHeight()"),
+            "button": open("ZStack(alignment: .topLeading) { Rect().frame(width: 80, height: 40).onTap { } }.fillWidth().fillHeight()"),
+        ]
+        page.embedded = { screens[$0] }
+        for name in ["strip", "button"] { screens[name]?.passesThroughNonInteractive = true }
+        draw(page)
+        func offsets(after x: CGFloat) -> [CGFloat?] {
+            XCTAssertTrue(page.scroll(CGPoint(x: x, y: 20), dx: 0, dy: -30, precise: false))
+            draw(page)
+            return ["list", "strip"].map { name in screens[name].flatMap { screen in screen.hit(CGPoint(x: 20, y: 20)) { $0.kind == .scroll }?.element.scrollOffset.y } }
+        }
+        XCTAssertEqual(offsets(after: 20), [0, 30])
+        XCTAssertEqual(offsets(after: 60), [30, 30])
+        screens["button"]?.passesThroughNonInteractive = false
+        XCTAssertFalse(page.scroll(CGPoint(x: 60, y: 20), dx: 0, dy: -30, precise: false))
+    }
+
+    func testAnOverlayKeepsItsOpenMenuAndTheFocusOfTheWindow() throws {
+        let page = try open("""
+        VStack(spacing: 0) {
+            TextField("Search").id("search").frame(width: 200, height: 40)
+            ZStack(alignment: .topLeading) { Media("below").fillWidth().fillHeight(); Media("above").fillWidth().fillHeight() }.frame(width: 200, height: 260)
+            Rect().frame(width: 0, height: 0).takesFocus(false)
+        }
+        """)
+        let below = try open("Rect().fillWidth().fillHeight().takesFocus(false).onTap { }")
+        let above = try open("ZStack(alignment: .topLeading) { TextField(\"Name\").id(\"name\").frame(width: 200, height: 30) }.fillWidth().fillHeight()")
+        page.embedded = { $0 == "below" ? below : above }
+        above.passesThroughNonInteractive = true
+        draw(page)
+        func press(_ p: CGPoint, button: UInt32 = 0) {
+            page.down(p, button: button, clicks: 1, modifiers: 0)
+            page.up(p, button: button, clicks: 1, modifiers: 0)
+        }
+        press(CGPoint(x: 20, y: 20))
+        XCTAssertTrue(page.editing)
+        press(CGPoint(x: 100, y: 200))
+        XCTAssertTrue(page.editing)
+        let far = CGPoint(x: 100, y: 200)
+        XCTAssertTrue(page.child(far) === below)
+        press(CGPoint(x: 20, y: 55), button: 1)
+        XCTAssertNotNil(above.painter.menu)
+        XCTAssertTrue(page.child(far) === above)
+        press(CGPoint(x: 195, y: 295))
+        XCTAssertNil(above.painter.menu)
+        XCTAssertTrue(page.child(far) === below)
     }
 }

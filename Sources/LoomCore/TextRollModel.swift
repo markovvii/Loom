@@ -1,5 +1,4 @@
 import Foundation
-import LoomCore
 
 public struct TextRollSpec: Equatable, Sendable {
     public var pending = false
@@ -20,7 +19,43 @@ public struct TextRollSpec: Equatable, Sendable {
     }
 }
 
+public struct TextRollPlayback {
+    public enum Phase: Equatable {
+        case text
+        case pending
+        case waiting
+        case rolling(Double)
+    }
+
+    private var played = 0.0
+    private var run: (start: Double, end: Double, duration: Double, curve: LoomTimingCurve)?
+
+    public init() {}
+
+    public mutating func stop() { run = nil }
+
+    public mutating func phase(_ spec: TextRollSpec?, at now: Double, media: Double, on clock: (Double) -> Double) -> Phase {
+        guard let spec, !spec.pending, spec.at > 0 else {
+            run = nil
+            return spec?.pending == true ? .pending : .text
+        }
+        if spec.at != played {
+            let start = clock(spec.at + spec.delay)
+            played = spec.at
+            run = spec.at + spec.delay + spec.duration > media ? (start, start + spec.duration, spec.duration, LoomTimingCurve(spec.curve)) : nil
+        }
+        guard let run, now < run.end else { return .text }
+        return now < run.start ? .waiting : .rolling(run.curve.value(at: (now - run.start) / run.duration))
+    }
+}
+
 public enum TextRollModel {
+    public struct Digit: Equatable, Sendable {
+        public let value: Int
+        public let byte: Int
+        public let unit: Int
+    }
+
     public struct MorphSample: Equatable, Sendable {
         public let offsetY: Double
         public let scale: Double
@@ -43,6 +78,19 @@ public enum TextRollModel {
         let offset = max(-1, min(1, distance)) * height * offsetFactor
         let scale = 1 - (1 - minScale) * amount
         return MorphSample(offsetY: offset, scale: scale, opacity: Float(1 - amount))
+    }
+
+    public static func digits(in text: String, outside pictures: [Range<Int>] = []) -> [Digit] {
+        var digits: [Digit] = [], byte = 0, unit = 0
+        for character in text {
+            let bytes = character.utf8
+            if bytes.count == 1, let code = bytes.first, (48...57).contains(code), !pictures.contains(where: { $0.contains(byte) }) {
+                digits.append(Digit(value: Int(code) - 48, byte: byte, unit: unit))
+            }
+            byte += bytes.count
+            unit += character.utf16.count
+        }
+        return digits
     }
 
     public static func digitSteps(digits: [Int], turns: Int) -> [Int] {

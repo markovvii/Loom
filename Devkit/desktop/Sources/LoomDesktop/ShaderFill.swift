@@ -237,6 +237,9 @@ extension Painter {
             if fields["fill"]?.isTruthy == true, fields["instances"] ?? .null == .null, e.style.mask.fields?["image"] == nil, portableFills.draws(name) {
                 return portable(name, fields, e, c, bounds, radii, in: visible)
             }
+            if fields["fill"]?.isTruthy == true, let place = fields["place"]?.asString, e.style.mask.fields?["image"] == nil, portableFills.places(name, with: place) {
+                return portable(name, fields, e, c, bounds, radii, in: visible, place: place)
+            }
             if name != "identity", ShaderEffect(e) == nil { Log.note("no drawing for shader \(name)") }
             return false
         }
@@ -259,13 +262,17 @@ extension Painter {
         return !c.shader(raster, arguments, at: seconds, bounds, radii) || moving
     }
 
-    private func portable(_ name: String, _ fields: LoomRecord, _ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, in visible: Area) -> Bool {
+    private func portable(_ name: String, _ fields: LoomRecord, _ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, in visible: Area, place: String? = nil) -> Bool {
         guard !c.t.area(bounds).shared(visible).isEmpty else { return false }
         let animated = !reducesMotion && fields["animated"]?.isTruthy == true, time = ShaderTime.of(e)
         let moving = time.sample(fields["clock"] ?? .null, running: animated, in: self)
         let arguments = ShaderArguments(fields["args"]?.asList ?? [], palette, limit: trusted ? 1e6 : Double(LoomShaderCode.maxUntrustedArgument))
-        guard let picture = portableFills.picture(name, for: e, size: bounds.size, magnitude: Double(c.t.magnitude * c.scale), arguments: arguments,
-                                                  time: Float(time.seconds.truncatingRemainder(dividingBy: 3600)), moving: animated, turn: turn) else { return false }
+        let seconds = Float(time.seconds.truncatingRemainder(dividingBy: 3600)), magnitude = Double(c.t.magnitude * c.scale)
+        let limit = Double(trusted ? LoomShaderCode.maxAppInstances : LoomShaderCode.maxInstances)
+        let count = Int(max(0, min(limit, fields["instances"]?.asDouble ?? 0)))
+        let drawn = if let place { portableFills.placed(name, place: place, count: count, for: e, size: bounds.size, magnitude: magnitude, arguments: arguments, time: seconds, moving: animated, turn: turn) }
+            else { portableFills.picture(name, for: e, size: bounds.size, magnitude: magnitude, arguments: arguments, time: seconds, moving: animated, turn: turn) }
+        guard let picture = drawn else { return false }
         c.pixels(picture.bgra, width: picture.width, bounds, picture: bounds, radii)
         return moving
     }

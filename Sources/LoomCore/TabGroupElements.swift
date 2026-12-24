@@ -31,6 +31,12 @@ public struct LoomTabGroupElements {
         return found
     }
 
+    public static func icons(_ id: String, in items: [Element]) -> [Element] {
+        var icons: [Element] = []
+        for item in items { collect(id + ".icon.", in: item, into: &icons) }
+        return icons
+    }
+
     private static func element(_ id: String, in root: Element) -> Element? {
         for c in root.children {
             if let found = c.style.id == id ? c : element(id, in: c) { return found }

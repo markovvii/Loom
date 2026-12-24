@@ -79,6 +79,19 @@ struct Canvas {
     var supportsBlendCapture = true
     #endif
 
+    private(set) var isInlineImage = false
+    private(set) var inlineRGBA: UInt32 = 0
+
+    var inlineInk: Ink? { isInlineImage ? Ink(rgba: inlineRGBA) : nil }
+
+    func forInlineImage(_ mark: Mark) -> Canvas {
+        var canvas = self
+        canvas.isInlineImage = true
+        canvas.inlineRGBA = mark.imageRGBA
+        canvas.alpha *= mark.shown
+        return canvas
+    }
+
     func scrolled(_ offset: CGPoint, slid: CGPoint) -> Affine {
         func snapped(_ length: Double, _ scale: Double) -> Double { scale > 0 && t.isStraight ? (length * scale).rounded() / scale : length }
         return t.moved(-snapped(offset.x.native, t.a * scale) - slid.x.native, -snapped(offset.y.native, t.d * scale) - slid.y.native)
@@ -88,6 +101,13 @@ struct Canvas {
         var canvas = self
         canvas.t = Affine.translation(x, y).then(t)
         canvas.alpha *= opacity
+        return canvas
+    }
+
+    func posed(_ pose: LoomContentPose, around center: CGPoint) -> Canvas {
+        var canvas = moved(0, pose.offset, opacity: pose.opacity)
+        let x = Double(center.x), y = Double(center.y)
+        canvas.t = Affine.translation(-x, -y).then(.scale(pose.scale, pose.scale)).then(.translation(x, y)).then(canvas.t)
         return canvas
     }
 

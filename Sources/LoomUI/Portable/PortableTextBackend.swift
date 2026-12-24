@@ -75,7 +75,8 @@ public final class LoomCoreTextBackend {
         public var firstFont: LoomFont? { length == 0 ? nil : LoomFont.attribute(storage.attribute(.font, at: 0, effectiveRange: nil)) }
         public var firstColor: LoomColor? { foreground(at: 0) }
         public var size: CGSize { stacked(width: .greatestFiniteMagnitude)?.size ?? .zero }
-        public var line: LoomShapedLine { cluster.breaker().rest(at: 0) }
+        public var typesetter: LoomClusterBreaker { cluster.breaker() }
+        public var line: LoomShapedLine { typesetter.rest(at: 0) }
 
         public func foreground(at index: Int) -> LoomColor? {
             index >= 0 && index < length ? storage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? LoomColor : nil

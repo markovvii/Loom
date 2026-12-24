@@ -1,5 +1,4 @@
 import Foundation
-import LoomCore
 
 public struct LoomRowPinSpec: Equatable {
     public enum Edge: String {
@@ -61,7 +60,7 @@ public struct LoomRowPinSpec: Equatable {
     }
 }
 
-public struct LoomPinRows {
+public struct LoomPinRows: Equatable {
     public let offsets: [CGFloat]
     public let heights: [CGFloat]
     public let origin: CGFloat
@@ -80,6 +79,13 @@ public struct LoomPinRows {
 
     func bottom(of row: Int) -> CGFloat? {
         offsets.indices.contains(row) && heights.indices.contains(row) ? offsets[row] + heights[row] : nil
+    }
+
+    public func keepsRow(of old: LoomPinRows, from top: CGFloat, to bottom: CGFloat, movedBy way: CGFloat) -> Bool {
+        guard let seen = old.rows(from: top, to: bottom) else { return false }
+        return old.indices.contains { key, row in
+            seen.contains(row) && index(of: key).map { abs(origin + offsets[$0] - old.origin - old.offsets[row] - way) < 0.01 } == true
+        }
     }
 
     public func rows(from top: CGFloat, to bottom: CGFloat) -> ClosedRange<Int>? {
@@ -137,14 +143,14 @@ public struct LoomRowPinPlan {
         self.viewport = viewport
     }
 
-    struct Placement {
-        let top: CGFloat
-        let shift: CGFloat
-        let leader: Int?
-        let heldAway: Bool?
+    public struct Placement {
+        public let top: CGFloat
+        public let shift: CGFloat
+        public let leader: Int?
+        public let heldAway: Bool?
     }
 
-    func placement(_ item: Item, at offset: CGFloat, scale: CGFloat, glide: [CGFloat]) -> Placement {
+    public func placement(_ item: Item, at offset: CGFloat, scale: CGFloat, glide: [CGFloat]) -> Placement {
         let top: CGFloat
         let leader: Int?
         if item.leading.isEmpty {
@@ -193,7 +199,7 @@ public struct LoomRowPinPlan {
 }
 
 extension LoomSpanPin {
-    func release(from start: LoomSpanPin, previousTop: CGFloat?, to endTop: CGFloat) -> (progress: [CGFloat], values: [CGFloat])? {
+    public func release(from start: LoomSpanPin, previousTop: CGFloat?, to endTop: CGFloat) -> (progress: [CGFloat], values: [CGFloat])? {
         let from = previousTop ?? start.top(at: 0)
         if abs(endTop - top(at: 0)) > 0.01 || abs(from - start.top(at: 0)) > 0.01 {
             let distance = from - endTop
@@ -225,5 +231,20 @@ extension LoomSpanPin {
         let progress = [0] + turns + [1]
         let rest = top(1)
         return (progress, progress.map { top($0) - rest })
+    }
+}
+
+extension Element {
+    public var verticalListPlace: (scroll: Element, top: CGFloat)? {
+        guard let list = layoutParent, list.kind != .hlist else { return nil }
+        var y = list.style.padding.top
+        var node = list
+        while true {
+            y += node.frame.minY
+            guard let parent = node.layoutParent else { return nil }
+            if parent.kind == .scroll { return (parent, y) }
+            if parent.kind == .hscroll { return nil }
+            node = parent
+        }
     }
 }

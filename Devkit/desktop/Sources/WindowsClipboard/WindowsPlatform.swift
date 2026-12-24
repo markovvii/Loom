@@ -70,7 +70,8 @@ public final class WindowsPlatform: PlatformServicing {
         pasteboard = WindowsPasteboard(Clipboard(owner))
         #if os(Windows)
         workspace = WindowsWorkspace(shell: HostShell(), events: WindowsSessionEvents(bus: HostSessionEvents(), deliver: Self.onMain),
-                                     base: base.workspace, processShell: HostProcessShell(), deliver: Self.onMain)
+                                     base: base.workspace, fileIcons: HostFileIcons(), processShell: HostProcessShell(),
+                                     thumbnails: WindowsFileThumbnails(shell: HostFileThumbnails()), deliver: Self.onMain)
         screens = WindowsScreens()
         captureProtection = WindowsCaptureProtection(build: ProcessInfo.processInfo.operatingSystemVersion.patchVersion) { loom_shield_window(UInt64($0), $1) }
         filePanels = WindowsFilePanels(driver: HostFileDialogs(), deliver: Self.onMain)

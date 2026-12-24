@@ -2,12 +2,20 @@ import Foundation
 import LoomCore
 import LoomCoreAnimationCA
 
-public protocol LoomHostedPlaybackLayer: LoomHostedLayer {
-    var onPlaybackEvent: ((Value) -> Void)? { get set }
-}
+public typealias LoomHostedLayerPlatform = LoomHostedContent
+public typealias LoomLayerProviderPlatform = LoomNativeContentProvider
 
-public protocol LoomHostedHitShape: LoomHostedLayer {
-    func takesPointer(at point: CGPoint) -> Bool
+public extension LoomHostedLayer {
+    var mountLayer: LoomHostLayer { layer }
+
+    func mount(in host: LoomHost?) {
+        let view = host?.appKitView
+        if let host, view == nil, let provider = self as? LoomNativeContentProvider {
+            provider.attached(to: host)
+        } else {
+            hosted(in: view)
+        }
+    }
 }
 
 extension LoomView {
@@ -18,18 +26,6 @@ extension LoomView {
         return !e.style.roundHit || inHitCircle(e.frame.size, p)
     }
 }
-
-public protocol LoomHostedMotionLayer: LoomHostedLayer {
-    func resize(to size: CGSize, curve: LoomCurve?)
-    func setShown(_ shown: Bool)
-}
-
-public extension LoomHostedMotionLayer {
-    func setShown(_ shown: Bool) {}
-}
-
-public typealias LoomHostedLayerFactory = (_ element: Element) -> LoomHostedLayer?
-public typealias LoomHostedLayerFilter = (_ element: Element) -> Bool
 
 final class NativePlayback {
     weak var control: LoomNativePlaybackControl?
@@ -94,7 +90,7 @@ extension Renderer {
             if let h = l.hosted {
                 l.insertSublayer(h.layer, at: 0)
                 if let sampling = l.surface?.sampling, LoomHostedLayersPlan.shouldApplySampling(sampling) { LoomSurfaceValues.applySampling(sampling, to: h.layer) }
-                h.hosted(in: mediaOwnerView?.appKitView)
+                h.mount(in: mediaOwnerView)
                 if h is LoomHostedMotionLayer { motionHosts.add(l) }
                 if let player = h as? LoomHostedPlaybackLayer {
                     player.onPlaybackEvent = { [weak self, weak l] event in

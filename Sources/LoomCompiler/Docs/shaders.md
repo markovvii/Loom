@@ -228,13 +228,39 @@ MetalView("quad", "#34C759", instances: map(bars, (h, i) => ["key": i, "x": 12 +
 | `"trail"` | Motion blur: the engine draws weighted copies along the last move (below) | none |
 
 - Built-ins: `quad` fills each instance with its colour argument; `atlas` draws texture input 0 at the instance's cell, tinted by an optional colour argument. Give a texture input `"grid": [columns, rows]` to number its cells.
-- Your own (app trust): `LOOM_INSTANCE(name) { … }` with `position`, `instance` (`uv`, `cellUV`, `opacity`, `cell`, `index`, `args`, `cellRect`, `cellBox`), `u` and `inputs`. `cellRect` is the cell's texture rectangle (x, y, width, height in 0…1) and `cellBox` its box in points around the instance's origin (x, y, width, height), so a shader can place and sample a glyph exactly.
+- Your own: `LOOM_INSTANCE(name) { … }` with `position`, `instance` (`uv`, `cellUV`, `opacity`, `cell`, `index`, `args`, `cellRect`, `cellBox`), `u` and `inputs`. `cellRect` is the cell's texture rectangle (x, y, width, height in 0…1) and `cellBox` its box in points around the instance's origin (x, y, width, height), so a shader can place and sample a glyph exactly.
 - A shader the app registers with `LoomShaders.register(bundle:)` may be named here too: the compiler can't see it and doesn't check its kind.
 - Under `.animation`, instances move to their new values; with a spring an instance re-aimed in flight keeps its speed.
 - At most 512 instances (16,384 in app documents).
 - `"trail"` blurs a moving glyph without a record per copy. Fields: `"move": [dx, dy]` (points moved since the last frame), `"grow"` (scale change), `"spread": [width, change]` (a sideways smear and its change), `"soft"` (smear while still), `"limit"` (longest smear), `"frame"` (frame duration in seconds) and `"width"` (glyph width).
 - The engine draws up to 18 copies, as many as the smear needs at 90 frames per second, weighted towards the middle and sharing `"opacity"`; copies at or below 0.008 are skipped and each copy counts towards the limit.
 - Each copy moves the centre and `args[0]`, `args[1]` by its offset and adds its scale offset to `args[2]`, so a trail needs those three args as the glyph's x, y and scale; copies keep the record's size, so size it for the largest copy.
+
+## Placed instances
+
+`MetalView(name, instances: count, place: "placeName")` places `count` quads on the GPU. The `LOOM_PLACE` shader runs once per instance from `instance.index`, `u.time`, `u.size` and `u.args`, so sparks move every frame with no records and no document work:
+
+```loom
+shader spark """
+LOOM_INSTANCE(spark) {
+    float2 d = instance.uv - 0.5;
+    return half4(half3(instance.args.rgb), 1) * half(saturate(1 - length(d) * 2) * instance.opacity);
+}
+"""
+shader sparkPlace """
+LOOM_PLACE(sparkPlace) {
+    float a = instance.index * 2.39996 + u.time;
+    float2 at = u.size * 0.5 + float2(cos(a), sin(a)) * u.size.y * 0.4;
+    return float4x4(float4(at, 12, a), float4(1, 0.8, 0.3, 1), float4(0), float4(0.5 + 0.5 * sin(u.time + instance.index), 0, 0, 0));
+}
+"""
+MetalView("spark", instances: 64, place: "sparkPlace", animated: true).frame(width: 200, height: 120)
+```
+
+- The `float4x4` it returns holds, by column: centre x, y, side and rotation in radians; `instance.args` for the pixel shader; `instance.cellBox`; opacity and `instance.cell`.
+- A side or opacity of 0 or less skips the instance. Positions are in points from the top-left.
+- Both shaders read the same `args`. A place shader has no `position` and samples no textures; it is a Loom shader at every trust, and the CPU renderers run it too.
+- `count` has the limits of an instance list.
 
 ## Glyph atlases
 

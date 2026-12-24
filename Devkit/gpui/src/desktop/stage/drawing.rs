@@ -323,7 +323,7 @@ pub fn loom_drawing_paint(
             return true;
         }
         let Some(data) = s.drawings.image(key, (opacity.clamp(0., 1.) * 255.).round() as u8) else { return false };
-        s.push(Some(bounds), Shape::Image(media::Draw { bounds, image: rect(ix, iy, iw, ih), radii: corners(a, b, c, d), data }));
+        s.push(Some(bounds), Shape::Image(media::Draw { bounds, image: rect(ix, iy, iw, ih), radii: corners(a, b, c, d), opacity: 1., data }));
         true
     })
 }

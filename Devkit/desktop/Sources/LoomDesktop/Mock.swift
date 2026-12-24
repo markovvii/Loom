@@ -132,8 +132,10 @@ final class Clock {
     private(set) var advanced = 0.0
     private var advancedAt: Double?
     private var origin: Double?
-    var media: Double { (origin ?? uptime()) + advanced }
+    var mediaOffset: Double { origin ?? started }
+    var media: Double { mediaOffset + now }
     var now: Double { advanced + (advancedAt.map { uptime() - $0 } ?? 0) }
+    private var started: Double { max(1, uptime() - advanced) }
     private var entries: [Entry] = []
     private var order = 0
     let frames = LoomFrameClockRegistry()
@@ -151,16 +153,23 @@ final class Clock {
         return { [weak entry] in entry?.work = nil }
     }
 
-    func advance(to time: Double, resumingFrames: Bool = false) {
+    func advance(to time: Double, resumingFrames: Bool = false, with root: Clock? = nil) {
         let time = max(advanced, time)
         if resumingFrames { frames.pause(for: time - advanced) }
         advanced = time
         advancedAt = uptime()
-        if origin == nil { origin = uptime() - advanced }
+        if let root, root !== self { origin = root.mediaOffset } else if origin == nil { origin = started }
         let due = entries.filter { $0.due <= advanced }.sorted { ($0.due, $0.order) < ($1.due, $1.order) }
         entries.removeAll { $0.due <= advanced }
         frames.deliver(at: advanced, ordered: true)
         for entry in due { entry.work?() }
+    }
+
+    func install(in libraries: LoomLibraries, for document: Document) -> LoomLibraries {
+        guard document.functions.contains("time.media") else { return libraries }
+        let result = LoomLibraries().merged(with: libraries)
+        result.implement("time.media") { [weak self] _ in self.map { .double($0.media) } ?? .null }
+        return result
     }
 
     func timer(_ kind: LoomTimerKind, _ seconds: Double, _ fire: @escaping () -> Void) -> () -> Void {

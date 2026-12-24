@@ -8,6 +8,7 @@ struct SceneView3D {
     var right = F3(1, 0, 0)
     var up = F3(0, 1, 0)
     var lighting = SceneLighting3D([])
+    var linear = false
     var shadows = SceneShadows3D()
     var shadow: SceneShadows3D.Projection?
     var fog: (near: Float, far: Float)?
@@ -37,6 +38,7 @@ final class SceneRaster3D {
         let ascii = (asciiDepth.capacity + asciiInfo.capacity) * 4 + (asciiSets.capacity + asciiTints.capacity) * 16
         return ascii + pixels.capacity + lanes.reduce(0) { $0 + $1.bytes } + (frame.light.shadow?.bytes ?? 0)
             + frame.vertices.capacity * MemoryLayout<RasterVertex3D>.stride
+            + frame.emissions.capacity * MemoryLayout<RasterEmission3D>.stride
             + frame.triangles.capacity * MemoryLayout<RasterTriangle3D>.stride + frame.bands.reduce(0) { $0 + $1.capacity * 4 }
     }
 
@@ -50,11 +52,12 @@ final class SceneRaster3D {
     }
 
     @discardableResult
-    func draw(_ scene: Scene3DModel, _ view: SceneView3D, width: Int, height: Int) -> Bool {
+    func draw(_ scene: Scene3DModel, _ view: SceneView3D, width: Int, height: Int, sprites: [String: SceneSprite3D] = [:]) -> Bool {
         var view = view
         if view.shadow != nil && !needsShadows(scene, ambient: view.shadows.ambient, ascii: view.ascii) { view.shadow = nil }
         guard begin(view, width: width, height: height) else { return false }
         frame.add(scene, view, materials)
+        if !sprites.isEmpty { frame.addEmitters(scene, view, sprites) }
         finish()
         return true
     }
@@ -131,6 +134,8 @@ extension RasterFrame3D {
         triangles.removeAll(keepingCapacity: true)
         surfaces.removeAll(keepingCapacity: true)
         textures.removeAll(keepingCapacity: true)
+        firstEmission = .max
+        emissions.removeAll(keepingCapacity: true)
         let count = (height + RasterLane3D.bandHeight - 1) / RasterLane3D.bandHeight
         if bands.count != count { bands = Array(repeating: [], count: count) }
         for band in bands.indices { bands[band].removeAll(keepingCapacity: true) }
@@ -372,13 +377,72 @@ extension RasterFrame3D {
                     shadow.cast(casters[a - base], casters[b - base], casters[c - base], culls: surface.culls)
                 }
             }
-            let codes = (vertices[a].code, vertices[b].code, vertices[c].code)
-            let any = codes.0 | codes.1 | codes.2
-            if any & RasterVertex3D.invalid != 0 || codes.0 & codes.1 & codes.2 & RasterVertex3D.outside != 0 { continue }
-            if any & (RasterVertex3D.near | RasterVertex3D.wide) == 0 {
-                add(a, b, c, surface, index, uniform)
-            } else {
-                clip(a, b, c, surface, index, uniform)
+            submit(a, b, c, surface, index, uniform)
+        }
+    }
+
+    private mutating func submit(_ a: Int, _ b: Int, _ c: Int, _ surface: RasterSurface3D, _ index: Int, _ uniform: Bool) {
+        let codes = (vertices[a].code, vertices[b].code, vertices[c].code)
+        let any = codes.0 | codes.1 | codes.2
+        if any & RasterVertex3D.invalid != 0 || codes.0 & codes.1 & codes.2 & RasterVertex3D.outside != 0 { return }
+        if any & (RasterVertex3D.near | RasterVertex3D.wide) == 0 {
+            add(a, b, c, surface, index, uniform)
+        } else {
+            clip(a, b, c, surface, index, uniform)
+        }
+    }
+
+    private func spriteArea(_ base: Int) -> Int {
+        let size = half * 2
+        var low = size, high = SIMD2<Float>.zero
+        for v in vertices[base...] {
+            if v.code & RasterVertex3D.invalid != 0 { return 0 }
+            if v.code & (RasterVertex3D.near | RasterVertex3D.wide) != 0 { return width * height }
+            let p = SIMD2(v.screen.x, v.screen.y)
+            low = pointwiseMin(low, p)
+            high = pointwiseMax(high, p)
+        }
+        let span = pointwiseMin(size, high) - pointwiseMax(.zero, low)
+        guard span.x > 0, span.y > 0 else { return 0 }
+        return (Int(span.x) + 2) * (Int(span.y) + 2)
+    }
+
+    mutating func addEmitters(_ scene: Scene3DModel, _ view: SceneView3D, _ sprites: [String: SceneSprite3D]) {
+        firstEmission = UInt32(triangles.count)
+        var surface = RasterSurface3D(material: RasterSurface3D.unlit, roughness: 0, metalness: 0)
+        surface.culls = false
+        let projection = view.viewProj, half = self.half
+        var available = max(65_536, width * height * 4)
+        func vertex(_ point: F3, _ u: Float, _ v: Float) -> RasterVertex3D {
+            RasterVertex3D(clip: projection * F4(point, 1), world: point, normal: .zero, color: .zero, uv: SIMD2(u, v), half: half)
+        }
+        for node in scene.emitterNodes where node.shown {
+            guard let emitter = node.emitter, let sprite = sprites[emitter.spec.image] else { continue }
+            let spec = emitter.spec
+            for particle in emitter.particles {
+                let instance = spec.instance(particle)
+                guard instance.color.w > 0, instance.place.w > 0 else { continue }
+                let base = vertices.count, index = emissions.count
+                let (a, b, c, d) = instance.corners(in: view, facing: spec.facing)
+                vertices.append(vertex(a, 0, 1))
+                vertices.append(vertex(b, 1, 1))
+                vertices.append(vertex(c, 0, 0))
+                vertices.append(vertex(d, 1, 0))
+                let area = spriteArea(base)
+                guard area > 0, area <= available else {
+                    vertices.removeLast(4)
+                    continue
+                }
+                let start = triangles.count
+                submit(base, base + 1, base + 2, surface, index, false)
+                submit(base + 2, base + 1, base + 3, surface, index, false)
+                guard triangles.count > start else {
+                    vertices.removeLast(vertices.count - base)
+                    continue
+                }
+                available -= area
+                emissions.append(RasterEmission3D(sprite: sprite, extra: instance.extra, color: instance.color,
+                                                        additive: spec.blend == .additive, linear: view.linear))
             }
         }
     }

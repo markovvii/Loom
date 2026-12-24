@@ -251,4 +251,58 @@ final class MetalTabBarTests: XCTestCase {
         spin()
         XCTAssertNil(raised()?.contents)
     }
+
+    func testAnElasticBarRecolorsTheIconsUnderTheLensAndMovesInWholePoints() throws {
+        let tabs = """
+        ZStack(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                for i in range(4) key i {
+                    ZStack(alignment: .topLeading) {
+                        ZStack { Rect().fill("#808080").frame(width: 20, height: 20) }.margin(leading: 39, top: 10).background("#00000000").id("tabs.icon." + str(i))
+                    }.frame(width: 98, height: 40).margin(leading: 4 + i * 98, top: 4).background("#00000000").id("tabs.item." + str(i))
+                        .accessibility(str(i), role: "radioButton", value: i == 0)
+                }
+            }.id("tabs.items").frame(width: 400, height: 48).background("#00000000")
+        }.id("tabs").frame(width: 400, height: 48).glass(radius: 24).margin(leading: 0, top: 100).accessibility("Tabs", role: "tabGroup")
+        """
+        let view = try view(tabs, state: """
+        meta tabGroup = "tabs"
+        meta tabGroupState = "group"
+        meta tabGroupElasticSelection = true
+        meta tabGroupInk = "text"
+        meta tabGroupSelectedInk = "accent"
+        state group = ["selected": 0, "reorder": false, "hidden": false]
+        """, height: 200)
+        show(view)
+        view.updateNow()
+        spin()
+        let plugin = try XCTUnwrap(view.plugin(LoomTabGroupPlugin.self)), items = try XCTUnwrap(element(view, id: "tabs.items")?.renderObject as? CALayer)
+        let overlay = try XCTUnwrap(items.superlayer?.sublayers?.drop { $0 !== items }.dropFirst().first as? LoomMetalGlassLayer)
+        XCTAssertNil(overlay.contents)
+        let metal = try XCTUnwrap(plugin.lens?.metal)
+        XCTAssertEqual(metal.ink?.icons.count, 4)
+        plugin.beginSelection(at: CGPoint(x: 53, y: 24), timestamp: 1)
+        plugin.updateSelection(at: CGPoint(x: 60, y: 24), timestamp: 100)
+        let held = plugin.selectionFrame
+        plugin.updateSelection(at: CGPoint(x: 60.4, y: 24), timestamp: 100)
+        XCTAssertEqual(plugin.selectionFrame, held)
+        plugin.updateSelection(at: CGPoint(x: 61, y: 24), timestamp: 100)
+        XCTAssertNotEqual(plugin.selectionFrame, held)
+        plugin.updateSelection(at: CGPoint(x: 53, y: 24), timestamp: 100)
+        spin()
+        let picture = try bytes(overlay.contents)
+        func pixel(_ x: CGFloat) -> [Int] {
+            let p = overlay.convert(CGPoint(x: x, y: 24), from: items), scale = overlay.contentsScale
+            let i = (Int(p.y * scale) * picture.width + Int(p.x * scale)) * 4
+            return picture.data[i..<i + 4].map(Int.init)
+        }
+        let inside = pixel(53), outside = pixel(249)
+        XCTAssertNotEqual(metal.ink?.selected, metal.ink?.neutral)
+        XCTAssertGreaterThan(inside[2] - inside[0], 120)
+        XCTAssertLessThan(outside.prefix(3).max() ?? 255, 60)
+        XCTAssertEqual(outside[3], 255)
+        plugin.endSelection(at: CGPoint(x: 53, y: 24))
+        spin()
+        XCTAssertNil(overlay.contents)
+    }
 }

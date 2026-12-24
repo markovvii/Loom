@@ -129,6 +129,20 @@ final class Emitter3DTests: XCTestCase {
         XCTAssertEqual(turned.x, 0, accuracy: 1e-4)
     }
 
+    func testShowingAnEmitterAgainSharesTheBudgetWithExistingParticles() throws {
+        let crowd = try SceneStage(nodes: """
+        Emitter3D(image: "spark", rate: 1000, life: 60, warmUp: 2).visible(shown).id("first")
+        Emitter3D(image: "spark", rate: 1000, life: 60, warmUp: 2).id("second")
+        """, states: "state shown = false", trust: .untrusted)
+        crowd.scene.update()
+        let limit = EmitterSpec3D.budget(.untrusted)
+        XCTAssertEqual(try crowd.node("second").emitter?.particles.count, limit)
+        try crowd.set("shown", true)
+        crowd.scene.update()
+        XCTAssertEqual(try crowd.node("first").emitter?.particles.count, limit)
+        XCTAssertEqual(try crowd.node("second").emitter?.particles.count, 0)
+    }
+
     func testBudgetsAndHostileValuesStayBounded() throws {
         let greedy = try stage("rate: 10000, life: 60, warmUp: 30", trust: .untrusted)
         greedy.scene.update()

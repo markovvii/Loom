@@ -126,8 +126,44 @@ final class TextSelectionTests: XCTestCase {
         XCTAssertGreaterThan(gap.r, 200)
         XCTAssertLessThan(gap.g, 40)
         XCTAssertLessThan(gap.b, 40)
-        let corner = decoded.rgb(Int(rects[0].minX.rounded(.down)), Int(rects[0].minY.rounded(.down)))
+        let drawn = try XCTUnwrap(screen.type.placed(screen.runtime.root).selectionRects(try XCTUnwrap(screen.painter.selection).range).first)
+        let corner = decoded.rgb(Int(drawn.minX.rounded(.down)), Int(drawn.minY.rounded(.down)))
         XCTAssertGreaterThan(corner.g, 200)
         XCTAssertGreaterThan(corner.b, 200)
     }
+
+    func testASelectedBlankLineJoinsTheLinesAroundIt() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let theme = folder.appendingPathComponent("theme.json"), page = folder.appendingPathComponent("page.loom"), image = folder.appendingPathComponent("page.png")
+        try Data(##"{"Mine": {"isDark": false, "fonts": {}, "colors": {"selection": "#ff0000"}}}"##.utf8).write(to: theme)
+        try Data(##"Text("some words here\n\nand more").font(size: 16).selectable().frame(width: 240, height: 80).background("#ffffff")"##.utf8).write(to: page)
+        let options = try Options([page.path, "--theme", theme.path + ":Mine", "--size", "240x80", "--scale", "1", "--select", "1,10,200,70,1", "--shot", image.path])
+        let screen = try Screen(options)
+        XCTAssertTrue(try Desktop.run(screen, options))
+        XCTAssertEqual(screen.selectedText, "some words here\n\nand more")
+        let rects = screen.type.placed(screen.runtime.root).rects(0..<25), first = try XCTUnwrap(rects.first), last = try XCTUnwrap(rects.last)
+        let band = try XCTUnwrap(TestPNG.decode(try Data(contentsOf: image))).rgb(Int(first.minX.rounded()), Int((first.maxY + last.minY) / 2))
+        XCTAssertEqual([band.r, band.g, band.b], [255, 0, 0])
+    }
+
+    #if os(Linux)
+    func testASelectionIsAsHighAsInLoomUI() throws {
+        prepareDesktopText()
+        let type = try Typesetter(palette: Palette(file: nil, name: "Day"), images: Images(icons: nil, media: nil))
+        for (size, lineHeight, top, height) in [(13, nil, -14.08, 20), (14, nil, -15.84, 22), (16, nil, -17.6, 25), (28, nil, -31.68, 44), (14, 30, -26.4, 34)] as [(Double, Double?, CGFloat, CGFloat)] {
+            let spans = [Span(text: "some words here\n\nand more", face: Face(family: "IBM Plex Sans", size: size, weight: 400))]
+            let placed = Typesetter.Placed(content: Typesetter.Content(spans: spans, marks: [], lineHeight: lineHeight), block: type.block(Typesetter.Key(spans: spans, width: 400, lineHeight: lineHeight)), align: .start, width: 400, origin: .zero)
+            let rects = placed.selectionRects(0..<25)
+            XCTAssertEqual(rects.count, 3)
+            for (rect, baseline) in zip(rects, placed.block.baselines) {
+                XCTAssertEqual(rect.minY - placed.origin.y - CGFloat(baseline), top, accuracy: 0.001, "\(size)")
+                XCTAssertEqual(rect.height, height, "\(size)")
+            }
+            XCTAssertEqual(rects.map(\.minX), [0, 0, 0])
+            XCTAssertEqual(rects[1].width, 0)
+        }
+    }
+    #endif
 }

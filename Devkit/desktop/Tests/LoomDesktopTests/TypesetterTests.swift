@@ -40,6 +40,21 @@ final class TypesetterTests: XCTestCase {
         return (0..<block.lines).map { String(decoding: bytes[block.start($0)..<block.end($0)], as: UTF8.self) }
     }
 
+    func testTabsBreakAndDrawAtTheSameStops() {
+        let code = "if x {\n\tlet a = 1\n\t\treturn a\n}"
+        let made = block(code)
+        XCTAssertEqual(made.x(1, code.utf8.distance(from: code.startIndex, to: code.firstIndex(of: "l")!)), 28, accuracy: 0.01)
+        XCTAssertEqual(made.x(2, code.utf8.distance(from: code.startIndex, to: code.firstIndex(of: "r")!)), 56, accuracy: 0.01)
+        let table = "ab\tcd\tef\tgh\tij"
+        XCTAssertEqual(lines(block(table, width: 85), table), ["ab\tcd\tef\t", "gh\tij"])
+        for text in [table, code, "\u{5D0}\u{5D1}\t\u{5D2}\t12", "ab\t\u{5D0}\u{5D1}\t\u{5D2}"] {
+            for width in stride(from: 30.0, through: 200, by: 7) {
+                let made = block(text, width: width)
+                XCTAssertTrue(made.widths.allSatisfy { $0 <= width + 0.01 }, "\(text) \(width) \(made.widths)")
+            }
+        }
+    }
+
     func testLegacyStrikeUsesTheRunsInkAndCapHeight() throws {
         let large = Face(family: Palette.system, size: 26, weight: 700)
         let red = Ink(1, 0, 0), blue = Ink(0, 0, 1)

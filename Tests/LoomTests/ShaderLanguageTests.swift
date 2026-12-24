@@ -69,7 +69,15 @@ final class ShaderLanguageTests: XCTestCase {
             return mix(behind, half4(half3(tint * facing + u.camera.xyz * 0.0 + u.light.xyz * u.light.w * 0.0), 1), half(loom_arg(u, 0, 0.5)));
         }
         """)
-        for (name, source) in try Self.builtInCorpus() + [material] {
+        let place = ("place_orbit", """
+        float orbit(float i, float t) { return i * 0.7 + t; }
+        LOOM_PLACE(place_orbit) {
+            float a = orbit(instance.index, u.time);
+            float2 center = u.size * 0.5 + float2(cos(a), sin(a)) * u.size.y * 0.4;
+            return float4x4(float4(center, 6.0 + u.args[0].x, a), float4(1, 0.5, 0, 1), float4(0), float4(fract(a), 0, 0, 0));
+        }
+        """)
+        for (name, source) in try Self.builtInCorpus() + [material, place] {
             guard let program = try? LoomShaderLanguage.compile(source, name: name) else { continue }
             let file = dir.appendingPathComponent("\(name).wgsl")
             expected.insert(file.lastPathComponent)

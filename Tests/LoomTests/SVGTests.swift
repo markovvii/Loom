@@ -1093,4 +1093,22 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(content.gradients.count, 1)
         XCTAssertEqual(content.gradients[0].coords[5], 0)
     }
+
+    func testLongDecimalsGiveTheSamePointsAsTheirText() throws {
+        let numbers = ["0", "-0", "+7", "5.", ".5", "-.25", "53.3888407", "238.66666666666666", "0.12345678901234567890", "900719.9254740992",
+                       "900719.9254740993", "0.0000000000000000001", "12345.6789012345678901", "1e3", "-2.5E-3", "14.142135623730951"]
+        for number in numbers {
+            let expected = try XCTUnwrap(Double(number), number)
+            var scanner = NumberScanner(number + "em")
+            XCTAssertEqual(scanner.numberHere()?.bitPattern, expected.bitPattern, number)
+            XCTAssertEqual(scanner.i, number.utf8.count, number)
+        }
+        let (content, warnings) = try vector("<svg viewBox='0 0 100 100'><path d='M" + numbers.joined(separator: " ") + "'/></svg>")
+        XCTAssertEqual(warnings, [])
+        XCTAssertEqual(Array(content.points), numbers.map { Float(Double($0)!) })
+        for text in ["", "-", ".", "e5", "1e400"] {
+            var scanner = NumberScanner(text)
+            XCTAssertNil(scanner.numberHere(), text)
+        }
+    }
 }

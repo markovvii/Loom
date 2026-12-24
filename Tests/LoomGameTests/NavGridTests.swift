@@ -402,4 +402,36 @@ final class NavGridTests: XCTestCase {
             print("NavGrid \(g.columns)x\(g.rows) cells, \(shapes.count) shapes: build \(text(build)), move one item \(text(move / 20)) (\(updated / 20) cells), path mean \(text(paths / Double(pairs.count))) worst \(text(worst)) (\(expanded / pairs.count) cells expanded), reachable first \(text(firstReach)) then \(text(reach / Double(pairs.count))) (\(reachable)/\(pairs.count))")
         }
     }
+
+    func testStepsFarFromTheOriginKeepTheirDistance() throws {
+        var random = Random(state: 41)
+        for origin in [0, 5_000, 900_000] as [Float] {
+            var paths = 0
+            for _ in 0..<12 {
+                let blocked = (0..<14).map { _ in box(origin + random.range(0, 20), origin + random.range(0, 20), random.range(0.5, 5), random.range(0.5, 2), random.range(0, 90)) }
+                let g = try XCTUnwrap(LoomNavGrid(originX: origin, originZ: origin, sizeX: 20, sizeZ: 20, cell: 0.5))
+                g.update(blocked: blocked, open: [])
+                guard let path = g.path(from: SIMD2(origin + 0.5, origin + 0.5), to: SIMD2(origin + 19.5, origin + 19.5), radius: 0.4) else { continue }
+                paths += 1
+                for (a, b) in zip(path.points.dropFirst(), path.points.dropFirst(2)) {
+                    for step in 0...40 {
+                        let p = a + (b - a) * (Float(step) / 40)
+                        XCTAssertGreaterThan(trueClearance(p, blocked: blocked), 0.4 - 0.001 - 2 * origin.ulp)
+                    }
+                }
+            }
+            XCTAssertGreaterThan(paths, 6)
+        }
+    }
+
+    func testAnOpeningLetsAStepThroughAWallOnlyWhereItIs() {
+        let wall = box(0, 0, 1, 20)
+        let g = grid(blocked: [wall], open: [box(0, 4, 3, 2)])
+        let a = SIMD2<Float>(-3, 4), b = SIMD2<Float>(3, 4)
+        XCTAssertEqual(g.path(from: a, to: b, radius: 0.3)?.points, [a, b])
+        XCTAssertTrue(g.reachable(from: SIMD2(-3, -8), to: SIMD2(3, -8), radius: 0.3))
+        XCTAssertFalse(g.reachable(from: SIMD2(-3, -8), to: SIMD2(3, -8), radius: 1.2))
+        g.update(blocked: [wall], open: [])
+        XCTAssertFalse(g.reachable(from: a, to: b, radius: 0.3))
+    }
 }

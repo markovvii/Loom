@@ -64,15 +64,7 @@ public extension LoomDocumentModal.Region {
     }
 }
 
-extension LoomNativeControl {
-    func removeHostedView() { view.removeFromSuperview() }
-}
-
-public protocol LoomHostProvider: LoomNativeControl, LoomNativeHostProvider {}
-
 public protocol LoomFocusProvider: LoomNativeTextInput, LoomFocusTargetProvider {}
-
-public protocol LoomLayerProvider: LoomHostedLayer, LoomNativeContentProvider {}
 
 extension LoomSpinnerBinding {
     public static var presentToast: ((LoomHostWindow, Bool, @escaping () -> Void) -> (() -> Void)?)?

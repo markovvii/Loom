@@ -275,49 +275,12 @@ struct NumberScanner {
         while i < b.count, XMLReader.isSpace(b[i]) { i += 1 }
     }
 
-    func isDigit(_ k: Int) -> Bool { k < b.count && b[k] >= 0x30 && b[k] <= 0x39 }
-
     mutating func number() -> Double? {
         skipSeparators()
         return numberHere()
     }
 
-    mutating func numberHere() -> Double? {
-        let start = i
-        var k = i
-        if k < b.count, b[k] == UInt8(ascii: "+") || b[k] == UInt8(ascii: "-") { k += 1 }
-        let integerStart = k
-        var digits = false
-        while isDigit(k) { k += 1; digits = true }
-        let integerEnd = k
-        if k < b.count, b[k] == UInt8(ascii: ".") {
-            k += 1
-            while isDigit(k) { k += 1; digits = true }
-        }
-        guard digits else { return nil }
-        let significandEnd = k
-        if k < b.count, b[k] == UInt8(ascii: "e") || b[k] == UInt8(ascii: "E") {
-            var e = k + 1
-            if e < b.count, b[e] == UInt8(ascii: "+") || b[e] == UInt8(ascii: "-") { e += 1 }
-            if isDigit(e) {
-                while isDigit(e) { e += 1 }
-                k = e
-            }
-        }
-        i = k
-        if k == significandEnd, k - integerStart <= 15 {
-            var significand: UInt64 = 0
-            var scale: UInt64 = 1
-            for index in integerStart..<k where index != integerEnd {
-                significand = significand * 10 + UInt64(b[index] - 0x30)
-                if index > integerEnd { scale *= 10 }
-            }
-            let magnitude = Double(significand) / Double(scale)
-            return b[start] == UInt8(ascii: "-") ? -magnitude : magnitude
-        }
-        guard let v = Double(String(decoding: b[start..<k], as: UTF8.self)), v.isFinite else { return nil }
-        return v
-    }
+    mutating func numberHere() -> Double? { LoomNumberText.read(b, at: &i) }
 
     mutating func unit(in units: [(String, Double)]) -> Double {
         for (name, scale) in units {

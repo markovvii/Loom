@@ -46,7 +46,7 @@ final class ShaderInstanceTests: XCTestCase {
     private func pixels(_ state: LoomShaderState, width: Int, height: Int) throws -> [UInt8] {
         let shaders = LoomShaders.shared
         let queue = try XCTUnwrap(shaders.queue)
-        let pipeline = try XCTUnwrap(shaders.instancePipeline(state.name, library: state.library))
+        let pipeline = try XCTUnwrap(shaders.instancePipeline(state.name, library: state.library, place: state.place))
         let target = try XCTUnwrap(shaders.makeTexture(width: width, height: height, renderTarget: true))
         let instances = try XCTUnwrap(state.instances)
         let bindings = state.inputs?.bindings ?? []
@@ -65,6 +65,90 @@ final class ShaderInstanceTests: XCTestCase {
         var out = [UInt8](repeating: 0, count: width * height * 4)
         target.getBytes(&out, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
         return out
+    }
+
+    static let placed = ##"""
+    shader dots """
+    LOOM_INSTANCE(dots) {
+        float2 d = instance.uv - 0.5;
+        return dot(d, d) < 0.25 ? half4(half3(instance.args.rgb), 1) * half(instance.opacity) : half4(0);
+    }
+    """
+    shader dotsPlace """
+    LOOM_PLACE(dotsPlace) {
+        float i = instance.index;
+        float x = 4.0 + i * 8.0 + u.args[0].x;
+        float4 look = i < 1.0 ? float4(1, 0, 0, 1) : float4(0, 0, 1, 1);
+        return float4x4(float4(x, 4, 4, 0), look, float4(0), float4(i < 2.0 ? 1.0 : 0.0, 0, 0, 0));
+    }
+    """
+    state shift = 0
+    MetalView("dots", shift, instances: 3, place: "dotsPlace").frame(width: 24, height: 8).id("target")
+    """##
+
+    func testPlacedInstancesAdmission() throws {
+        XCTAssertNoThrow(try LoomCompiler.compile(Self.placed, trust: .untrusted))
+        let document = try LoomCompiler.compile(Self.placed, trust: .untrusted)
+        XCTAssertEqual(LoomShaderCode.shaders(in: document.meta).first { $0.name == "dotsPlace" }?.kind, "place")
+        let source = LoomShaderCode.shaders(in: document.meta).first { $0.name == "dotsPlace" }?.source ?? ""
+        XCTAssertTrue(source.contains("LOOM_PLACE(dotsPlace)"))
+        let body = Self.placed.components(separatedBy: "state shift")[0]
+        XCTAssertThrowsError(try LoomCompiler.compile(body + #"MetalView("dots", place: "dotsPlace")"#, trust: .app))
+        XCTAssertThrowsError(try LoomCompiler.compile(body + #"MetalView("dotsPlace", instances: 3)"#, trust: .app))
+        XCTAssertThrowsError(try LoomCompiler.compile(body + #"MetalView("dots", instances: 3, place: "dots")"#, trust: .app))
+        XCTAssertThrowsError(try LoomCompiler.compile(body + #"MetalView("dots", instances: 3, place: "missing")"#, trust: .app))
+        XCTAssertThrowsError(try LoomCompiler.compile(body + #"MetalView("dots", instances: 100000, place: "dotsPlace")"#, trust: .user))
+        XCTAssertThrowsError(try LoomCompiler.compile(#"""
+        shader spot """
+        LOOM_PLACE(spot) { return float4x4(float4(position, 1, 0), float4(0), float4(0), float4(1)); }
+        """
+        """#, trust: .untrusted), "a placement has no pixel position")
+        XCTAssertThrowsError(try LoomCompiler.compile(#"""
+        shader spot """
+        LOOM_PLACE(spot) { return float4x4(float4(inputs.sample0(float2(0)).r), float4(0), float4(0), float4(1)); }
+        """
+        """#, trust: .untrusted), "a placement samples no textures")
+    }
+
+    func testPlacementRunsOnTheCPU() throws {
+        let document = try LoomCompiler.compile(Self.placed, trust: .untrusted)
+        let info = try XCTUnwrap(LoomShaderCode.shaders(in: document.meta).first { $0.name == "dotsPlace" })
+        let machine = try LoomShaderMachine(XCTUnwrap(LoomShaderCode.program(info)))
+        machine.set(.instanceIndex, SIMD4(1, 0, 0, 0))
+        machine.setArgument(0, SIMD4(2, 0, 0, 0))
+        XCTAssertEqual(machine.place(), [14, 4, 4, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0])
+    }
+
+    @MainActor func testPlacedInstancesAreComputedOnTheGPUFromTheirIndex() throws {
+        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        let document = try LoomCompiler.compile(Self.placed, trust: .untrusted)
+        let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: 24, height: 8), trust: .untrusted)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.updateNow()
+        var tries = 0
+        while (view.element(id: "target")?.renderObject as? LoomLayer)?.shader == nil, tries < 100 {
+            settle()
+            view.updateNow()
+            tries += 1
+        }
+        let state = try XCTUnwrap((view.element(id: "target")?.renderObject as? LoomLayer)?.shader)
+        XCTAssertEqual(state.instances?.count, 3)
+        XCTAssertEqual(state.place, "dotsPlace")
+        func px(_ p: [UInt8], _ x: Int, _ y: Int) -> [UInt8] { Array(p[(y * 24 + x) * 4 ..< (y * 24 + x) * 4 + 4]) }
+        var p = try pixels(state, width: 24, height: 8)
+        XCTAssertEqual(px(p, 4, 4), [0, 0, 255, 255])
+        XCTAssertEqual(px(p, 12, 4), [255, 0, 0, 255])
+        XCTAssertEqual(px(p, 20, 4), [0, 0, 0, 0], "an instance placed with no opacity is not drawn")
+        XCTAssertEqual(px(p, 8, 4), [0, 0, 0, 0])
+        view.runtime.set("shift", .int(2))
+        view.updateNow()
+        settle()
+        p = try pixels(state, width: 24, height: 8)
+        XCTAssertEqual(px(p, 3, 4), [0, 0, 0, 0])
+        XCTAssertEqual(px(p, 6, 4), [0, 0, 255, 255])
+        XCTAssertEqual(px(p, 14, 4), [255, 0, 0, 255])
     }
 
     private func settle() {

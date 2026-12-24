@@ -101,12 +101,14 @@ public struct GlassProgramPress {
     public var frame: CGRect
     public var radius: Double
     public var dark: Bool
+    public var highlight: MetalGlassVibrant?
 
-    public init(state: MetalGlassPress.State, frame: CGRect, radius: Double, dark: Bool) {
+    public init(state: MetalGlassPress.State, frame: CGRect, radius: Double, dark: Bool, highlight: MetalGlassVibrant? = nil) {
         self.state = state
         self.frame = frame
         self.radius = radius
         self.dark = dark
+        self.highlight = highlight
     }
 }
 
@@ -422,6 +424,9 @@ public final class GlassProgramBuilder {
         let scale = scene.scale, gamma = scene.renderOptions.targetGamma
         func extra() -> Bool {
             for press in g.press {
+                if let highlight = press.highlight {
+                    vibrant(highlight, canvas: CGSize(width: scene.canvas[0], height: scene.canvas[1]), scale: scale, gamma: gamma)
+                }
                 let map: (CGPoint) -> CGPoint = { CGPoint(x: press.frame.minX + $0.x * CGFloat(press.state.scale), y: press.frame.minY + $0.y * CGFloat(press.state.scale)) }
                 for v in MetalGlassVibrant.glows(press.state, shape: press.frame, map: map, scale: press.state.scale, radius: press.radius, dark: press.dark) {
                     vibrant(v, canvas: CGSize(width: scene.canvas[0], height: scene.canvas[1]), scale: scale, gamma: gamma)

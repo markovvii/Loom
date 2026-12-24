@@ -10,6 +10,15 @@ private final class SlowOutput: LoomAudioDevice {
     func pause() {}
 }
 
+private struct Seeded: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return state ^ (state >> 32)
+    }
+}
+
 final class AudioMixerTests: XCTestCase {
     private let mixer = LoomAudioMixer(offline: true)
     private lazy var engine = LoomAudioEngine(offline: true, driver: mixer)
@@ -157,6 +166,95 @@ final class AudioMixerTests: XCTestCase {
         reopened.playMusic(clip, fade: 0)
         XCTAssertEqual(reopened.currentMusic, "song")
         XCTAssertGreaterThan(level(render(0.1).left), 0.3)
+    }
+
+    private struct ReferenceVoice {
+        let clip: LoomAudioClip
+        let kind: LoomAudioVoiceKind
+        let loop: Bool
+        let start: Int
+        let rate: Double
+        let player: LoomAudioPlayer
+        var gain: SIMD2<Float>
+        var left: LoomAudioRamp
+        var right: LoomAudioRamp
+        var base = 0
+        var fraction = 0.0
+
+        private func frame(_ index: Int) -> SIMD2<Float> {
+            guard loop || (0..<(clip.sourceFrames - start)).contains(index) else { return .zero }
+            let at = (start + max(0, index)) % clip.sourceFrames
+            guard case let .floats(samples) = clip.storage else { return .zero }
+            let left = samples[at], right = samples[(clip.channels - 1) * clip.sourceFrames + at]
+            return kind == .spatial && clip.channels > 1 ? SIMD2(repeating: (left + right) * 0.5) : SIMD2(left, right)
+        }
+
+        mutating func next() -> SIMD2<Float> {
+            guard loop || start + base < clip.sourceFrames else { return .zero }
+            let (a, b, c, d) = (frame(base - 1), frame(base), frame(base + 1), frame(base + 2))
+            let t = Float(fraction)
+            let first = (c - a) * 0.5
+            let second = a - b * 2.5 + c * 2 - d * 0.5
+            let third = (d - a) * 0.5 + (b - c) * 1.5
+            fraction += Double(clip.sourceRate) / LoomAudioEngine.sampleRate * rate
+            base += Int(fraction)
+            fraction -= Double(Int(fraction))
+            return (((third * t + second) * t + first) * t + b) * SIMD2(left.next(), right.next())
+        }
+    }
+
+    func testTheMixIsExactlyTheSumOfTheVoices() {
+        var random = Seeded(state: 41)
+        for round in 0..<60 {
+            let mixer = LoomAudioMixer(offline: true), graph = mixer.makeGraph()
+            graph.attach()
+            var volumes = SIMD3<Float>(repeating: 1), ramps = (LoomAudioRamp(1), LoomAudioRamp(1), LoomAudioRamp(1))
+            var voices = (0..<Int.random(in: 0...4, using: &random)).map { _ -> ReferenceVoice in
+                let channels = Int.random(in: 1...2, using: &random), frames = Int.random(in: 1...3000, using: &random)
+                let clip = LoomAudioClip(name: "clip", samples: (0..<(frames * channels)).map { _ in .random(in: -0.4...0.4, using: &random) },
+                                         channels: channels, sourceRate: [48000, 48000, 44100, 22050, 96000].randomElement(using: &random)!)
+                let kind = [LoomAudioVoiceKind.stereo, .spatial, .music].randomElement(using: &random)!
+                let start = Int.random(in: 0...frames, using: &random), loop = Bool.random(using: &random)
+                let rate = kind == .spatial ? [1, 0.5, 1.3].randomElement(using: &random)! : 1
+                let player = graph.makePlayer(kind)
+                player.load(clip, loop: loop, from: (Double(start) + 0.5) / Double(clip.sourceRate))
+                player.rate = Float(rate)
+                player.play()
+                let gain = kind == .spatial ? LoomAudioMixerGraph.equalPower(0) : SIMD2(1, 1)
+                return ReferenceVoice(clip: clip, kind: kind, loop: loop, start: start, rate: Double(Float(rate)), player: player,
+                                      gain: gain, left: LoomAudioRamp(gain.x), right: LoomAudioRamp(gain.y))
+            }
+            for block in 0..<8 {
+                if block % 3 == 2 {
+                    volumes = SIMD3(.random(in: 0...1, using: &random), .random(in: 0...1, using: &random), .random(in: 0...1, using: &random))
+                    graph.setVolumes(master: volumes.x, effects: volumes.y, music: volumes.z)
+                    ramps.0.move(to: volumes.x)
+                    ramps.1.move(to: volumes.y)
+                    ramps.2.move(to: volumes.z)
+                }
+                if block % 3 == 1 {
+                    for index in voices.indices {
+                        let level = Float.random(in: 0...1, using: &random)
+                        voices[index].player.volume = level
+                        voices[index].left.move(to: voices[index].gain.x * level)
+                        voices[index].right.move(to: voices[index].gain.y * level)
+                    }
+                }
+                var expected: [Float] = []
+                let count = [1, 100, 480, 1024].randomElement(using: &random)!
+                for _ in 0..<count {
+                    var effects = SIMD2<Float>.zero, music = SIMD2<Float>.zero
+                    for index in voices.indices {
+                        let frame = voices[index].next()
+                        if voices[index].kind == .music { music += frame } else { effects += frame }
+                    }
+                    let frame = (effects * ramps.1.next() + music * ramps.2.next()) * ramps.0.next()
+                    expected += [min(1, max(-1, frame.x)), min(1, max(-1, frame.y))]
+                }
+                XCTAssertEqual(mixer.renderOffline(count), count)
+                XCTAssertEqual(mixer.rendered, expected, "round \(round), block \(block)")
+            }
+        }
     }
 
     private func withSlowOutput(_ body: (SlowOutput, LoomAudioSession) -> Void) {

@@ -32,7 +32,7 @@ final class RightToLeftTests: XCTestCase {
         let spoiler = try XCTUnwrap(placed.rects(hidden.start..<hidden.end).first)
         let link = try XCTUnwrap(type.links(line).first).frame
         var picture = CGRect.null
-        placed.block.forEachImageRect(marks, origin: { _ in placed.origin }) { name, rect, _, _ in
+        placed.block.forEachImageRect(marks, origin: { _ in placed.origin }) { name, rect, _ in
             if name == "check" { picture = rect }
         }
         XCTAssertFalse(picture.isEmpty)

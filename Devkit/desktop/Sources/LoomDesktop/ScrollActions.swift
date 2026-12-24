@@ -77,8 +77,7 @@ final class ScrollActions {
                 motions[id] = nil
                 continue
             }
-            let curve = scroll.kind == .hscroll ? LoomSlideMotion.curve(over: LoomRevealMotion.duration) : LoomScrollNavigationPlan.spring(duration: LoomRevealMotion.duration)
-            let progress = screen.reducesMotion ? 1 : curve.progress(at: time - motion.start)
+            let progress = screen.reducesMotion ? 1 : Self.curve(scroll).progress(at: time - motion.start)
             motion.to = revisedOffset(motion.request, target, scroll) ?? motion.to
             move(screen, scroll, clamp(scroll, motion.to + motion.displacement * CGFloat(1 - progress)))
             if progress == 1 {
@@ -91,6 +90,16 @@ final class ScrollActions {
         }
         if needsLayout { screen.relayout() }
         return !motions.isEmpty
+    }
+
+    private static func curve(_ scroll: Element) -> LoomCurve {
+        scroll.kind == .hscroll ? LoomSlideMotion.curve(over: LoomRevealMotion.duration) : LoomScrollNavigationPlan.spring(duration: LoomRevealMotion.duration)
+    }
+
+    func way(of scroll: Element, from time: Double) -> [CGFloat] {
+        guard let motion = motions[ObjectIdentifier(scroll)], motion.scroll === scroll else { return [] }
+        let curve = Self.curve(scroll), end = motion.start + LoomRevealMotion.duration
+        return stride(from: time, to: end, by: 1.0 / 60).map { motion.to + motion.displacement * CGFloat(1 - curve.progress(at: $0 - motion.start)) } + [motion.to]
     }
 
     private func revisedOffset(_ request: LoomScrollRequest, _ target: Element, _ scroll: Element) -> CGFloat? {

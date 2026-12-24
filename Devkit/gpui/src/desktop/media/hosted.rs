@@ -110,9 +110,9 @@ mod tests {
             STORE.with_borrow_mut(|s| {
                 let pixels = s.items[id as usize - 1].pixels.as_ref().unwrap();
                 let reference = Pixmap::from_rgba(count, 1, rgba).unwrap();
-                for (tint, opacity) in [(0, 139), (0x78a9c8ac, 99), (0, 255), (0, 173)] {
-                    let actual = prepare(pixels, tint, opacity).unwrap();
-                    let expected = prepare(&reference, tint, opacity).unwrap();
+                for tint in [0, 0x78a9c8ac] {
+                    let actual = prepare(pixels, tint).unwrap();
+                    let expected = prepare(&reference, tint).unwrap();
                     assert_eq!(actual.as_bytes(0), expected.as_bytes(0));
                 }
             });

@@ -103,10 +103,10 @@ struct TextLineGeometry<Line: LoomLineGeometry> {
             let part = NSIntersectionRange(range, selection)
             guard part.length > 0 else { continue }
             if let maxY, origins[i].y - lineHeight >= maxY { continue }
-            let metrics = line.metrics
+            let band = LoomSelectionShapeModel.band(baseline: origins[i].y, lineHeight: lineHeight, metrics: line.metrics)
             func append(_ start: CGFloat, _ end: CGFloat) {
-                let y = origins[i].y - lineHeight + (overTiles ? 2 : lineHeight * 0.12)
-                var rect = CGRect(x: origins[i].x + start, y: y, width: end - start, height: lineHeight + ceil(metrics.descent - metrics.leading))
+                let y = overTiles ? origins[i].y - lineHeight + 2 : band.y
+                var rect = CGRect(x: origins[i].x + start, y: y, width: end - start, height: band.height)
                 if overTiles {
                     rect = rect.standardized
                 } else if let paintX {

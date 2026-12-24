@@ -28,6 +28,12 @@ final class HostTypesTests: XCTestCase {
         let control: LoomNativeControl = box, hosted: LoomHostedLayer = dot
         XCTAssertTrue(control.view === box.box)
         XCTAssertTrue(hosted.layer === dot.dot)
+        XCTAssertTrue(control.mountHost === box.box)
+        XCTAssertTrue(hosted.mountLayer === dot.dot)
+        hosted.mount(in: host)
+        XCTAssertTrue(dot.attachedHost === host)
+        hosted.mount(in: nil)
+        XCTAssertNil(dot.attachedHost)
         hosted.hosted(in: host)
         XCTAssertTrue(dot.attachedHost === host)
         hosted.hosted(in: nil)

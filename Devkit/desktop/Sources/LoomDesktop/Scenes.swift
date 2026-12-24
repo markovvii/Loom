@@ -7,8 +7,18 @@ import LoomCore
 
 final class Scenes {
     private final class Shown {
+        private struct Sprite {
+            let file: UInt32?
+            let width: Int
+            let bgra: [UInt8]
+            let sheet: SceneSprite3D
+        }
+
         weak var element: Element?
         let driver: SceneDriver3D
+        private var sprites: [String: Sprite] = [:]
+        private var used: [String: Sprite] = [:]
+        private var scratch: [UInt8] = []
         var turn = -1
         var image: UInt32?
         var rate = 0.0
@@ -25,10 +35,45 @@ final class Scenes {
             (cancelFrames, rate) = (nil, 0)
         }
 
+        func draw(width: Int, height: Int, screen: Screen, size: CGSize) -> Bool {
+            let images = screen.images
+            var remaining = Scenes.spritePixelLimit
+            let changed = driver.draw(width: width, height: height, sprite: { [self] name in
+                let host = images.host?(name, size)
+                if let next = host?.next { screen.painter.pace(next) }
+                guard let id = host?.id ?? images.picture(name) else { return nil }
+                let w = Int(loom_image_width(id)), h = Int(loom_image_height(id))
+                guard SceneSprite3D.accepts(width: w, height: h), w * h <= remaining else { return nil }
+                let count = w * h * 4
+                let known = sprites[name]
+                if host == nil, let known, known.file == id, known.width == w, known.bgra.count == count {
+                    used[name] = known
+                } else {
+                    if scratch.count != count { scratch = [UInt8](repeating: 0, count: count) }
+                    guard loom_image_copy(id, &scratch, count) else { return nil }
+                    if host != nil, let known, known.file == nil, known.width == w, known.bgra == scratch {
+                        used[name] = known
+                    } else {
+                        guard let sheet = SceneSprite3D(width: w, height: h, bgra: scratch) else { return nil }
+                        used[name] = Sprite(file: host == nil ? id : nil, width: w, bgra: scratch, sheet: sheet)
+                        scratch = []
+                    }
+                }
+                remaining -= w * h
+                return used[name]?.sheet
+            })
+            swap(&used, &sprites)
+            used.removeAll(keepingCapacity: true)
+            if sprites.isEmpty { scratch = [] }
+            return changed
+        }
+
         func release() {
             rest()
             if let image { loom_image_close(image) }
             image = nil
+            sprites.removeAll()
+            scratch = []
             driver.release()
         }
 
@@ -38,6 +83,7 @@ final class Scenes {
     static let frameRates = [60.0, 30, 20, 10]
     static let longestSide = 2048.0
     static let tapSlop: CGFloat = 4
+    private static let spritePixelLimit = 4_194_304
     private static let shareOfTime = 0.5
     private static let terrainPatience = 20.0
 
@@ -111,7 +157,7 @@ final class Scenes {
         guard width >= 1, height >= 1, width.isFinite, height.isFinite else { return }
         let fit = min(1, Self.longestSide / max(width, height))
         if GlassHost.capturing { scene.driver.finishTerrain(within: Self.terrainPatience) }
-        if scene.driver.draw(width: max(1, Int((width * fit).rounded())), height: max(1, Int((height * fit).rounded()))) {
+        if scene.draw(width: max(1, Int((width * fit).rounded())), height: max(1, Int((height * fit).rounded())), screen: screen, size: bounds.size) {
             let image = scene.image ?? loom_image_create()
             scene.image = image
             let pixels = scene.driver.pixels

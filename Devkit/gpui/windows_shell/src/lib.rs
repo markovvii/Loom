@@ -1,7 +1,9 @@
 #![allow(unsafe_code)]
 
+mod pictures;
 pub mod resources;
 
+pub use pictures::{Picture, icon, thumbnail};
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::sync::LazyLock;

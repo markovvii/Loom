@@ -781,6 +781,9 @@ final class AnimationTests: XCTestCase {
         XCTAssertNil(carried.wake)
         XCTAssertEqual(try stage.paint(3, ["lead": .int(0)]).look.frame.minY, 80)
         XCTAssertEqual(try stage.paint(3.5).look.frame.minY, 65)
+        try XCTUnwrap(stage.find("scroll")).scrollOffset.y = 100
+        XCTAssertEqual(try stage.paint(3.5, ["lead": .int(30)]).look.frame.minY, 95)
+        XCTAssertEqual(try stage.paint(4).look.frame.minY, 80)
     }
 
     private static let turns = "state on = false\nstate gone = false\non turn() { withAnimation(1) { on = !on } }\n"
@@ -1059,6 +1062,158 @@ final class AnimationTests: XCTestCase {
         try stage.run("turn", 1)
         XCTAssertEqual(try stage.paint(2).look.turn.x, 100 * eased(0.5), accuracy: 1e-6)
         XCTAssertNil(try stage.paint(3).wake)
+    }
+
+    func testAMovingViewTurnsBackFromWhereItIs() throws {
+        let stage = try Stage("""
+        state open = false
+        ZStack(alignment: .topLeading) { VStack(spacing: 0, alignment: .leading) {
+            Rect().frame(width: 20, height: open ? 100 : 0)
+            Rect().fill("#ff0000").frame(width: 40, height: 40).animation(duration: 1, curve: "linear").id("box")
+        } }.fillWidth().fillHeight()
+        """)
+        for time in [0.0, 1] { XCTAssertNil(stage.draw(time)) }
+        stage.draw(2, ["open": .bool(true)])
+        XCTAssertEqual(try stage.paint(2.5).look.frame.minY, 50, accuracy: 0.001)
+        XCTAssertNotNil(stage.draw(2.5, ["open": .bool(false)]))
+        XCTAssertEqual(try stage.paint(3).look.frame.minY, 25, accuracy: 0.001)
+        XCTAssertNil(try stage.paint(4).wake)
+        stage.draw(5, ["open": .bool(true)])
+        XCTAssertEqual(try stage.paint(5.5).look.frame.minY, 50, accuracy: 0.001)
+    }
+
+    func testAMovingViewShowsANewThemePressHoverSizeAndStyle() throws {
+        let stage = try Stage(Self.turns + """
+        state low = false
+        ZStack(alignment: .topLeading) {
+            Rect().fill("card").hoverColor("#0000ff").pressColor("#00ff00").frame(width: 40, height: low ? 20 : 40).cornerRadius(999).opacity(low ? 0.5 : 1).margin(leading: on ? 100 : 0).id("box")
+        }.fillWidth().fillHeight()
+        """)
+        let night = try Palette(file: nil, name: "Night"), box = try XCTUnwrap(stage.find("box")), painter = stage.painter
+        let day = painter.palette.colors["card"]
+        func look(_ time: Double, _ changes: [String: Value] = [:]) throws -> Shown {
+            try stage.paint(time, changes)
+            let look = try stage.paint(time + 0.01).look
+            XCTAssertEqual(look.frame.minX, 100 * eased(time - 0.99), accuracy: 1e-6)
+            return look
+        }
+        stage.draw(0)
+        try stage.run("turn", 1)
+        XCTAssertEqual(try look(1.1).fill.ink, day)
+        painter.type.palette = night
+        XCTAssertEqual(try look(1.2).fill.ink, night.colors["card"])
+        painter.hoverColored = box
+        XCTAssertEqual(try look(1.3).fill.ink, Ink(0, 0, 1))
+        painter.pressed = box
+        XCTAssertEqual(try look(1.4).fill.ink, Ink(0, 1, 0))
+        (painter.pressed, painter.hoverColored) = (nil, nil)
+        let round = try look(1.5)
+        XCTAssertEqual(round.fill.ink, night.colors["card"])
+        XCTAssertEqual(round.radii, Radii(20))
+        XCTAssertEqual(round.opacity, 1)
+        let low = try look(1.6, ["low": .bool(true)])
+        XCTAssertEqual(low.frame.height, 20)
+        XCTAssertEqual(low.radii, Radii(10))
+        XCTAssertEqual(low.opacity, 0.5)
+        XCTAssertNil(try stage.paint(2).wake)
+    }
+
+    func testAColorStartsFromTheThemeThatCameWhileTheViewRested() throws {
+        let stage = try Stage(Self.turns + """
+        Rect().fill(on ? "#ff0000" : "card").frame(width: 40, height: 40).animation(duration: 1, curve: "linear").id("box")
+        """)
+        let night = try Palette(file: nil, name: "Night")
+        stage.draw(0)
+        stage.painter.type.palette = night
+        stage.draw(1)
+        try stage.run("turn", 2)
+        XCTAssertEqual(try stage.paint(2.5).look.fill.ink, try XCTUnwrap(night.colors["card"]).mixed(Ink(1, 0, 0), 0.5))
+    }
+
+    func testAKeptLookIsTheOneOfThatFrameInEveryKindOfMotion() throws {
+        for motion in [
+            "",
+            ".animation(duration: 0.5)",
+            ".animation(.bouncy)",
+            ".animation(duration: 0.4, curve: \"linear\", delay: 0.3)",
+            ".colorAnimation(duration: 0.3)",
+            ".animation(duration: 1.5, curve: \"linear\").colorAnimation(duration: 0.2)",
+            ".keyframes(x: [0, 30, 0], opacity: [1, 0.2, 1], width: [40, 70, 40], cornerRadius: [0, 20, 0], duration: 0.7, repeat: true)",
+            ".keyframes(x: low ? [] : [0, 30], scale: low ? [] : [1, 2], duration: 3, settle: 0.5)",
+            ".keyframes(y: [0, 30], background: [\"#ff0000\", \"#00ff00\"], duration: 0.8, restart: low).animation(duration: 0.5)",
+            ".keyframes(maskWidth: [0, 40], blur: [0, 8], shadowOpacity: [0, 1], duration: 0.6, autoreverse: true, repeat: true)"
+        ] {
+            let source = """
+            meta structuralAnimation = 0.6
+            state items = [1]
+            state low = false
+            state mirrored = false
+            \(Self.turns)
+            ZStack(alignment: .topLeading) { VStack(spacing: 0, alignment: .leading) {
+                for item in items key item { Rect().frame(width: 20, height: 20) }
+                Rect().fill("card").hoverColor("#0000ff").pressColor("#00ff00").border("separator", low ? 3 : 1).shadow(radius: low ? 8 : 2, y: 2)
+                    .frame(width: 40, height: low ? 20 : 40).cornerRadius(999).opacity(low ? 0.5 : 1).offset(x: on ? 50 : 0)\(motion).id("box")
+                HStack(spacing: 0) { Rect().fill("card").fillWidth().fillHeight().cornerRadius(999).offset(x: 10).layoutDirection(.leftToRight)\(motion).id("bar") }
+                    .frame(width: 60, height: low ? 10 : 30)
+            } }.fillWidth().fillHeight().layoutDirection(mirrored ? .rightToLeft : .leftToRight)
+            """
+            let stage = try Stage(source), fresh = try Stage(source), night = try Palette(file: nil, name: "Night")
+            for stage in [stage, fresh] { stage.session.engine.rightToLeft = true }
+            func shown(_ stage: Stage, _ frame: Int) throws -> [String] {
+                let painter = stage.painter, box = try XCTUnwrap(stage.find("box")), bar = try XCTUnwrap(stage.find("bar"))
+                func forget() { if stage === fresh { painter.type.palette = painter.type.palette } }
+                switch frame {
+                case 5: stage.session.runtime.set("items", numbers([1, 2]))
+                case 12: painter.type.palette = night
+                case 18: painter.hoverColored = box
+                case 24: painter.pressed = box
+                case 30: (painter.pressed, painter.hoverColored) = (nil, nil)
+                case 36, 80: stage.session.runtime.set("low", .bool(frame == 36))
+                case 44, 90: XCTAssertTrue(stage.session.runtime.handle("turn", []))
+                case 50, 135: stage.session.runtime.set("items", numbers(frame == 50 ? [2] : [2, 3]))
+                case 58, 96: stage.session.runtime.set("mirrored", .bool(frame == 58))
+                default: break
+                }
+                forget()
+                let wake = stage.draw(Double(frame) / 60)
+                forget()
+                return ["\(painter.shown(box))", "\(painter.shown(bar))", "\(String(describing: wake))"]
+            }
+            for frame in 0..<150 { XCTAssertEqual(try shown(stage, frame), try shown(fresh, frame), "\(motion) \(frame)") }
+        }
+    }
+
+    func testKeyframesStartAnewAfterReducedMotion() throws {
+        let stage = try box(#".keyframes(x: [0, 100], duration: 1, curve: "linear")"#)
+        stage.draw(0)
+        XCTAssertEqual(try stage.paint(0.5).look.turn.x, 50, accuracy: 0.001)
+        stage.painter.reducesMotion = true
+        XCTAssertNil(try stage.paint(0.6).wake)
+        XCTAssertEqual(try stage.paint(0.6).look.turn.x, 0)
+        stage.painter.reducesMotion = false
+        XCTAssertNotNil(try stage.paint(0.7).wake)
+        XCTAssertEqual(try stage.paint(1.2).look.turn.x, 50, accuracy: 0.001)
+    }
+
+    func testViewsThatStartTogetherKeepTheirOwnCurvesClocksAndStarts() throws {
+        let linear = ".animation(duration: 1, curve: \"linear\")", eased = LoomCurve(kind: .timing("easeIn"), duration: 1, delay: 0).progress(at: 0.5)
+        let views: [(state: String, motion: String, width: Double)] = [
+            ("open", linear, 70),
+            ("open", ".animation(duration: 1, curve: \"easeIn\")", 20 + 100 * eased),
+            ("open", ".animation(duration: 2, curve: \"linear\")", 45),
+            ("open", ".animation(duration: 1, curve: \"linear\", delay: 0.25)", 45),
+            ("open", linear + ".speed(0.5)", 45),
+            ("late", linear, 45)
+        ]
+        let marks = views.enumerated().map { "Rect().frame(width: \($1.state) ? 120 : 20, height: 20)\($1.motion).id(\"view\($0)\")" }
+        let stage = try Stage("state open = false\nstate late = false\nVStack(spacing: 0, alignment: .leading) { \(marks.joined(separator: "\n")) }.fillWidth().fillHeight()")
+        for time in [0.0, 1] { XCTAssertNil(stage.draw(time)) }
+        stage.draw(2, ["open": .bool(true)])
+        stage.draw(2.25, ["late": .bool(true)])
+        stage.draw(2.5)
+        for (index, view) in views.enumerated() {
+            XCTAssertEqual(Double(stage.painter.shown(try XCTUnwrap(stage.find("view\(index)"))).look.frame.width), view.width, accuracy: 0.001, "\(view)")
+        }
     }
 
     func testClicksAndScreenReadersUseTheFinalPlaceAtOnce() throws {

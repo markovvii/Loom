@@ -47,6 +47,8 @@ mod parent;
 mod passes;
 #[cfg(target_os = "linux")]
 mod pasteboard;
+#[cfg(target_os = "windows")]
+mod pictures;
 mod pinch;
 mod pointer;
 #[cfg(target_os = "linux")]

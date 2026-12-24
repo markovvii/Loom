@@ -51,7 +51,7 @@ enum Part {
     Path(usize, Bounds<Pixels>, Ink),
     Glyph { origin: [f32; 2], params: RenderGlyphParams, color: Hsla },
     Shadow(Bounds<Pixels>, Corners<Pixels>, f32, Hsla),
-    Picture(Bounds<Pixels>, Bounds<Pixels>, Corners<Pixels>, Arc<RenderImage>),
+    Picture(Bounds<Pixels>, Bounds<Pixels>, Corners<Pixels>, f32, Arc<RenderImage>),
     Turned(Rc<Turned>),
     Layer(Layer, Bounds<Pixels>),
 }
@@ -327,7 +327,7 @@ impl Group {
                     group.add(item.clip, shape.dilate(px(blur::REACH * sigma)), Part::Shadow(shape, *radii, sigma, shadow.color));
                 }
                 Shape::Image(draw) => {
-                    group.add(item.clip, draw.bounds.intersect(&draw.image), Part::Picture(draw.bounds, draw.image, draw.radii, draw.data.clone()));
+                    group.add(item.clip, draw.bounds.intersect(&draw.image), Part::Picture(draw.bounds, draw.image, draw.radii, draw.opacity, draw.data.clone()));
                 }
                 Shape::Turned(turned) => group.add(item.clip, turned.bounds(), Part::Turned(Rc::clone(turned))),
                 Shape::Masked(..) | Shape::Shadow(..) | Shape::Glass(_) | Shape::Blend(..) | Shape::Pattern(_) | Shape::Backdrop(_) => return None,
@@ -420,9 +420,9 @@ impl Group {
                     key.extend(sides(radii).map(f32::to_bits));
                     key.extend([sigma.to_bits(), u32::from(Rgba::from(*color))]);
                 }
-                Part::Picture(bounds, image, radii, data) => {
+                Part::Picture(bounds, image, radii, opacity, data) => {
                     let address = Arc::as_ptr(data) as usize as u64;
-                    key.extend([6, address as u32, (address >> 32) as u32]);
+                    key.extend([6, address as u32, (address >> 32) as u32, opacity.to_bits()]);
                     place(bounds, key);
                     place(image, key);
                     key.extend(sides(radii).map(f32::to_bits));
@@ -516,14 +516,14 @@ impl Group {
                         }
                         continue;
                     };
-                    stamp(&mut map, &map_of_shadow, place, place, [0.; 4], view, mask);
+                    stamp(&mut map, &map_of_shadow, place, place, [0.; 4], 1., view, mask);
                 }
-                Part::Picture(bounds, image, radii, data) => {
+                Part::Picture(bounds, image, radii, opacity, data) => {
                     let side = f32::from(image.size.width.max(image.size.height)) * resolution;
                     let most = if detailed { (side as u32).clamp(blur::SOURCE_SIDE, MAX_TURNED_SIDE as u32).next_power_of_two() } else { blur::SOURCE_SIDE };
                     let source = source(sources, data, most)?;
                     let area = edges(&bounds.intersect(image));
-                    stamp(&mut map, source, edges(image), area, sides(radii), view, mask);
+                    stamp(&mut map, source, edges(image), area, sides(radii), *opacity, view, mask);
                 }
                 Part::Layer(Layer::Keep { clears }, _) => {
                     kept.push(map.clone());
@@ -623,13 +623,13 @@ fn glyph(glyphs: &mut Glyphs, params: RenderGlyphParams, color: Hsla) -> Option<
     Some(glyph)
 }
 
-fn stamp(map: &mut Pixmap, picture: &Pixmap, [l, t, r, b]: [f32; 4], area: [f32; 4], radii: [f32; 4], view: Transform, mask: Option<&Mask>) {
+fn stamp(map: &mut Pixmap, picture: &Pixmap, [l, t, r, b]: [f32; 4], area: [f32; 4], radii: [f32; 4], opacity: f32, view: Transform, mask: Option<&Mask>) {
     let (across, down) = ((r - l) / picture.width() as f32, (b - t) / picture.height() as f32);
     let mut path = PathBuilder::new();
     rounded(&mut path, area, radii);
     let Some(path) = path.finish() else { return };
     let place = Transform::from_row(across, 0., 0., down, l, t);
-    let shader = Pattern::new(picture.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1., place);
+    let shader = Pattern::new(picture.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, opacity, place);
     map.fill_path(&path, &Paint { shader, anti_alias: true, ..Paint::default() }, FillRule::Winding, view, mask);
 }
 
@@ -993,6 +993,12 @@ fn paint_layer(s: &mut super::Stage, start: usize, mut effect: Effect<'_>) -> bo
     }
     let data = match s.layers.held.get_mut(key.as_slice()) {
         Some(held) => {
+            if let (Effect::Shade(shade, ..), Some(len)) = (&effect, content_len)
+                && shade.moves_in_steps()
+                && let Some(canvas) = s.layers.canvases.get_mut(&key[..len])
+            {
+                canvas.used = true;
+            }
             held.painted = true;
             held.image.clone()
         }
@@ -1737,7 +1743,7 @@ mod tests {
 
     fn picture(data: &Arc<RenderImage>) {
         let (bounds, image) = (rect(100., 100., 40., 40.), rect(80., 100., 80., 40.));
-        super::super::image(media::Draw { bounds, image, radii: Corners::default(), data: data.clone() });
+        super::super::image(media::Draw { bounds, image, radii: Corners::default(), opacity: 1., data: data.clone() });
     }
 
     #[test]
@@ -1768,6 +1774,26 @@ mod tests {
         start();
         assert_eq!((sweep(), sweep(), sources(), held()), (2, 0, 0, 0));
         assert_eq!((Arc::strong_count(&green), Arc::strong_count(&half)), (1, 1));
+        reset();
+    }
+
+    #[test]
+    fn a_captured_picture_keeps_its_opacity() {
+        let _guard = exclusive();
+        reset();
+        let green = painted(10, 5, [0, 128, 0, 255]);
+        let frame = |opacity: f32| {
+            start();
+            loom_blur_begin();
+            let whole = rect(100., 100., 80., 40.);
+            super::super::image(media::Draw { bounds: whole, image: whole, radii: Corners::default(), opacity, data: green.clone() });
+            assert!(loom_blur_end(2.));
+            at(&images().pop().unwrap().1, 0.5, 0.5)
+        };
+        assert_eq!(frame(1.), [0, 128, 0, 255]);
+        let [b, g, r, a] = frame(0.5);
+        assert!(b == 0 && g.abs_diff(128) < 3 && r == 0 && a.abs_diff(128) < 2, "{b} {g} {r} {a}");
+        assert_eq!(sweep(), 0);
         reset();
     }
 
@@ -2060,6 +2086,40 @@ mod tests {
     }
 
     #[test]
+    fn noise_is_drawn_once_for_each_step_of_its_grain() {
+        let _guard = exclusive();
+        let frame = |index: usize| {
+            start();
+            loom_effect_begin(100., 100., 40., 40., 0.);
+            square(100., 100.);
+            loom_quad(110., 110., 20., 20., 5., 5., 5., 5., 0x20c04080, 0., 0);
+            assert!(effect(3, index as f32 / 60., [100., 100., 40., 40.], &[[0.5, 0., 0., 0.]]));
+            sweep();
+            let content = STAGE.with_borrow(|s| s.layers.canvases.values().map(|canvas| canvas.map.data().as_ptr()).collect::<Vec<_>>());
+            (content, images().pop().unwrap().1)
+        };
+        let expected: Vec<_> = (1..60).map(|index| {
+            reset();
+            frame(index).1.as_bytes(0).unwrap().to_vec()
+        }).collect();
+        reset();
+        let content = frame(1).0;
+        assert_eq!(content.len(), 1);
+        let mut shown: Vec<Arc<RenderImage>> = Vec::new();
+        for (index, expected) in (1..60).zip(&expected) {
+            let (known, image) = frame(index);
+            assert_eq!(known, content);
+            assert!(image.as_bytes(0) == Some(expected.as_slice()), "frame {index}");
+            if shown.last().is_none_or(|last| !Arc::ptr_eq(last, &image)) {
+                shown.push(image);
+            }
+        }
+        assert_eq!(shown.len(), 24);
+        assert!(shown.windows(2).all(|pair| pair[0].as_bytes(0) != pair[1].as_bytes(0)));
+        reset();
+    }
+
+    #[test]
     fn a_content_shadow_takes_the_shape_of_the_effect() {
         let _guard = exclusive();
         reset();
@@ -2123,7 +2183,7 @@ mod tests {
         begin(rect(0., 0., 512., 512.), 2.);
         loom_effect_begin(0., 0., 512., 512., 0.);
         let whole = rect(0., 0., 512., 512.);
-        super::super::image(media::Draw { bounds: whole, image: whole, radii: Corners::default(), data });
+        super::super::image(media::Draw { bounds: whole, image: whole, radii: Corners::default(), opacity: 1., data });
         assert!(effect(1, 0., [0., 0., 512., 512.], &[[0., 0., 0., 1.], [0.0001, 0., 0., 0.]]));
         let shown = images().pop().unwrap().1;
         assert_eq!(shown.size(0).width.0, 1024);

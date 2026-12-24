@@ -7,10 +7,18 @@ public protocol LoomPhysicsHost: LoomFrameDriver {
     var trust: LoomTrust { get }
     var effectBudget: LoomEffectBudget? { get }
     var physicsSimulation: LoomPhysicsSimulation? { get }
+    var pixelsPerPoint: CGFloat { get }
     func physicsPoint(_ point: CGPoint, in container: Element) -> CGPoint?
     func interactiveElement(at point: CGPoint) -> Element?
+    func element(withId id: String) -> Element?
     func handlePhysics(_ name: String, _ arguments: [Value])
+    func physicsPictureChanged()
     func updateNow()
+}
+
+extension LoomPhysicsHost {
+    public var pixelsPerPoint: CGFloat { 2 }
+    public func physicsPictureChanged() {}
 }
 
 public enum Loom2D {

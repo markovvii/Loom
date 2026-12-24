@@ -1,6 +1,6 @@
 use gpui::{
     Bounds, Font, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, Hsla, LineLayout, Pixels, Point, ShapedGlyph, ShapedRun, SharedString,
-    TextRun, UnderlineStyle, StrikethroughStyle, Window, WindowTextSystem, font, point, px, rgba, size,
+    TextRun, Window, WindowTextSystem, fill, font, point, px, rgba, size,
 };
 use icu_properties::{CodePointMapData, props::BidiMirroringGlyph};
 use icu_segmenter::{GraphemeClusterSegmenter, LineSegmenter};
@@ -313,6 +313,7 @@ struct Shaper<'a> {
     text: &'a str,
     spans: &'a [Span],
     order: Option<Rc<ReadingOrder>>,
+    has_tabs: bool,
 }
 
 impl<'a> Shaper<'a> {
@@ -321,7 +322,7 @@ impl<'a> Shaper<'a> {
             let BidiInfo { original_classes, levels, paragraphs, .. } = BidiInfo::new(text, None);
             Rc::new(ReadingOrder { classes: original_classes, levels, paragraphs })
         });
-        Self { system, text, spans, order }
+        Self { system, text, spans, order, has_tabs: text.contains('\t') }
     }
 
     fn paragraph(&self, index: usize) -> Option<&ParagraphInfo> {
@@ -392,8 +393,45 @@ impl<'a> Shaper<'a> {
     }
 
     fn shape(&self, range: Range<usize>) -> Line {
+        self.shape_after(0., range)
+    }
+
+    fn stop_tabs(&self, before: f32, segments: &mut [Segment]) {
+        let mut logical: Vec<&mut Segment> = segments.iter_mut().collect();
+        logical.sort_by_key(|s| s.start);
+        let Some(first) = logical.first() else { return };
+        let rtl = self.opens_right_to_left(first.start);
+        let is_tab = |index: usize| self.text.as_bytes().get(index) == Some(&b'\t');
+        let clusters: Vec<_> = logical.iter().flat_map(|s| match &s.layout {
+            Some(layout) => Cluster::all(layout, &s.text, s.rtl).iter().map(|c| (s.start + c.index, c.right - c.left)).collect(),
+            None => vec![(s.start, s.width)],
+        }).collect();
+        let mut gaps: Vec<_> = logical.iter().flat_map(|s| s.gaps.iter().map(|gap| (s.start + gap.end, gap.width))).collect();
+        gaps.sort_by_key(|(end, _)| *end);
+        let mut x = before;
+        let mut grown = vec![];
+        for (i, &(index, mut width)) in clusters.iter().enumerate() {
+            if is_tab(index) {
+                let word: f32 = clusters[i + 1..].iter().take_while(|(index, _)| !is_tab(*index)).map(|(_, width)| width).sum();
+                let own = gaps.partition_point(|(end, _)| *end <= index);
+                let gap: f32 = gaps[own..].iter().take_while(|(end, _)| *end == index + 1).map(|(_, width)| width).sum();
+                let space = tab_advance(x, word, rtl) + gap;
+                grown.push((index, space - width));
+                width = space;
+            }
+            x += width;
+        }
+        for segment in logical {
+            segment.widen(&grown);
+        }
+    }
+
+    fn shape_after(&self, before: f32, range: Range<usize>) -> Line {
         if self.order.is_none() {
             let mut pieces = self.pieces(range.clone(), false);
+            if self.has_tabs {
+                self.stop_tabs(before, &mut pieces);
+            }
             let mut x = 0.;
             for piece in &mut pieces {
                 piece.x = x;
@@ -402,17 +440,20 @@ impl<'a> Shaper<'a> {
             return Line::new(Row { range, cut: None }, x, pieces);
         }
         let mut segments = Vec::<Segment>::new();
-        let mut x = 0.;
         for (run, rtl) in self.visual_runs(&range) {
             let mut pieces = self.pieces(run, rtl);
             if rtl {
                 pieces.reverse();
             }
-            for piece in &mut pieces {
-                piece.x = x;
-                x += piece.width;
-            }
             segments.append(&mut pieces);
+        }
+        if self.has_tabs {
+            self.stop_tabs(before, &mut segments);
+        }
+        let mut x = 0.;
+        for segment in &mut segments {
+            segment.x = x;
+            x += segment.width;
         }
         segments.sort_by_key(|s| s.start);
         Line::new(Row { range, cut: None }, x, segments)
@@ -599,8 +640,17 @@ impl<'a> Shaper<'a> {
             let mut line = self.shape(row.range.clone());
             let ink = self.trimmed(row.range.clone());
             if ink != row.range {
-                let width = self.shape(ink).width;
-                if rtl {
+                let end = ink.end;
+                let width = if self.has_tabs {
+                    let edge = line.x(end);
+                    if rtl { line.width - edge } else { edge }
+                } else {
+                    self.shape(ink).width
+                };
+                if rtl && self.has_tabs {
+                    let hung = self.text[end..row.range.end].rfind('\t').map_or(end, |tab| end + tab + 1);
+                    line.shift(-line.x(hung));
+                } else if rtl {
                     line.shift(width - line.width);
                 }
                 return Line::new(line.row, width, line.segments);
@@ -610,7 +660,9 @@ impl<'a> Shaper<'a> {
         let mut head = self.shape(row.range.start..cut.start);
         let mut dots = self.segment(ELLIPSIS, cut.start, rtl, vec![(ELLIPSIS.len(), base.clone())]);
         dots.len = 0;
-        let mut tail = self.shape(self.trimmed(cut.end..row.range.end));
+        let shown = self.trimmed(cut.end..row.range.end);
+        let before = if self.text[shown.clone()].contains('\t') { self.shape(row.range.start..cut.end).width } else { 0. };
+        let mut tail = self.shape_after(before, shown);
         if rtl {
             dots.x = tail.width;
             head.shift(tail.width + dots.width);
@@ -655,7 +707,7 @@ impl<'a> Shaper<'a> {
                     glyphs += 1;
                     at += 1;
                 }
-                match clusters.last_mut().filter(|_| glyphs == 0) {
+                match clusters.last_mut().filter(|_| glyphs == 0 && self.text.as_bytes()[index] != b'\t') {
                     Some(last) => last.length += 1,
                     None => clusters.push(LoomTextCluster { start: index as u32, length: 1, advance, rtl: false }),
                 }
@@ -674,7 +726,7 @@ impl<'a> Shaper<'a> {
             }
             let piece = &self.text[from..to];
             let length = piece.encode_utf16().count() as u32;
-            match clusters.last_mut().filter(|_| glyphs == 0) {
+            match clusters.last_mut().filter(|_| glyphs == 0 && piece != "\t") {
                 Some(last) => last.length += length,
                 None => clusters.push(LoomTextCluster { start: units, length, advance, rtl: right_to_left(piece) }),
             }
@@ -748,6 +800,14 @@ fn placed(text: &str, start: usize, rtl: bool, mut layout: Arc<LineLayout>, styl
         layout = Arc::new(parted(&layout, &gaps));
     }
     Segment { x: 0., width: layout.width.into(), start, len: text.len(), rtl, text: SharedString::from(text), layout: Some(layout), styles, gaps, clusters: OnceCell::new() }
+}
+
+const TAB_INTERVAL: f32 = 28.;
+const TAB_STOPS: f32 = 12.;
+
+fn tab_advance(x: f32, word: f32, rtl: bool) -> f32 {
+    let space = (((x / TAB_INTERVAL).floor() + 1.).min(TAB_STOPS) * TAB_INTERVAL - x).max(0.);
+    if rtl && word <= space { space - word } else { space }
 }
 
 fn letter_starts(text: &str) -> impl Fn(usize) -> usize {
@@ -1027,6 +1087,42 @@ impl Ligature {
 }
 
 impl Segment {
+    fn widen(&mut self, grown: &[(usize, f32)]) {
+        let own = |index: usize| grown.partition_point(|(tab, _)| *tab < index);
+        let grown = &grown[own(self.start)..own(self.start + self.len)];
+        let Some(layout) = self.layout.as_ref().filter(|_| !grown.is_empty()) else { return };
+        let sums: Vec<f64> = std::iter::once(0.).chain(grown.iter().scan(0., |sum, (_, width)| {
+            *sum += f64::from(*width);
+            Some(*sum)
+        })).collect();
+        let total = sums[grown.len()];
+        let shift = |index: usize| {
+            let index = self.start + index;
+            let sum = if self.rtl { total - sums[grown.partition_point(|(tab, _)| *tab <= index)] } else { sums[grown.partition_point(|(tab, _)| *tab < index)] };
+            px(sum as f32)
+        };
+        let runs = layout.runs.iter().map(|run| ShapedRun {
+            font_id: run.font_id,
+            glyphs: run.glyphs.iter().map(|g| ShapedGlyph { position: point(g.position.x + shift(g.index), g.position.y), ..g.clone() }).collect(),
+        });
+        let width = layout.width + px(total as f32);
+        let layout = LineLayout { runs: runs.collect(), width, ..**layout };
+        self.width = width.into();
+        self.layout = Some(Arc::new(layout));
+    }
+
+    fn bars(&self, line: &Line, range: Range<usize>, style: &Style, system: &WindowTextSystem) -> impl Iterator<Item = [f32; 4]> + use<> {
+        let (a, b) = if self.len == 0 { (0., self.width) } else { (self.offset(range.start), self.offset(range.end)) };
+        let (left, right) = (self.x + a.min(b), self.x + a.max(b));
+        let underline = style.underline.then(|| [left.floor(), right.ceil(), 1., 2.]);
+        let strike = style.strike.then(|| {
+            let middle = f32::from(system.x_height(system.resolve_font(&style.font), px(style.size))) / 2.;
+            let half = style.size * STRIKE_WEIGHT / 2.;
+            [left.max(0.).floor(), right.min(line.width).ceil(), -middle - half, half - middle]
+        });
+        underline.into_iter().chain(strike).filter(|[left, right, ..]| left < right)
+    }
+
     fn clusters(&self) -> &[Cluster] {
         self.clusters.get_or_init(|| self.layout.as_ref().map_or_else(Vec::new, |l| Cluster::all(l, &self.text, self.rtl)))
     }
@@ -1229,11 +1325,17 @@ impl Block {
 }
 
 const REACH: f32 = 2.;
+const STRIKE_WEIGHT: f32 = 0.0586;
 
 fn boxed([left, top, right, bottom]: [f32; 4], x: f32, baseline: f32, scale: f32) -> Bounds<Pixels> {
     let at = |v: f32, w: f32| point(px(x + v * scale), px(baseline + w * scale));
     let (a, b) = (at(left, top), at(right, bottom));
     Bounds::from_corners(a.min(&b), a.max(&b))
+}
+
+fn placed_bar([left, right, top, bottom]: [f32; 4], x: f32, baseline: f32, scale: f32) -> Bounds<Pixels> {
+    let at = |v: f32, w: f32| point(px(x + v * scale), px(baseline + w * scale));
+    Bounds::from_corners(at(left, top), at(right, bottom))
 }
 
 pub enum Mark {
@@ -1244,25 +1346,19 @@ pub enum Mark {
 impl Block {
     pub fn marks(&self, line: usize, x: f32, baseline: f32, scale: f32, opacity: f32, ink: Option<Hsla>) -> Option<Vec<Mark>> {
         let mut marks = Vec::new();
-        let Some((_, segments, part)) = self.drawing(line) else { return Some(marks) };
+        let Some((line, segments, part)) = self.drawing(line) else { return Some(marks) };
         for s in segments {
             let Some(layout) = &s.layout else { continue };
             let mut from = 0;
             for (end, style) in part.styles(s) {
-                let (a, b) = if s.len == 0 { (0., s.width) } else { (s.offset(from), s.offset(*end)) };
-                from = *end;
-                let left = px(x + (s.x + a.min(b)) * scale);
-                let width = px((b - a).abs() * scale);
-                let color = ink.unwrap_or(style.color).opacity(opacity);
-                let thickness = (style.size * scale / 14.).max(1.);
-                let mut bar = |top: f32| {
-                    marks.push(Mark::Rect(Bounds::new(point(left, px(top)), size(width, px(thickness))), color));
-                };
-                if style.underline {
-                    bar(baseline + style.size * scale * 0.12);
+                let start = std::mem::replace(&mut from, *end);
+                if !style.underline && !style.strike {
+                    continue;
                 }
-                if style.strike {
-                    bar(baseline - style.size * scale * 0.28);
+                let system = system()?;
+                let color = ink.unwrap_or(style.color).opacity(opacity);
+                for bar in s.bars(line, start..*end, style, &system) {
+                    marks.push(Mark::Rect(placed_bar(bar, x, baseline, scale), color));
                 }
             }
             for run in part.runs(layout) {
@@ -1305,7 +1401,7 @@ impl Block {
         if !(opacity > 0.) {
             return;
         }
-        let (Some(area), Some((_, segments, part))) = (self.area(line, x, baseline, scale), self.drawing(line)) else { return };
+        let (Some(area), Some((line, segments, part))) = (self.area(line, x, baseline, scale), self.drawing(line)) else { return };
         if !area.intersects(&window.content_mask().bounds) {
             return;
         }
@@ -1319,18 +1415,9 @@ impl Block {
                     if !style.underline && !style.strike {
                         continue;
                     }
-                    let (a, b) = if s.len == 0 { (0., s.width) } else { (s.offset(start), s.offset(*end)) };
-                    let left = px(x + (s.x + a.min(b)) * scale);
-                    let width = px((b - a).abs() * scale);
                     let color = ink.unwrap_or(style.color).opacity(opacity);
-                    let thickness = px((style.size * scale / 14.).max(1.));
-                    if style.underline {
-                        let line = UnderlineStyle { thickness, color: Some(color), wavy: false };
-                        window.paint_underline(point(left, px(baseline + style.size * scale * 0.12)), width, &line);
-                    }
-                    if style.strike {
-                        let line = StrikethroughStyle { thickness, color: Some(color) };
-                        window.paint_strikethrough(point(left, px(baseline - style.size * scale * 0.28)), width, &line);
+                    for bar in s.bars(line, start..*end, style, window.text_system()) {
+                        window.paint_quad(fill(placed_bar(bar, x, baseline, scale), color));
                     }
                 }
                 for run in part.runs(layout) {
@@ -1502,7 +1589,7 @@ pub fn loom_text_end() -> u32 {
             if known.lines.iter().map(|line| &line.row).eq(&s.rows) {
                 return store(s, known);
             }
-            let shaper = Shaper { system: &system, text: &source.text, spans: &source.spans, order: source.order.clone() };
+            let shaper = Shaper { system: &system, text: &source.text, spans: &source.spans, order: source.order.clone(), has_tabs: source.text.contains('\t') };
             let mut block = shaper.block_with_kept(&s.rows, &base, Some(&known), usize::MAX);
             block.source = Storage::Saved(source);
             return store(s, Rc::new(block));
@@ -1781,6 +1868,62 @@ pub mod tests {
             from = end;
         }
         rows
+    }
+
+    #[test]
+    fn tabs_reach_the_stops_of_their_line() {
+        let system = system();
+        let line = |text: &str, spans: &[Span], row: Row| Shaper::new(&system, text, spans).line(&row, &style(400., 0.));
+        let whole = |text: &str| line(text, &sized(text, &[(text.len(), 13.)]), Row { range: 0..text.len(), cut: None });
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} {b}");
+
+        let plain = whole("a\tb\tc");
+        near(plain.x(2), 28.);
+        near(plain.x(4), 56.);
+        near(plain.width, 56. + whole("c").width);
+        assert_eq!(plain.index(40.), 3);
+
+        let mixed = "ab\tcd\te";
+        let spans = sized(mixed, &[(1, 13.), (4, 20.), (7, 9.)]);
+        let parts = line(mixed, &spans, Row { range: 0..7, cut: None });
+        near(parts.x(3), 28.);
+        near(parts.x(6), 56.);
+
+        let far = whole(&"\t".repeat(14));
+        near(far.x(12), 336.);
+        near(far.x(14), 336.);
+
+        let hebrew = whole("\u{5d0}\t\u{5d1}");
+        near(hebrew.width, 28.);
+        near(hebrew.x(2), 28. - whole("\u{5d0}").width);
+        near(hebrew.x(3), whole("\u{5d1}").width);
+        let long = whole("\u{5d0}\t\u{5d1}\u{5d1}\u{5d1}\u{5d1}");
+        near(long.x(3), long.width - 28.);
+        let hung = whole("\u{5d0}\t  ");
+        near(hung.x(3), 0.);
+        near(hung.x(5), -whole("\u{5d0}  \u{5d0}").width + 2. * whole("\u{5d0}").width);
+
+        let text = "a\tbcdef\tg";
+        let cut = line(text, &sized(text, &[(text.len(), 13.)]), Row { range: 0..text.len(), cut: Some(3..6) });
+        near(cut.x(2), 28.);
+        let open = whole(text);
+        near(cut.x(8) - cut.x(6), open.x(8) - open.x(6));
+    }
+
+    #[test]
+    fn bars_follow_the_rules_of_core_text() {
+        let system = system();
+        let text = "Strike  ";
+        let look = Style { underline: true, strike: true, ..style(400., 0.) };
+        let spans = [Span { range: 0..text.len(), style: look.clone() }];
+        let line = Shaper::new(&system, text, &spans).line(&Row { range: 0..text.len(), cut: None }, &look);
+        let segment = &line.segments[0];
+        let bars: Vec<_> = segment.bars(&line, 0..text.len(), &look, &system).collect();
+        assert_eq!(bars.len(), 2);
+        assert_eq!(bars[0], [0., segment.width.ceil(), 1., 2.]);
+        assert_eq!(bars[1][..2], [0., line.width.ceil()]);
+        assert!(bars[1][1] < bars[0][1]);
+        assert!((bars[1][3] - bars[1][2] - 13. * STRIKE_WEIGHT).abs() < 0.001);
     }
 
     fn shown(block: &Block) -> Vec<(Row, f32, Vec<(usize, usize, f32, f32)>)> {
@@ -2111,6 +2254,7 @@ pub mod tests {
     #[test]
     fn piece_marks_keep_colours_positions_and_decorations() {
         let system = system();
+        install(system.clone());
         let text = "ABCDEF";
         let mut spans = colored(text, &[3]);
         for span in &mut spans {
@@ -2142,6 +2286,7 @@ pub mod tests {
     #[test]
     fn right_to_left_piece_clips_both_bars_and_leaves_glyph_passes_clean() {
         let system = system();
+        install(system.clone());
         let text = "אבגדה";
         let style = Style { underline: true, strike: true, ..style(400., 0.) };
         let spans = [Span { range: 0..text.len(), style }];
@@ -2169,7 +2314,7 @@ pub mod tests {
                         assert!(matches!(pass.part, Part::Bars));
                         let clip = pass.clip.as_ref().unwrap();
                         assert!((f32::from(bounds.left()).max(clip.start) - edge).abs() < 0.01);
-                        assert!((f32::from(bounds.right()).min(clip.end) - line.width).abs() < 0.01);
+                        assert!((f32::from(bounds.right()).min(clip.end) - line.width.ceil()).abs() < 0.01);
                         bars += 1;
                     }
                     Mark::Glyph { .. } => {
@@ -2545,6 +2690,24 @@ pub mod tests {
         assert!(Arc::ptr_eq(&split, shaper.shape(0..text.len()).segments[0].layout.as_ref().unwrap()));
         assert_eq!(split.x_for_index(1), whole.x_for_index(1));
         assert_eq!(split.x_for_index(2), whole.x_for_index(2));
+    }
+
+    #[test]
+    fn thousands_of_tabs_in_one_line_are_placed_quickly() {
+        let system = system();
+        for (word, rtl) in [("a\t", false), ("\u{5d0}\t", true)] {
+            let text = word.repeat(20_000);
+            let ends: Vec<_> = (1..text.len()).filter(|end| end % word.len() == 0).collect();
+            let mut spans = colored(&text, &ends);
+            for span in &mut spans {
+                span.style.gap = 1.;
+            }
+            let shaper = Shaper::new(&system, &text, &spans);
+            let mut segments = shaper.pieces(0..text.len(), rtl);
+            let begun = std::time::Instant::now();
+            shaper.stop_tabs(0., &mut segments);
+            assert!(begun.elapsed() < std::time::Duration::from_secs(1));
+        }
     }
 
     #[test]
@@ -3050,20 +3213,10 @@ mod painted_emoji_tests {
                 let Some(layout) = &s.layout else { continue };
                 let mut from = 0;
                 for (end, style) in &s.styles {
-                    let (a, b) = if s.len == 0 { (0., s.width) } else { (s.offset(from), s.offset(*end)) };
+                    for bar in s.bars(line, from..*end, style, window.text_system()) {
+                        window.paint_quad(fill(placed_bar(bar, x, baseline, 1.), style.color));
+                    }
                     from = *end;
-                    let left = px(x + s.x + a.min(b));
-                    let width = px((b - a).abs());
-                    let color = style.color;
-                    let thickness = px((style.size / 14.).max(1.));
-                    if style.underline {
-                        let ul = UnderlineStyle { thickness, color: Some(color), wavy: false };
-                        window.paint_underline(point(left, px(baseline + style.size * 0.12)), width, &ul);
-                    }
-                    if style.strike {
-                        let st = StrikethroughStyle { thickness, color: Some(color) };
-                        window.paint_strikethrough(point(left, px(baseline - style.size * 0.28)), width, &st);
-                    }
                 }
                 for run in &layout.runs {
                     for glyph in run.glyphs.iter() {

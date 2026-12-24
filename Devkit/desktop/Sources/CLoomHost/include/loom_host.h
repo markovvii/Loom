@@ -355,6 +355,8 @@ typedef struct {
     int64_t time;
 } LoomPlace;
 typedef struct { uint32_t accent; bool dark, animations, transparency, known; } LoomAppearance;
+typedef struct { uint64_t written, size; uint32_t attributes; bool known; } LoomFileState;
+typedef struct { uint32_t width, height; } LoomShellPicture;
 typedef struct {
     uint64_t handle;
     uint32_t process;
@@ -377,6 +379,14 @@ bool loom_workspace_open(const char *_Nonnull path);
 bool loom_workspace_visit(const char *_Nonnull link, const char *_Nonnull program);
 void loom_workspace_program(const char *_Nonnull scheme, void (*_Nonnull found)(const char *_Nonnull program));
 bool loom_workspace_recycle(uint32_t id, const char *_Nonnull paths, void (*_Nonnull event)(uint32_t id, uint32_t kind, const char *_Nonnull text));
+LoomFileState loom_file_state(const char *_Nonnull path);
+LoomShellPicture loom_file_icon_picture(int32_t index, uint32_t side);
+bool loom_thumbnail_start(uint32_t id, const char *_Nonnull path, int32_t side, int32_t flags, void (*_Nonnull reply)(uint32_t id, LoomShellPicture picture));
+void loom_thumbnail_cancel(uint32_t id);
+bool loom_picture_read(LoomClipboardBuffer bytes);
+static inline bool loom_copy_picture(uint8_t *_Nonnull data, size_t length) {
+    return loom_picture_read((LoomClipboardBuffer){data, length});
+}
 void loom_input_observe(void (*_Nonnull received)(void));
 int64_t loom_idle_last_input(void);
 uint64_t loom_idle_ticks(void);

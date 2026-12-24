@@ -53,7 +53,7 @@ public final class LoomShaders {
                                                  "loom_glasswave_content", "loom_glasswave_multiply", "loom_glasswave_mask", "loom_glasswave_displacement",
                                                  "glasswave_content", "glasswave_multiply", "glasswave_mask", "glasswave_displacement",
                                                  "canvas_vert", "quad_vert", "capture_frag", "downsample_frag", "box_downsample_frag", "glass_frag",
-                                                 "tint_frag", "rim_frag", "foreground_frag", "glass_frag_sdf", "tint_frag_sdf", "rim_frag_sdf", "foreground_frag_sdf", "gc_vert", "gc_vibrant_frag", "gc_vibrant_off_frag", "gc_over_frag", "gc_over_p_frag", "gc_group_frag", "gc_displace_frag", "gc_displace_native_frag", "gc_mix_frag", "gc_clip_frag", "loom_glass_diff_frag", "loom_glass_diff_keep_frag", "loom_glass_over_frag",
+                                                 "tint_frag", "rim_frag", "foreground_frag", "glass_frag_sdf", "tint_frag_sdf", "rim_frag_sdf", "foreground_frag_sdf", "gc_vert", "gc_vibrant_frag", "gc_vibrant_off_frag", "gc_soften_frag", "gc_over_frag", "gc_over_p_frag", "gc_group_frag", "gc_displace_frag", "gc_displace_native_frag", "gc_mix_frag", "gc_clip_frag", "loom_glass_diff_frag", "loom_glass_diff_keep_frag", "loom_glass_over_frag",
                                                  "lg_capture", "lg_copy_tex", "lg_copy_base", "lg_copy_blur", "lg_downsample", "lg_lossy_vert", "lg_lossy_frag", "lg_lossy_back", "lg_lossy_cap_frag", "lg_lossy_cap_back",
                                                  "gc_vibrant_frag_tex", "gc_group_frag_tex", "gc_displace_frag_tex", "gc_displace_native_frag_tex", "gc_mix_frag_tex", "sdf_gen_vert", "brim_init", "brim_jump", "sdf_gen_field", "sdf_gen_blur", "sdf_gen_gradients", "sdf_gen_path", "sdf_group_union", "loom_sdf_rounded_frag"]
     let states = LoomShaderSet()
@@ -182,13 +182,19 @@ public final class LoomShaders {
 
     package static var placeholderSampler: MTLSamplerState? { shared.defaultSampler }
 
-    func instancePipeline(_ name: String, library key: Int? = nil) -> MTLRenderPipelineState? {
-        let cacheKey = (key.map { "\($0):" } ?? "") + "instance:" + name
+    func instancePipeline(_ name: String, library key: Int? = nil, place: String? = nil) -> MTLRenderPipelineState? {
+        let cacheKey = (key.map { "\($0):" } ?? "") + "instance:" + name + (place.map { "@" + $0 } ?? "")
         if let p = pipelines[cacheKey] { return p }
-        guard !missing.contains(cacheKey), let device, let vertex = instanceVertex else { return nil }
+        guard !missing.contains(cacheKey), let device else { return nil }
         if let key, documentLibraries[key] == nil { return nil }
+        if place != nil && key == nil { return nil }
+        let placed = place.flatMap { p in key.flatMap { documentLibraries[$0]?.makeFunction(name: p) } }
+        guard let vertex = place == nil ? instanceVertex : placed else {
+            missing.insert(cacheKey)
+            return nil
+        }
         let own = key.flatMap { documentLibraries[$0]?.makeFunction(name: name) }
-        if key != nil && own == nil { return instancePipeline(name, library: nil) }
+        if key != nil && own == nil { return place == nil ? instancePipeline(name, library: nil) : nil }
         let fragment = own ?? libraries.lazy.compactMap { $0.makeFunction(name: name) ?? $0.makeFunction(name: "loom_" + name) }.first
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = vertex
@@ -626,6 +632,7 @@ final class LoomShaderState {
     private var passElapsed: Double = 0
     private var stopMotionFrames: (() -> Void)?
     private(set) var instances: [LoomShaderInstance]?
+    private(set) var place: String?
     private var instanceMotion: LoomInstanceMotion?
     private(set) var passSource: LoomPassSource?
     weak var host: LoomView?
@@ -824,6 +831,7 @@ final class LoomShaderState {
         var fill = false
         var passValue: Value?
         var instanceValue: Value?
+        var placeName: String?
         var still = false
         var tween = false
         var clockValue: Value = .null
@@ -836,6 +844,7 @@ final class LoomShaderState {
             fill = r["fill"]?.isTruthy ?? false
             passValue = r["passes"]
             instanceValue = r["instances"]
+            placeName = r["place"]?.text
             still = r["still"]?.isTruthy ?? false
             tween = r["animatesArgs"]?.isTruthy ?? false
             clockValue = r["clock"] ?? .null
@@ -850,8 +859,16 @@ final class LoomShaderState {
         } else if !passes.isEmpty {
             setPasses([], curve: nil)
         }
-        if let instanceValue, instanceValue != .null {
-            guard fill, let list = LoomShaderInstance.list(instanceValue, limit: bounded ? LoomShaderCode.maxInstances : LoomShaderCode.maxAppInstances) else { return false }
+        let instanceLimit = bounded ? LoomShaderCode.maxInstances : LoomShaderCode.maxAppInstances
+        if placeName != place {
+            place = placeName
+            needsDraw = true
+        }
+        if let placeName, !placeName.isEmpty {
+            guard fill, let count = instanceValue?.asDouble, count.isFinite else { return false }
+            setInstances(Array(repeating: LoomShaderInstance(values: LoomShaderInstanceSpec.defaults), count: Int(max(0, min(Double(instanceLimit), count)))), curve: nil)
+        } else if let instanceValue, instanceValue != .null {
+            guard fill, let list = LoomShaderInstance.list(instanceValue, limit: instanceLimit) else { return false }
             setInstances(list, curve: curve)
         } else if instances != nil {
             setInstances(nil, curve: nil)
@@ -1109,7 +1126,7 @@ final class LoomShaderState {
             return
         }
         let s = LoomShaders.shared
-        guard let queue = s.queue, let pipeline = instances != nil ? s.instancePipeline(name, library: library) : s.pipeline(name, library: library) else {
+        guard let queue = s.queue, let pipeline = instances != nil ? s.instancePipeline(name, library: library, place: place) : s.pipeline(name, library: library) else {
             owner.endShading()
             return
         }
@@ -1592,7 +1609,7 @@ extension Renderer {
         guard v != .null, !(l is ScrollLayer), !nativeKinds.contains(e.kind),
               trusted || LoomShaderCode.curated.contains(name) || portableShaders.contains(name),
               software || LoomShaders.isAvailable && !LoomShaders.shared.tripped.contains("\(library ?? 0):\(name)")
-                && (LoomSurfaceValues.field(v, "instances") != nil ? LoomShaders.shared.instancePipeline(name, library: library) : LoomShaders.shared.pipeline(name, library: library)) != nil else {
+                && (LoomSurfaceValues.field(v, "instances") != nil ? LoomShaders.shared.instancePipeline(name, library: library, place: LoomSurfaceValues.field(v, "place")?.text) : LoomShaders.shared.pipeline(name, library: library)) != nil else {
             if l.shader != nil { l.endShading() }
             return
         }

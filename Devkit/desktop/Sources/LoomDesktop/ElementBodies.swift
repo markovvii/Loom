@@ -29,9 +29,27 @@ protocol ElementBodies: AnyObject {
     func placement(of element: Element) -> BodyPlacement?
     func hides(_ element: Element) -> Bool
     func chains(in container: Element) -> [BodyChain]
+    func camera(of container: Element) -> Affine?
+}
+
+extension Affine {
+    func inside(_ container: Element, _ bodies: ElementBodies?) -> Affine {
+        let shown = bodies?.camera(of: container).map(then) ?? self
+        guard container.kind.isScroll else { return shown }
+        return shown.then(.translation(-Double(container.scrollOffset.x), -Double(container.scrollOffset.y)))
+    }
 }
 
 extension Painter {
+    func viewed(_ e: Element, _ t: Affine) -> Affine { bodies?.camera(of: e)?.then(t) ?? t }
+
+    func viewed(_ e: Element, _ canvas: Canvas) -> Canvas {
+        guard let camera = bodies?.camera(of: e) else { return canvas }
+        var inner = canvas
+        inner.t = camera.then(canvas.t)
+        return inner
+    }
+
     func chains(in e: Element, _ canvas: Canvas) {
         guard let bodies, e.style.physics != .null else { return }
         for chain in bodies.chains(in: e) {

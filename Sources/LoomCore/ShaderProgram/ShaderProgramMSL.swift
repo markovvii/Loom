@@ -43,6 +43,7 @@ struct LoomShaderMSL {
         case .material: "constant LoomSceneUniforms &u, LoomShaderInputs inputs, LoomSurface surface"
         case .layer: "constant LoomUniforms &u, LoomShaderInputs inputs, LoomContent layer"
         case .instance: "constant LoomUniforms &u, LoomShaderInputs inputs, LoomInstance instance"
+        case .place: "constant LoomUniforms &u, LoomInstance instance"
         default: "constant LoomUniforms &u, LoomShaderInputs inputs"
         }
     }
@@ -52,6 +53,7 @@ struct LoomShaderMSL {
         case .material: "u, inputs, surface"
         case .layer: "u, inputs, layer"
         case .instance: "u, inputs, instance"
+        case .place: "u, instance"
         default: "u, inputs"
         }
     }
@@ -93,7 +95,7 @@ struct LoomShaderMSL {
     }
 
     func ret(_ value: String) -> String {
-        isEntry && program.kind != .distortion ? "return half4(\(value));" : "return \(value);"
+        isEntry && program.kind != .distortion && program.kind != .place ? "return half4(\(value));" : "return \(value);"
     }
 
     mutating func block(_ body: [LoomShaderStmt], indent: Int) {

@@ -57,6 +57,12 @@ public final class LoomShaderMachine {
         for k in 0 ..< 4 { registers[arguments + index * 4 + k] = v[k] }
     }
 
+    public func place() -> [Float] {
+        _ = entry(&registers)
+        guard kind == .place else { return [] }
+        return Array(registers[result ..< result + 16])
+    }
+
     public func run() -> SIMD4<Float> {
         _ = entry(&registers)
         let r = registers

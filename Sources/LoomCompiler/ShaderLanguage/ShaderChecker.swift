@@ -102,14 +102,14 @@ private struct ShaderChecker {
             return nil
         }
         guard let entry = entries.first(where: { $0.name == name }) else {
-            throw fail("shader \(name) must define LOOM_FILL(\(name)), LOOM_COLOR_EFFECT(\(name)), LOOM_DISTORTION_EFFECT(\(name)), LOOM_LAYER_EFFECT(\(name)), LOOM_INSTANCE(\(name)) or LOOM_MATERIAL(\(name))", 1, 1)
+            throw fail("shader \(name) must define LOOM_FILL(\(name)), LOOM_COLOR_EFFECT(\(name)), LOOM_DISTORTION_EFFECT(\(name)), LOOM_LAYER_EFFECT(\(name)), LOOM_INSTANCE(\(name)), LOOM_MATERIAL(\(name)) or LOOM_PLACE(\(name))", 1, 1)
         }
         if let other = entries.first(where: { $0.name != name }) { throw fail("a shader block holds one entry, named like the block; move \(other.name) into its own shader block", other.line, other.column) }
         kind = entry.kind
         globalScope["u"] = .handle(.uniforms)
         globalScope["inputs"] = .handle(.inputs)
         if kind == .layer { globalScope["layer"] = .handle(.layer) }
-        if kind == .instance { globalScope["instance"] = .handle(.instance) }
+        if kind == .instance || kind == .place { globalScope["instance"] = .handle(.instance) }
         if kind == .material { globalScope["surface"] = .handle(.surface) }
         for item in syntax.items {
             switch item {
@@ -238,7 +238,7 @@ private struct ShaderChecker {
     mutating func entryFunction(_ entry: ShaderSyntax.Entry) throws {
         begin(returns: kind.returnType, entry: true)
         var prologue: [LoomShaderStmt] = []
-        if kind != .material {
+        if kind != .material && kind != .place {
             let slot = try allocate(.float2, entry.line, entry.column)
             try bind("position", .local(slot, .float2, readOnly: false, constant: nil), entry.line, entry.column)
             prologue.append(.assign(slot, [], .input(.position)))

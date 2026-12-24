@@ -67,6 +67,14 @@ final class ReplicateTests: XCTestCase {
         XCTAssertEqual(try stage.shot(0.7), try PaintStage(placed(".replicate(count: 3, y: 24)", of: dot)).shot())
     }
 
+    func testDelayedCopiesTakeTheColorsOfANewTheme() throws {
+        let source = placed(".replicate(count: 3, y: 24, delay: 0.25)", of: "Rect().fill(\"card\").frame(width: 12, height: 20).offset(x: 20).animation(duration: 1)")
+        let stage = try PaintStage(source)
+        for time in [0, 1] { XCTAssertNil(stage.frame(Double(time))) }
+        stage.painter.type.palette = try Palette(file: nil, name: "Night")
+        XCTAssertEqual(try stage.shot(2), try PaintStage(source, theme: "Night").shot())
+    }
+
     func testAGradientRunsAcrossTheMarksOfARing() throws {
         try XCTSkipUnless(loom_glass_supported())
         let marks = "ZStack { Rect().fill(\"#000000\").frame(width: 4, height: 14).cornerRadius(2).offset(y: -40) }.frame(width: 120, height: 120).replicate(count: 12, rotation: 30, opacity: -0.05)"

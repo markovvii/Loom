@@ -1,20 +1,10 @@
 import Foundation
 import LoomCore
-
-extension Element {
-    var verticalListPlace: (scroll: Element, top: CGFloat)? {
-        guard let list = layoutParent, list.kind != .hlist else { return nil }
-        var y = list.style.padding.top
-        var node = list
-        while true {
-            y += node.frame.minY
-            guard let parent = node.layoutParent else { return nil }
-            if parent.kind == .scroll { return (parent, y) }
-            if parent.kind == .hscroll { return nil }
-            node = parent
-        }
-    }
-}
+@_exported import struct LoomCore.LoomPinRows
+@_exported import struct LoomCore.LoomRowPinPlan
+@_exported import struct LoomCore.LoomRowPinSpec
+@_exported import struct LoomCore.LoomRowPinWindow
+@_exported import struct LoomCore.LoomSpanPin
 
 struct LoomScrollPin {
     static let rowLimit = 160

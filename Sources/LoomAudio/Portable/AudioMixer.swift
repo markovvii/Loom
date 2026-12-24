@@ -169,14 +169,14 @@ final class LoomAudioMixerGraph: LoomAudioGraph {
     }
 
     func mix(into output: inout [Float]) {
+        var (master, effects, music) = (master, effects, music)
+        defer { (self.master, self.effects, self.music) = (master, effects, music) }
         let frames = output.count / 2
         var start = 0
         while start < frames {
             let count = min(LoomAudioMixer.blockFrames, frames - start)
-            for index in 0..<count {
-                effectsBlock[index] = .zero
-                musicBlock[index] = .zero
-            }
+            Self.clear(&effectsBlock, count)
+            Self.clear(&musicBlock, count)
             for player in players {
                 if player.kind == .music {
                     player.mix(into: &musicBlock, count: count, gains: SIMD2(1, 1))
@@ -191,6 +191,10 @@ final class LoomAudioMixerGraph: LoomAudioGraph {
             }
             start += count
         }
+    }
+
+    private static func clear(_ block: inout [SIMD2<Float>], _ count: Int) {
+        for index in 0..<count { block[index] = .zero }
     }
 
     private func gains(for player: LoomAudioMixerPlayer) -> SIMD2<Float> {
@@ -278,7 +282,9 @@ final class LoomAudioMixerPlayer: LoomAudioPlayer {
     func service() {}
 
     func mix(into block: inout [SIMD2<Float>], count: Int, gains: SIMD2<Float>) {
-        guard playing, let reader else { return }
+        guard playing, var reader = self.reader else { return }
+        self.reader = nil
+        defer { self.reader = reader }
         let target = gains * level
         if fresh {
             left.jump(to: target.x)
@@ -296,7 +302,7 @@ final class LoomAudioMixerPlayer: LoomAudioPlayer {
     }
 }
 
-final class LoomAudioReader {
+struct LoomAudioReader {
     static let chunk = 1024
 
     private let clip: LoomAudioClip
@@ -324,14 +330,17 @@ final class LoomAudioReader {
 
     var bufferBytes: Int { scratch.count * Self.chunk * 4 }
 
-    func next(_ rate: Double) -> SIMD2<Float>? {
+    mutating func next(_ rate: Double) -> SIMD2<Float>? {
         guard tail < 3 else { return nil }
         let t = Float(fraction)
         let (a, b, c, d) = frames
-        let first = (c - a) * 0.5
-        let second = a - b * 2.5 + c * 2 - d * 0.5
-        let third = (d - a) * 0.5 + (b - c) * 1.5
-        let value = ((third * t + second) * t + first) * t + b
+        var value = b
+        if t != 0 {
+            let first = (c - a) * 0.5
+            let second = a - b * 2.5 + c * 2 - d * 0.5
+            let third = (d - a) * 0.5 + (b - c) * 1.5
+            value += ((third * t + second) * t + first) * t
+        }
         fraction += ratio * rate
         while fraction >= 1, tail < 3 {
             fraction -= 1
@@ -340,7 +349,7 @@ final class LoomAudioReader {
         return value
     }
 
-    private func pull() -> SIMD2<Float> {
+    private mutating func pull() -> SIMD2<Float> {
         if used == filled { refill() }
         guard used < filled else {
             tail += 1
@@ -353,7 +362,7 @@ final class LoomAudioReader {
         return mono ? SIMD2(repeating: (left + right) * 0.5) : SIMD2(left, right)
     }
 
-    private func refill() {
+    private mutating func refill() {
         (used, filled) = (0, 0)
         guard let part = head.take(Self.chunk) else { return }
         for channel in 0..<clip.channels { clip.read(channel: channel, from: part.lowerBound, count: part.count, into: &scratch[channel], at: 0) }

@@ -53,6 +53,7 @@ public final class LoomClusterLine: LoomLineGeometry {
         case numberSeparator
         case numberSign
         case neutral
+        case tab
 
         var isStrong: Bool { self == .leftToRight || self == .rightToLeft }
     }
@@ -62,8 +63,13 @@ public final class LoomClusterLine: LoomLineGeometry {
         let advance: CGFloat
         let direction: Direction
         let isWhitespace: Bool
+        var isTab = false
         var style: Int
         var isToken = false
+
+        func resolved(_ space: CGFloat) -> Self {
+            Self(range: range, advance: space + advance, direction: direction, isWhitespace: isWhitespace, style: style, isToken: isToken)
+        }
     }
 
     public struct Glyphs {
@@ -87,25 +93,27 @@ public final class LoomClusterLine: LoomLineGeometry {
     private let logical: [Int]
     private let isRightToLeft: Bool
 
-    fileprivate init(_ clusters: [Cluster], styles: [LoomClusterStyle], range: NSRange, isRightToLeft: Bool, cut: Range<Int>?, measuring: Bool) {
-        self.clusters = clusters
+    fileprivate init(_ unplaced: [Cluster], styles: [LoomClusterStyle], range: NSRange, isRightToLeft: Bool, cut: Range<Int>?, measuring: Bool) {
         self.styles = styles
         self.isRightToLeft = isRightToLeft
         self.cut = cut
         characterRange = range
-        var simple = !isRightToLeft
+        var simple = !isRightToLeft, hasTabs = false
         var fonts: [LoomFont] = [], style = -1
-        for cluster in clusters {
+        for cluster in unplaced {
             if cluster.direction == .rightToLeft { simple = false }
+            if cluster.isTab { hasTabs = true }
             guard cluster.style != style else { continue }
             style = cluster.style
             let font = styles[style].font
             if fonts.last !== font { fonts.append(font) }
         }
+        let clusters = hasTabs ? Self.resolvingTabs(unplaced, isRightToLeft: isRightToLeft) : unplaced
+        self.clusters = clusters
         let levels: [Int] = simple ? [] : Self.levels(clusters, isRightToLeft: isRightToLeft)
         let order: [Int] = simple ? [] : Self.visualOrder(levels)
         let trailing = clusters.reversed().prefix { $0.isWhitespace }.reduce(0) { $0 + $1.advance }
-        let start = isRightToLeft ? -trailing : 0
+        let start = isRightToLeft ? -clusters.reversed().prefix { $0.isWhitespace && $0.direction != .tab }.reduce(0) { $0 + $1.advance } : 0
         var x = start
         let placementCount = measuring && simple ? 0 : clusters.count
         if placementCount == 0 {
@@ -208,6 +216,11 @@ public final class LoomClusterLine: LoomLineGeometry {
         return (cut(to: maxWidth - reserve, truncation: truncation, mark: token()), true)
     }
 
+    public func truncated(to width: CGFloat, token: LoomClusterLine) -> LoomClusterLine? {
+        guard metrics.width > width else { return self }
+        return token.metrics.width > width ? nil : cut(to: width, truncation: .end, mark: token)
+    }
+
     func cut(to width: CGFloat, truncation: LoomTextTruncation, mark: LoomClusterLine) -> LoomClusterLine {
         cut(to: width, truncation: truncation, mark: mark, measuring: false)
     }
@@ -241,6 +254,19 @@ public final class LoomClusterLine: LoomLineGeometry {
         }.count
     }
 
+    private static func resolvingTabs(_ clusters: [Cluster], isRightToLeft: Bool) -> [Cluster] {
+        var x: CGFloat = 0
+        return clusters.indices.map { index in
+            var cluster = clusters[index]
+            if cluster.isTab {
+                let word = isRightToLeft ? clusters[(index + 1)...].prefix { !$0.isTab }.reduce(0) { $0 + $1.advance } : 0
+                cluster = cluster.resolved(LoomTabStops.advance(at: x, before: word, isRightToLeft: isRightToLeft))
+            }
+            x += cluster.advance
+            return cluster
+        }
+    }
+
     private static func levels(_ clusters: [Cluster], isRightToLeft: Bool) -> [Int] {
         let base = isRightToLeft ? 1 : 0
         let end = clusters.count - clusters.reversed().prefix { $0.isWhitespace }.count
@@ -261,11 +287,18 @@ public final class LoomClusterLine: LoomLineGeometry {
             for neutral in index..<next { levels[neutral] = previous == following ? previous : base }
             index = next
         }
+        for tab in clusters.indices where clusters[tab].direction == .tab {
+            var index = tab
+            while index >= 0, clusters[index].isWhitespace, levels[index] != base {
+                levels[index] = base
+                index -= 1
+            }
+        }
         return levels
     }
 
     private static func resolvedDirections(_ clusters: [Cluster], isRightToLeft: Bool) -> [Direction] {
-        var directions = clusters.map(\.direction)
+        var directions = clusters.map { $0.direction == .tab ? .neutral : $0.direction }
         for index in directions.indices where directions[index] == .numberSeparator {
             let joinsNumbers = index > 0 && directions[index - 1] == .number && index + 1 < directions.count && directions[index + 1] == .number
             directions[index] = joinsNumbers ? .number : .neutral
@@ -406,21 +439,32 @@ public struct LoomClusterBreaker {
     public func suggestedCount(at start: Int, width: CGFloat) -> Int {
         guard width > 0, start < length else { return 0 }
         let first = index(at: start)
-        var used: CGFloat = 0
+        let isRightToLeft = isRightToLeft(atCluster: first)
+        var stops = LoomTabStops(isRightToLeft: isRightToLeft)
         var lastBreak = first
         var end = clusters.count
+        var hangs = false, hasTabs = false
         for index in first..<clusters.count {
             if isHardBreak[index] { end = index + 1; break }
-            used += clusters[index].advance
-            if used > width, !clusters[index].isWhitespace {
-                end = lastBreak > first ? lastBreak : max(index, first + 1)
-                break
+            let cluster = clusters[index]
+            stops.add(cluster.advance, isTab: cluster.isTab)
+            hasTabs = hasTabs || cluster.isTab
+            if stops.x > width {
+                if !cluster.isWhitespace {
+                    end = lastBreak > first ? lastBreak : max(index, first + 1)
+                    break
+                }
+                if hangs, cluster.isTab {
+                    end = index
+                    break
+                }
+                hangs = true
             }
             if breaks[index] { lastBreak = index + 1 }
         }
         guard end > first else { return length - start }
         func count() -> Int { NSMaxRange(clusters[end - 1].range) - start }
-        while end > first + 1, splitsRun(at: first) || splitsRun(at: end) {
+        while end > first + 1, isRightToLeft && hasTabs || splitsRun(at: first) || splitsRun(at: end) {
             if line(at: start, count: count()).metrics.inkWidth <= width { break }
             end = breaks[first..<(end - 1)].lastIndex(of: true).map { $0 + 1 } ?? end - 1
         }
@@ -436,11 +480,11 @@ public struct LoomClusterBreaker {
     public func clusterEnd(at start: Int, width: CGFloat) -> Int {
         guard start < length, let last = clusters.last, start < NSMaxRange(last.range) else { return start }
         let first = index(at: start)
-        var used: CGFloat = 0
+        var stops = LoomTabStops(isRightToLeft: isRightToLeft(atCluster: first))
         var end = first
         while end < clusters.count, !isHardBreak[end] {
-            used += clusters[end].advance
-            if used > width { break }
+            stops.add(clusters[end].advance, isTab: clusters[end].isTab)
+            if stops.x > width { break }
             end += 1
         }
         return max(start + 1, NSMaxRange(clusters[max(first, end - 1)].range)) - 1
@@ -571,7 +615,8 @@ public struct LoomClusterText {
         func append(_ range: NSRange, advance: CGFloat, isRightToLeft: Bool, style: Int) {
             let start = range.location - selection.location
             let kind = Self.kind(units, start..<(start + range.length), isRightToLeft: isRightToLeft)
-            clusters.append(.init(range: range, advance: advance, direction: kind.direction, isWhitespace: kind.isWhitespace, style: style))
+            clusters.append(.init(range: range, advance: advance, direction: kind.direction, isWhitespace: kind.isWhitespace,
+                                  isTab: kind.direction == .tab, style: style))
         }
         var first = selection.location == 0 ? 0 : runs.orderedFirstIndex { NSMaxRange($0.range) > selection.location }
         while first < runs.count, runs[first].range.location < NSMaxRange(selection) {
@@ -591,7 +636,8 @@ public struct LoomClusterText {
                     first += 1
                     (end, gap) = (NSMaxRange(runs[first].range), styles[first].gap)
                 }
-                append(NSRange(location: location, length: cluster.range.length), advance: cluster.advance + (location + cluster.range.length >= end ? gap : 0),
+                let advance = units[location - selection.location] == 0x09 ? 0 : cluster.advance
+                append(NSRange(location: location, length: cluster.range.length), advance: advance + (location + cluster.range.length >= end ? gap : 0),
                        isRightToLeft: cluster.rightToLeft, style: first)
             }
             first = last + 1
@@ -606,7 +652,8 @@ public struct LoomClusterText {
             if isLetter(unit) { return (false, strong) }
             if unit < 0x80 {
                 switch unit {
-                case 0x20, 0x09...0x0D: return (true, .neutral)
+                case 0x09: return (true, .tab)
+                case 0x20, 0x0A...0x0D: return (true, .neutral)
                 case 0x30...0x39: return (false, .number)
                 case 0x2B...0x2F, 0x3A: return (false, .numberSeparator)
                 case 0x23...0x25: return (false, .numberSign)

@@ -1,75 +1,34 @@
 @_exported import LoomGlassHosting
 import LoomCore
 import LoomCoreAnimationCA
+import LoomGeometry
 
-public protocol LoomNativeControl: LoomControlPlacement, LoomViewProvider {
-    func update(_ element: Element, theme: LoomTheme, animated: Bool)
+public typealias LoomSlotViewProvider = LoomViewProvider
+public typealias LoomSlotHostProvider = LoomNativeHostProvider
+
+public extension LoomNativeControl {
+    var mountHost: LoomHost { view }
 }
 
-public protocol LoomMediaPlaybackControl: LoomNativeControl {
-    var onPlaybackEvent: ((Value) -> Void)? { get set }
+extension LoomNativeControl {
+    func removeHostedView() { view.removeFromSuperview() }
 }
-
-public protocol LoomNativePlaybackControl: LoomNativeControl {
-    func setPlayable(_ playable: Bool)
-    var playsInBackgroundWindow: Bool { get }
-}
-
-public extension LoomNativePlaybackControl {
-    var playsInBackgroundWindow: Bool { false }
-}
-
-public protocol LoomNativeMotionControl: LoomNativeControl {
-    var appearanceSpringPivot: CGPoint? { get }
-    func move(to frame: CGRect, curve: LoomCurve?)
-}
-
-public extension LoomNativeMotionControl {
-    var appearanceSpringPivot: CGPoint? { nil }
-}
-
-public protocol LoomNativeSlot: LoomNativeMotionControl {}
 
 public extension LoomNativeSlot {
-    func update(_ element: Element, theme: LoomTheme, animated: Bool) {
-        applySlot(element)
-    }
-
-    func applySlot(_ element: Element) { LoomSlotSurface.apply(element, to: view) }
+    func applySlot(_ element: Element) { LoomSlotSurface.apply(element, to: mountHost) }
 
     func move(to frame: CGRect, curve: LoomCurve?) {
-        guard let curve, curve.duration > 0, let layer = view.layer else {
-            view.frame = frame
+        let host = mountHost
+        guard let curve, curve.duration > 0, let layer = host.hostLayer else {
+            host.frame = frame
             return
         }
-        LoomCurve.update(layer, properties: [.position, .bounds], curve: curve) { view.frame = frame }
+        LoomCurve.update(layer, properties: [.position, .bounds], curve: curve) { host.frame = frame }
     }
 }
 
-public final class LoomViewSlot: LoomNativeSlot, LoomNativeHostProvider {
-    public var hitPolicy: LoomNativeHitPolicy = .view
-    public var onUpdate: ((Element) -> Void)?
-    public let nativeHost: LoomHost
-    public let owner: AnyObject?
-
-    public init(_ view: LoomHost, owner: AnyObject? = nil) {
-        self.owner = owner
-        nativeHost = view
-    }
-
-    public func update(_ element: Element, theme: LoomTheme, animated: Bool) {
-        applySlot(element)
-        onUpdate?(element)
-    }
-}
-
-public protocol LoomHostFramedControl: LoomNativeControl {
-    func slotChanged(_ frame: CGRect)
-}
-
-public extension LoomHostFramedControl {
-    func slotChanged(_ frame: CGRect) {}
-}
+extension LoomViewSlot: LoomNativeHostProvider {}
+extension LoomHostedControl: LoomNativeHostSlot {}
 
 public protocol LoomNativeTextInput: LoomNativeControl, LoomResponderProvider {
     var onSubmit: ((String) -> Void)? { get set }
@@ -81,19 +40,48 @@ public extension LoomNativeTextInput {
     func shake(silent: Bool) { shake() }
 }
 
-public typealias LoomNativeControlFactory = (_ element: Element, _ changed: @escaping (Value) -> Void) -> LoomNativeControl?
+open class LoomHostedArtwork: LoomInlineMedia, LoomLayerProvider, LoomAttachedContent {
+    public let nativeContent: LoomHostLayer
+    public let playsMedia: Bool
+    public let playbackVisibleAncestorID: String?
+    public private(set) weak var attachedHost: LoomHost?
+    public private(set) var isPlayable = false
+    public private(set) var colorSpace = CGColorSpaceCreateDeviceRGB()
 
-public struct LoomNativePreview {
-    public var frame: CGRect
-    public var image: CGImage?
+    public init(_ layer: LoomHostLayer = SimpleLayer(), playsMedia: Bool = true, visibleAncestor: String? = nil) {
+        (nativeContent, self.playsMedia, playbackVisibleAncestorID) = (layer, playsMedia, visibleAncestor)
+    }
 
-    public init(frame: CGRect, image: CGImage?) {
-        self.frame = frame
-        self.image = image
+    open func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {}
+    open func hostChanged() {}
+    open func playbackChanged() {}
+
+    public func update(_ element: Element, size: CGSize, scale: CGFloat, space: CGColorSpace, theme: LoomTheme) {
+        colorSpace = space
+        arrange(element, size: size, scale: scale, theme: theme)
+    }
+
+    public func attached(to host: LoomHost?) {
+        attachedHost = host
+        hostChanged()
+    }
+
+    public func setPlayable(_ playable: Bool) {
+        isPlayable = playable
+        playbackChanged()
+    }
+
+    public func containsPointer(exposed: Bool = true) -> Bool {
+        guard let host, let window = host.window, let root = host.layer, layer.superlayer != nil else { return false }
+        let location = window.mouseLocationOutsideOfEventStream, point = host.convert(location, from: nil)
+        guard host.visibleRect.contains(point), layer.convert(layer.bounds, to: root).contains(point) else { return false }
+        return !exposed || window.contentView?.hitTest(location)?.isDescendant(of: host) == true
     }
 }
 
-public typealias LoomNativeControlPreview = (_ element: Element, _ size: CGSize, _ scale: CGFloat) -> LoomNativePreview?
+public extension Element {
+    var isMounted: Bool { (renderObject as? LoomHostLayer)?.appKitLayer?.superlayer != nil }
+}
 
 extension LoomView {
     var ownHit: AnyObject { self }

@@ -13,6 +13,7 @@ public final class LoomThemeImages {
     private var requested: Set<String> = []
     private let visibleGate = NSCondition()
     private var visibleWaiters = 0
+    var onClaim: (() -> Void)?
 
     public init(_ provider: @escaping (String) -> LoomPixelImage?) {
         self.provider = provider
@@ -81,9 +82,10 @@ public final class LoomThemeImages {
         }
         inFlight[name] = true
         stateLock.unlock()
+        onClaim?()
         providerLock.lock()
         stateLock.lock()
-        let done = landed[name] != nil
+        let done = inFlight[name] != true
         stateLock.unlock()
         if done {
             providerLock.unlock()

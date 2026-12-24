@@ -2,8 +2,10 @@ import Foundation
 import LoomCore
 #if os(Windows)
 import WinSDK
-#elseif os(Linux)
+#elseif canImport(Glibc)
 import Glibc
+#elseif canImport(Musl)
+import Musl
 #endif
 
 public struct LoomTickBudget {

@@ -14,6 +14,10 @@ public enum LoomSelectionShapeModel {
         return min(lineHeight * 0.25, lineHeight / 2)
     }
 
+    public static func band(baseline: CGFloat, lineHeight: CGFloat, metrics: LoomLineMetrics) -> (y: CGFloat, height: CGFloat) {
+        (baseline - lineHeight + lineHeight * 0.12, lineHeight + ceil(metrics.descent - metrics.leading))
+    }
+
     public static func groups(_ rects: [CGRect], minWidth: CGFloat = 2) -> [[CGRect]] {
         let sorted = rects.compactMap { r -> CGRect? in
             var s = r.standardized

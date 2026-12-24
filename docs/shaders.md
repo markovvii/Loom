@@ -68,7 +68,7 @@ The built-in shaders over a view's content (`grayscale`, `tint`, `shimmer`, `noi
 
 Blur passes run after the shader over a view's content, also after `identity`, with `edge`, `within` and `linear`. The bitmap has fewer pixels when the blur is wide, and `scale` is ignored. A changed radius jumps. A chain with a custom pass is not drawn: the view stays plain.
 
-- A still effect is computed once and kept while neither the content nor the arguments change. A moving one keeps the bitmap and computes only its pixels in each frame. Its bitmap has at most half a megapixel, so a larger moving view gets softer. One megapixel takes from 6 ms (`tint`) to 55 ms (`ripple`).
+- A still effect is computed once and kept while neither the content nor the arguments change. A moving one keeps the bitmap and computes only its pixels in each frame, and `noise` only when its grain changes, 24 times per second. Its bitmap has at most half a megapixel, so a larger moving view gets softer. One megapixel takes from 6 ms (`tint`) to 55 ms (`ripple`).
 - The effect is drawn only where the view is visible, with a margin for the pixels that it moves. In a turned view and under a shadow with `path: false` it is drawn whole.
 - `.alphaMorphology` is drawn by the same code and has the same limits. It is applied after the shader of the view, and computed again only when something in it changes.
 - With Reduce Motion a moving effect stands still, and `mosaic` shows the sharp view. `mosaic` asks for no more frames once every cell is sharp, and `scatter` once the last block's life is over.

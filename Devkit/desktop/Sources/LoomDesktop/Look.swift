@@ -43,6 +43,7 @@ final class Look {
     let cuts: Bool
     let groups: Bool
     let draws: Bool
+    let isGame: Bool
     let clips: Bool
     let guarded: Bool
     let holdsBody: Bool
@@ -68,6 +69,7 @@ final class Look {
     var changes: ShownContent?
     var children: SwappedChildren?
     var digits: CodeDigits?
+    var roll: TextRoll?
     let hasParticleOverlay: Bool
     let effect: ShaderEffect?
     let isShaded: Bool
@@ -91,7 +93,8 @@ final class Look {
         cuts = Blend.cuts(blending) && !s.hidden && !s.maskContent
         skipped = s.hidden || s.maskContent || cuts
         groups = s.glassGroup >= 0
-        draws = Self.draws(e.kind)
+        isGame = s.game != .null
+        draws = isGame || Self.draws(e.kind)
         let backdrop = s.backdrop, clipsChildren = s.clip && !GlassLook.isGlass(backdrop) && !GlassLook.isBaked(backdrop)
         clips = (clipsChildren || scrolls) && s.shadow == 0 && s.pathData.isEmpty
         bounded = s.clip || scrolls

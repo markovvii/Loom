@@ -91,9 +91,15 @@ fn across(cells: &mut [Color], columns: usize, kernel: &[f32], extends: bool) {
             padded[..reach].fill(row[0]);
             padded[reach + columns..].fill(row[columns - 1]);
         }
-        row.fill([0.; 4]);
-        for (i, weight) in kernel.iter().enumerate() {
-            add(row, &padded[i..], *weight);
+        for (sum, value) in row.as_flattened_mut().iter_mut().zip(padded.as_flattened()) {
+            *sum = 0. + value * kernel[0];
+        }
+        for (i, &[a, b]) in kernel[1..].as_chunks::<2>().0.iter().enumerate() {
+            let input = padded[2 * i + 1..].as_flattened();
+            for ((sum, first), second) in row.as_flattened_mut().iter_mut().zip(input).zip(&input[4..]) {
+                *sum += first * a;
+                *sum += second * b;
+            }
         }
     }
 }
@@ -162,7 +168,13 @@ fn down_rows(cells: &mut [Color], columns: usize, kernel: &[f32], extends: bool)
     }
 }
 
-fn hold(cells: &mut [Color], columns: usize, [left, top, right, bottom]: [f32; 4]) {
+fn extend_row(row: &mut [Color], left: usize, right: usize) {
+    let (first, last) = (row[left], row[right]);
+    row[..left].fill(first);
+    row[right + 1..].fill(last);
+}
+
+fn hold(cells: &mut [Color], columns: usize, [left, top, right, bottom]: [f32; 4]) -> (usize, usize) {
     let span = |low: f32, high: f32, count: usize| {
         let low = low.round().clamp(0., count as f32 - 1.) as usize;
         (low, ((high - 0.5).floor().clamp(0., count as f32 - 1.) as usize).max(low))
@@ -170,9 +182,7 @@ fn hold(cells: &mut [Color], columns: usize, [left, top, right, bottom]: [f32; 4
     let ((left, right), (top, bottom)) = (span(left, right, columns), span(top, bottom, cells.len() / columns));
     if left > 0 || right + 1 < columns {
         for row in cells.chunks_exact_mut(columns).take(bottom + 1).skip(top) {
-            let (first, last) = (row[left], row[right]);
-            row[..left].fill(first);
-            row[right + 1..].fill(last);
+            extend_row(row, left, right);
         }
     }
     for y in 0..top {
@@ -181,6 +191,7 @@ fn hold(cells: &mut [Color], columns: usize, [left, top, right, bottom]: [f32; 4
     for y in bottom + 1..cells.len() / columns {
         cells.copy_within(bottom * columns..(bottom + 1) * columns, y * columns);
     }
+    (left, right + 1)
 }
 
 pub fn draw(pixels: &[[u8; 4]], columns: usize, origin: [f32; 2], density: [f32; 2], size: [f32; 2], passes: &[Pass]) -> Vec<u8> {
@@ -190,17 +201,41 @@ pub fn draw(pixels: &[[u8; 4]], columns: usize, origin: [f32; 2], density: [f32;
         if sigma[0].max(sigma[1]) <= SMALLEST {
             continue;
         }
+        let horizontal = kernel(sigma[0]);
+        let mut offset = 0;
+        let mut width = columns;
+        if let Some([x, y, w, h]) = pass.within.or(pass.extends.then_some([0., 0., size[0], size[1]])) {
+            let at = |v: f32, axis: usize| v * density[axis] + origin[axis];
+            let (left, end) = hold(&mut cells, columns, [at(x, 0), at(y, 1), at(x + w, 0), at(y + h, 1)]);
+            if pass.extends {
+                let reach = horizontal.len() / 2;
+                offset = left.saturating_sub(reach);
+                width = (end + reach).min(columns) - offset;
+            }
+        }
+        let rows = cells.len() / columns;
+        if width < columns {
+            for y in 0..rows {
+                let start = y * columns + offset;
+                cells.copy_within(start..start + width, y * width);
+            }
+            cells.truncate(rows * width);
+        }
         if pass.linear {
             relight(&mut cells, to_linear());
         }
-        if let Some([x, y, w, h]) = pass.within.or(pass.extends.then_some([0., 0., size[0], size[1]])) {
-            let at = |v: f32, axis: usize| v * density[axis] + origin[axis];
-            hold(&mut cells, columns, [at(x, 0), at(y, 1), at(x + w, 0), at(y + h, 1)]);
-        }
-        across(&mut cells, columns, &kernel(sigma[0]), pass.extends);
-        down(&mut cells, columns, &kernel(sigma[1]), pass.extends);
+        across(&mut cells, width, &horizontal, pass.extends);
+        down(&mut cells, width, &kernel(sigma[1]), pass.extends);
         if pass.linear {
             relight(&mut cells, to_gamma());
+        }
+        if width < columns {
+            cells.resize(rows * columns, [0.; 4]);
+            for y in (0..rows).rev() {
+                cells.copy_within(y * width..(y + 1) * width, y * columns + offset);
+                let row = &mut cells[y * columns..(y + 1) * columns];
+                extend_row(row, offset, offset + width - 1);
+            }
         }
     }
     cells.into_iter().flat_map(|cell| {

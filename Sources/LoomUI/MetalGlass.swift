@@ -149,8 +149,28 @@ final class LoomMetalGlass {
     var glowsOnly = false
     var pressLink: LoomFrameLink?
     var restTransform: CATransform3D?
+    var highlight: CGRect? {
+        didSet { if highlight != oldValue { group?.dirty = true } }
+    }
+    fileprivate(set) var shownHighlight: CGRect?
+    var keepsClean = false
 
     deinit { pressLink?.invalidate() }
+
+    func pressed(in root: CALayer, live: Bool) -> (state: MetalGlassPress.State, frame: CGRect, radius: Double)? {
+        guard var st = pressState, st.glowOpacity > 1e-4 || st.bigGlowOpacity > 1e-4, let layer else { return nil }
+        let frame = LoomMetalGlassGroup.rootFrame(layer, in: root, live: live)
+        if glowsOnly { st.scale = Double(frame.width / max(1, layer.bounds.width)) }
+        return (st, frame, Double(min(look.radius * CGFloat(st.scale), min(frame.width, frame.height) / 2)))
+    }
+
+    fileprivate func highlighted(in root: CALayer, live: Bool) -> MetalGlassVibrant? {
+        guard let highlight, let layer, layer.bounds.width > 0, layer.bounds.height > 0 else { return nil }
+        let frame = LoomMetalGlassGroup.rootFrame(layer, in: root, live: live)
+        let x = frame.width / layer.bounds.width, y = frame.height / layer.bounds.height
+        let rect = CGRect(x: frame.minX + highlight.minX * x, y: frame.minY + highlight.minY * y, width: highlight.width * x, height: highlight.height * y)
+        return MetalGlassVibrant(matrix: GlassTabInk.highlight(dark: look.dark), clamp: 0, shape: (rect, Double(min(rect.width, rect.height)) / 2))
+    }
 
     init(layer: LoomLayer) {
         self.layer = layer
@@ -180,6 +200,7 @@ final class LoomMetalGlassGroup {
     var draws: Int { drawState.draws }
     private(set) var contentKey: Int?
     private(set) var latest: (texture: MTLTexture, origin: [Int])?
+    private(set) var clean: (texture: MTLTexture, origin: [Int])?
     private(set) var lastCaptureSeconds = 0.0
     private(set) var lastGPUSeconds = 0.0
     var lastActive: Bool { drawState.lastActive }
@@ -495,6 +516,12 @@ final class LoomMetalGlassGroup {
             active = LoomMetalGlassGroup.hashContent(lensed.layer, skipping: output, into: &h) || active
         }
         h.combine(space.name)
+        let highlights = current.map(\.highlight)
+        for rect in highlights.compactMap({ $0 }) {
+            h.combine(rect.minX)
+            h.combine(rect.width)
+            h.combine(rect.height)
+        }
         let key = h.finalize()
         let outputLayer = output
         switch drawState.step(signature: key, still: still, active: active,
@@ -535,9 +562,15 @@ final class LoomMetalGlassGroup {
         let gpu = CACurrentMediaTime()
         let pressed = glasses(pressedIn: root, plan: plan, live: !still)
         let dark = current.first?.look.dark ?? false
-        let press = pressed.map { GlassProgramPress(state: $0.0, frame: $0.1.offsetBy(dx: plan.canvas.minX, dy: plan.canvas.minY), radius: $0.2, dark: dark) }
-        let content: ((MTLCommandBuffer, MTLTexture) -> Bool)? = pressed.isEmpty ? nil : { cb, out in
+        let tinted = current.compactMap { $0.highlighted(in: root, live: !still) }
+        let keeps = current.contains { $0.keepsClean }
+        if !keeps { clean = nil }
+        let press = tinted.map { GlassProgramPress(state: .rest, frame: plan.canvas, radius: 0, dark: dark, highlight: $0) }
+            + pressed.map { GlassProgramPress(state: $0.0, frame: $0.1.offsetBy(dx: plan.canvas.minX, dy: plan.canvas.minY), radius: $0.2, dark: dark) }
+        let content: ((MTLCommandBuffer, MTLTexture) -> Bool)? = pressed.isEmpty && tinted.isEmpty && !keeps ? nil : { cb, out in
             let canvas = CGSize(width: plan.root.canvas[0], height: plan.root.canvas[1]), s = plan.scene.scale, gamma = plan.scene.renderOptions.targetGamma
+            if keeps { self.clean = pipelines.snapshot(cb, out, role: "clean.\(ObjectIdentifier(self).hashValue)").map { ($0, plan.originPixels) } }
+            for highlight in tinted where !pipelines.highlight(cb, out, highlight, canvas: canvas, scale: s, gamma: gamma) { return false }
             for (st, local, radius) in pressed {
                 let frame = local.offsetBy(dx: plan.canvas.minX, dy: plan.canvas.minY)
                 let map: (CGPoint) -> CGPoint = { CGPoint(x: frame.minX + $0.x * CGFloat(st.scale), y: frame.minY + $0.y * CGFloat(st.scale)) }
@@ -553,6 +586,7 @@ final class LoomMetalGlassGroup {
             let image = LoomShaders.readBack(plan.lensed != nil ? target : composite)
             output.contents = space.name == LoomMetalGlassSpace.sRGB.name ? image : image?.copy(colorSpace: space.cgSpace)
             drawState.finish()
+            for glass in current { glass.shownHighlight = glass.highlight }
             place(plan, owner: owner, root: root, scale: scale, live: false)
             return true
         }
@@ -565,6 +599,7 @@ final class LoomMetalGlassGroup {
             self.drawState.complete()
             self.lastGPUSeconds = seconds
             guard ok, let owner, let root, self.owner === owner else { return }
+            for (glass, highlight) in zip(self.current, highlights) { glass.shownHighlight = highlight }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             frame.present(on: self.output)
@@ -581,10 +616,7 @@ final class LoomMetalGlassGroup {
 
     func glasses(pressedIn root: CALayer, plan: Plan, live: Bool) -> [(MetalGlassPress.State, CGRect, Double)] {
         current.compactMap { g in
-            guard var st = g.pressState, st.glowOpacity > 1e-4 || st.bigGlowOpacity > 1e-4, let l = g.layer else { return nil }
-            let f = LoomMetalGlassGroup.rootFrame(l, in: root, live: live).offsetBy(dx: -plan.canvas.minX, dy: -plan.canvas.minY)
-            if g.glowsOnly { st.scale = Double(f.width / max(1, l.bounds.width)) }
-            return (st, f, Double(min(g.look.radius * CGFloat(st.scale), min(f.width, f.height) / 2)))
+            g.pressed(in: root, live: live).map { ($0.state, $0.frame.offsetBy(dx: -plan.canvas.minX, dy: -plan.canvas.minY), $0.radius) }
         }
     }
 
@@ -1415,7 +1447,7 @@ final class LoomMetalGlassPipelines {
     func diff(_ cb: MTLCommandBuffer, composite: MTLTexture, backdrop: MTLTexture, into overlay: MTLTexture, keep: [Float]? = nil) -> Bool {
         guard let state = pipeline("gc_vert", keep == nil ? "loom_glass_diff_frag" : "loom_glass_diff_keep_frag", overlay.pixelFormat, blend: false),
               let enc = pass(cb, target: overlay, load: false) else { return false }
-        if let keep { enc.setFragmentBytes(keep, length: 20, index: 0) }
+        if let keep { enc.setFragmentBytes(keep.count < 10 ? keep + keep : keep, length: 40, index: 0) }
         let c = gcC(CGSize(width: overlay.width, height: overlay.height))
         enc.setRenderPipelineState(state)
         enc.setVertexBytes(c, length: c.count * 4, index: 1)
@@ -1992,6 +2024,25 @@ extension LoomMetalGlassPipelines {
         return overPass(cb, out, "gc_over_frag", canvas: canvas, params: [], texture: off)
     }
 
+    func soften(_ source: MTLTexture, inside rect: CGRect, scale: Double, _ cb: MTLCommandBuffer) -> MTLTexture? {
+        guard let half = cached("control.soft0", source.width, source.height, source.pixelFormat), let whole = cached("control.soft1", source.width, source.height, source.pixelFormat) else { return nil }
+        let x = Double(gcOrigin[0]), y = Double(gcOrigin[1]), size = CGSize(width: source.width, height: source.height)
+        let box = [(Double(rect.minX) * scale - x).rounded(.down), (Double(rect.minY) * scale - y).rounded(.down), (Double(rect.maxX) * scale - x).rounded(.up), (Double(rect.maxY) * scale - y).rounded(.up)].map(Float.init)
+        let sigma = Float(GlassTabInk.highlightBlur * scale)
+        guard controlPass(cb, half, "gc_soften_frag", canvas: size, params: box + [1, 0, sigma], texture: source, clears: true),
+              controlPass(cb, whole, "gc_soften_frag", canvas: size, params: box + [0, 1, sigma], texture: half, clears: true) else { return nil }
+        return whole
+    }
+
+    func highlight(_ cb: MTLCommandBuffer, _ out: MTLTexture, _ v: MetalGlassVibrant, over bar: MTLTexture? = nil, canvas: CGSize, scale: Double, gamma: Double) -> Bool {
+        var v = v
+        v.glow = true
+        guard let rect = v.shape?.0, let base = bar ?? snapshot(cb, out, role: "control.bar"), let soft = soften(base, inside: rect, scale: scale, cb),
+              let made = cached("control.highlight", out.width, out.height, out.pixelFormat),
+              controlPass(cb, made, "gc_vibrant_off_frag", canvas: canvas, params: v.parameters(canvas: canvas, scale: scale, gamma: gamma), texture: nil, texture1: soft, clears: true) else { return false }
+        return overPass(cb, out, "gc_over_frag", canvas: canvas, params: [], texture: made)
+    }
+
     func renderControl(_ plan: LoomMetalGlassGroup.Plan, backdrop: MTLTexture, overlay: MTLTexture?, keep: [Float]? = nil, keepComposite: Bool,
                        content: @escaping (MTLCommandBuffer, MTLTexture) -> Bool, completion: ((Bool, Double) -> Void)? = nil) -> MTLTexture? {
         guard let cb = queue.makeCommandBuffer() else { return nil }
@@ -2151,38 +2202,98 @@ extension LoomMetalGlassPipelines {
             && bend(middle, steps[1], cb, onto: out, inside: solid, plan: plan, canvas: canvas, scale: scale)
     }
 
-    func lensContent(_ plan: LoomMetalGlassGroup.Plan, rect: CGRect, canvas: [Double], scale: Double, progress: Double, dark: Bool, tabs: GlassTabLens? = nil,
-                     items: (texture: MTLTexture, icons: MTLTexture?)? = nil) -> (MTLCommandBuffer, MTLTexture) -> Bool {
+    func lensContent(_ plan: LoomMetalGlassGroup.Plan, rect: CGRect, canvas: [Double], scale: Double, progress: Double, dark: Bool) -> (MTLCommandBuffer, MTLTexture) -> Bool {
         let pillOffset = dark ? 0.08 : -0.08
         return { cb, out in
             let saved = self.gcOrigin
             self.gcOrigin = [Float(plan.originPixels[0]), Float(plan.originPixels[1]), Float(scale)]
             defer { self.gcOrigin = saved }
-            func flat(_ icons: MTLTexture) -> Bool { self.over(cb, [(icons, MetalGlassPlacement(x: 0, y: 0, clip: nil))], onto: out) }
-            var icons = items?.icons
-            if let items {
-                if let step = tabs?.backdrop(canvas: canvas, scale: scale) {
-                    guard let snap = self.snapshot(cb, out, role: "control.snap"),
-                          self.bend(snap, step, cb, onto: out, inside: snap, plan: plan, canvas: canvas, scale: scale) else { return false }
-                }
-                guard flat(items.texture) else { return false }
-            }
-            if let lifted = icons, LoomGlassBackends.shared.gpui != nil || progress <= 0.001 {
-                guard flat(lifted) else { return false }
-                icons = nil
-            }
             if self.drawsGPUI(plan, over: out, commandBuffer: cb, build: {
-                $0.lens(rect: rect, canvas: canvas, scale: scale, progress: progress, dark: dark, drawsPill: items == nil, followsTabs: tabs != nil, plan: plan.core)
+                $0.lens(rect: rect, canvas: canvas, scale: scale, progress: progress, dark: dark, drawsPill: true, followsTabs: false, plan: plan.core)
             }) { return true }
-            if items == nil, progress < 1, !self.vibrant(cb, out, MetalGlassVibrant(matrix: MetalGlassVibrant.offset(pillOffset), opacity: 1 - progress,
-                                                                      shape: (rect, Double(rect.height) / 2)),
+            if progress < 1, !self.vibrant(cb, out, MetalGlassVibrant(matrix: MetalGlassVibrant.offset(pillOffset), opacity: 1 - progress, shape: (rect, Double(rect.height) / 2)),
                                            canvas: CGSize(width: canvas[0], height: canvas[1]), scale: scale, gamma: 2.2) { return false }
             guard progress > 0.001 else { return true }
-            let z = items == nil ? MetalGlassPress.lensSourceSize(lens: rect, scale: scale) : MetalGlassPress.tabLensSourceSize(lens: rect, canvas: canvas, scale: scale)
-            return self.encode(plan, source: out, out: out, commandBuffer: cb, foregroundAspect: Double(z.width / z.height), layerOpacity: tabs == nil ? progress : nil,
-                               afterBody: tabs.flatMap { tabs in icons.map { lifted in { self.bend(lifted, $0, onto: out, plan: plan, tabs: tabs, canvas: canvas, scale: scale) } } })
+            let z = MetalGlassPress.lensSourceSize(lens: rect, scale: scale)
+            return self.encode(plan, source: out, out: out, commandBuffer: cb, foregroundAspect: Double(z.width / z.height), layerOpacity: progress)
         }
     }
+
+    func tabContent(_ plan: LoomMetalGlassGroup.Plan, tabs: GlassTabLens, canvas: [Double], scale: Double, dark: Bool, sheets: LoomTabSheets) -> (MTLCommandBuffer, MTLTexture) -> Bool {
+        let rect = tabs.rect, size = CGSize(width: canvas[0], height: canvas[1]), gamma = plan.scene.renderOptions.targetGamma
+        let area = CGRect(x: Double(plan.originPixels[0]) / scale, y: Double(plan.originPixels[1]) / scale, width: Double(plan.width) / scale, height: Double(plan.height) / scale)
+        return { cb, out in
+            let saved = self.gcOrigin
+            self.gcOrigin = [Float(plan.originPixels[0]), Float(plan.originPixels[1]), Float(scale)]
+            defer { self.gcOrigin = saved }
+            func flat(_ picture: MTLTexture?, onto target: MTLTexture) -> Bool {
+                picture.map { self.over(cb, [($0, MetalGlassPlacement(x: 0, y: 0, clip: nil))], onto: target) } ?? true
+            }
+            func layer(_ v: MetalGlassVibrant, over base: MTLTexture, mask: MTLTexture?, into role: String) -> MTLTexture? {
+                guard let made = self.cached(role, out.width, out.height, out.pixelFormat),
+                      self.controlPass(cb, made, "gc_vibrant_off_frag", canvas: size, params: v.parameters(canvas: size, scale: scale, gamma: gamma), texture: mask, texture1: base, clears: true) else { return nil }
+                return made
+            }
+            if let step = tabs.backdrop(canvas: canvas, scale: scale) {
+                guard let snap = self.snapshot(cb, out, role: "control.snap"),
+                      self.bend(snap, step, cb, onto: out, inside: snap, plan: plan, canvas: canvas, scale: scale) else { return false }
+            }
+            if tabs.optics < 1 {
+                guard let base = self.snapshot(cb, out, role: "control.bar") else { return false }
+                if let clean = sheets.clean {
+                    let place = MetalGlassPlacement(x: clean.origin[0] - plan.originPixels[0], y: clean.origin[1] - plan.originPixels[1], clip: nil)
+                    guard self.over(cb, [(clean.texture, place)], onto: base) else { return false }
+                }
+                let pill = MetalGlassVibrant(matrix: GlassTabInk.highlight(dark: dark), clamp: 0, opacity: 1 - tabs.optics, shape: (rect, Double(min(rect.width, rect.height)) / 2))
+                guard self.highlight(cb, out, pill, over: base, canvas: size, scale: scale, gamma: gamma) else { return false }
+            }
+            guard flat(sheets.below, onto: out) else { return false }
+            var lifted = sheets.inside
+            if let ink = sheets.selected {
+                guard let bar = self.snapshot(cb, out, role: "control.bar"),
+                      let made = layer(MetalGlassVibrant(matrix: ink.matrix, clamp: 0, mask: area, glow: true), over: bar, mask: ink.mask, into: "control.ink"), flat(lifted, onto: made) else { return false }
+                lifted = made
+            }
+            func around() -> Bool {
+                if let ink = sheets.neutral {
+                    guard self.vibrant(cb, out, MetalGlassVibrant(matrix: ink.matrix, clamp: 0, mask: area), mask: ink.mask, canvas: size, scale: scale, gamma: gamma) else { return false }
+                    if let (state, frame, radius) = sheets.press {
+                        let map: (CGPoint) -> CGPoint = { CGPoint(x: frame.minX + $0.x * CGFloat(state.scale), y: frame.minY + $0.y * CGFloat(state.scale)) }
+                        for var glow in MetalGlassVibrant.glows(state, shape: frame, map: map, scale: state.scale, radius: radius, dark: dark) {
+                            glow.mask = area
+                            guard self.vibrant(cb, out, glow, mask: ink.mask, canvas: size, scale: scale, gamma: gamma) else { return false }
+                        }
+                    }
+                }
+                return flat(sheets.rest, onto: out)
+            }
+            if LoomGlassBackends.shared.gpui != nil || tabs.optics <= 0.001 {
+                guard flat(lifted, onto: out) else { return false }
+                lifted = nil
+            }
+            if tabs.optics > 0.001, !self.drawsGPUI(plan, over: out, commandBuffer: cb, build: {
+                $0.lens(rect: rect, canvas: canvas, scale: scale, progress: tabs.optics, dark: dark, drawsPill: false, followsTabs: true, plan: plan.core)
+            }) {
+                let z = MetalGlassPress.tabLensSourceSize(lens: rect, canvas: canvas, scale: scale)
+                guard self.encode(plan, source: out, out: out, commandBuffer: cb, foregroundAspect: Double(z.width / z.height), layerOpacity: nil,
+                                  afterBody: { cb in
+                                      (lifted.map { self.bend($0, cb, onto: out, plan: plan, tabs: tabs, canvas: canvas, scale: scale) } ?? true) && around()
+                                  }) else { return false }
+                return true
+            }
+            return around()
+        }
+    }
+}
+
+struct LoomTabSheets {
+    var below: MTLTexture?
+    var inside: MTLTexture?
+    var rest: MTLTexture?
+    var selected: (mask: MTLTexture, matrix: [Double])?
+    var neutral: (mask: MTLTexture, matrix: [Double])?
+    var clean: (texture: MTLTexture, origin: [Int])?
+    var press: (state: MetalGlassPress.State, frame: CGRect, radius: Double)?
 }
 
 extension LoomGlassWarmUp {

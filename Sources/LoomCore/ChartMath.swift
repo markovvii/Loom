@@ -636,7 +636,7 @@ public enum ChartMath {
     }
 
     private static func formatUsdAmount(_ converted: Double) -> String {
-        "~$" + String(format: abs(converted) > 1 ? "%.1f" : "%.3f", converted)
+        "~$" + FixedText.string(converted, digits: abs(converted) > 1 ? 1 : 3)
     }
 
     public static func verticalTicks(
@@ -750,13 +750,7 @@ public enum ChartMath {
     }
 
     private static func trimFraction(_ value: Double, digits: Int) -> String {
-        let formatted: String
-        switch digits {
-        case 1: formatted = String(format: "%.1f", value)
-        case 2: formatted = String(format: "%.2f", value)
-        case 9: formatted = String(format: "%.9f", value)
-        default: formatted = String(format: "%.\(digits)f", value)
-        }
+        let formatted = digits == 9 ? String(format: "%.9f", value) : FixedText.string(value, digits: digits)
         let utf8 = formatted.utf8
         guard utf8.contains(46) else { return formatted }
         var end = utf8.endIndex

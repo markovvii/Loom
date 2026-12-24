@@ -19,12 +19,12 @@ public struct LoomTabGroupLayout {
     private let size: CGSize
     private let scale: CGFloat
 
-    public init(size: CGSize, count: Int, scale: CGFloat, rightToLeft: Bool = false) {
+    public init(size: CGSize, count: Int, scale: CGFloat, rightToLeft: Bool = false, overlap: CGFloat = 0) {
         let scale = max(1, scale)
-        let inner = max(0, size.width - Self.innerInset * 2)
+        let inner = max(0, size.width - Self.innerInset * 2 - overlap)
         let frames = (0 ..< max(0, count)).map { index in
             let left = floorToScreenPixels(scale, Self.innerInset + inner * CGFloat(index) / CGFloat(count))
-            let right = floorToScreenPixels(scale, Self.innerInset + inner * CGFloat(index + 1) / CGFloat(count))
+            let right = floorToScreenPixels(scale, Self.innerInset + inner * CGFloat(index + 1) / CGFloat(count) + overlap)
             return CGRect(x: left, y: Self.innerInset, width: right - left, height: max(0, size.height - Self.innerInset * 2))
         }
         leadingFrames = frames

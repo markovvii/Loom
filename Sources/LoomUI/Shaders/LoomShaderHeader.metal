@@ -172,6 +172,30 @@ fragment half4 NAME(LoomInstanceVertex loom_in [[stage_in]], constant LoomUnifor
 } \
 static half4 NAME##_body(float2 position, LoomInstance instance, constant LoomUniforms &u, LoomShaderInputs inputs)
 
+#define LOOM_PLACE(NAME) \
+static float4x4 NAME##_body(constant LoomUniforms &u, LoomInstance instance); \
+vertex LoomInstanceVertex NAME(uint vid [[vertex_id]], uint iid [[instance_id]], constant LoomUniforms &u [[buffer(0)]]) { \
+    LoomInstance i = { float2(0), float2(0), 1.0, 0.0, float(iid), float4(0), float4(0, 0, 1, 1), float4(0) }; \
+    float4x4 p = NAME##_body(u, i); \
+    float2 corner = float2(float(vid & 1), float(vid >> 1)); \
+    float side = p[3].x > 0 && p[0].z > 0 && all(isfinite(p[0])) ? p[0].z : 0.0; \
+    float2 local = (corner - 0.5) * side; \
+    float c = cos(p[0].w), s = sin(p[0].w); \
+    float2 q = p[0].xy + float2(local.x * c - local.y * s, local.x * s + local.y * c); \
+    LoomInstanceVertex out; \
+    out.position = float4(q.x / u.size.x * 2.0 - 1.0, 1.0 - q.y / u.size.y * 2.0, 0, 1); \
+    out.uv = corner; \
+    out.cellUV = corner; \
+    out.opacity = saturate(p[3].x); \
+    out.cell = p[3].y; \
+    out.index = float(iid); \
+    out.args = p[1]; \
+    out.cellRect = float4(0, 0, 1, 1); \
+    out.cellBox = p[2]; \
+    return out; \
+} \
+static float4x4 NAME##_body(constant LoomUniforms &u, LoomInstance instance)
+
 #define LOOM_MATERIAL(NAME) \
 static half4 NAME##_body(LoomSurface surface, constant LoomSceneUniforms &u, LoomShaderInputs inputs); \
 fragment half4 NAME(LoomSceneVertex loom_in [[stage_in]], constant LoomSceneUniforms &u [[buffer(4)]], texture2d<half> loom_first [[texture(5)]], texture2d<half> loom_second [[texture(6)]], texture2d<half> loom_source [[texture(7)]], sampler loom_sampler0 [[sampler(4)]], sampler loom_sampler1 [[sampler(5)]]) { \

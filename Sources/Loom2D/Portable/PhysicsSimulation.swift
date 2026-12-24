@@ -90,8 +90,8 @@ public class LoomPhysicsSimulation {
     static let maxStepsPerFrame = 4
     static let maxEventsPerFrame = 16
 
-    public static func hasContainer(_ document: Document) -> Bool {
-        document.nodes.contains { n in n.props.contains { $0.key == .physics } }
+    public static func applies(to document: Document) -> Bool {
+        document.nodes.contains { n in n.props.contains { $0.key == .physics || $0.key == .game } }
     }
 
     weak var host: LoomPhysicsHost?
@@ -142,6 +142,7 @@ public class LoomPhysicsSimulation {
     var scrollOffsets: [ObjectIdentifier: CGPoint] = [:]
     var heldKeyNames: [UInt16: String] = [:]
     private var shownAlpha: Float = 1
+    private var tilemapSeen = Set<ObjectIdentifier>()
     weak var owner: LoomPhysicsSimulation?
     var followers: [LoomPhysicsSimulation] = []
     var assigned: Element?
@@ -190,18 +191,18 @@ public class LoomPhysicsSimulation {
     func admitsFrame() -> Bool { true }
     func budgetChanged() {}
     func configurationChanges(to next: Config) {}
-    func scaleChanged() {}
-    func applyExtraConfiguration(_ r: LoomRecord?) {}
     func containerFound(_ c: Element) {}
-    func containerResized() {}
-    func beginSync() {}
-    func takesGameElement(_ e: Element, at origin: CGPoint) -> Bool { true }
+    func spriteDrawing() -> P2GameDrawing? { nil }
+    func tilemapDrawing() -> P2GameDrawing? { nil }
+    func showSprite(_ i: Int) {}
+    func showTilemap(_ i: Int) {}
+    func loadAtlas(_ key: String, _ image: String, _ pixels: LoomPixelArt?) { game.arts[key] = pixels }
+    @discardableResult func showCamera(_ view: P2CameraView?) -> Bool { true }
     func takesExtraBody(_ e: Element, spec: LoomRecord, parent: CGPoint, at origin: CGPoint, changed: inout Bool) -> Bool {
         P2BodyPlan.isLetters(e.style.body) || spec["type"]?.asString.flatMap(ParticleKind.init(rawValue:)) != nil
     }
-    func finishElements() {}
-    func finishSync() {}
-    func restingFrameChanged() {}
+    func finishSync() { if cameraView == nil { applyCamera(1) } }
+    func restingFrameChanged() { applyCamera(1) }
     func isPlain(_ e: Element) -> Bool { true }
     func bodyAdded(_ e: Element) {}
     func bodyReleased(_ b: Body) {}
@@ -213,14 +214,11 @@ public class LoomPhysicsSimulation {
     func releaseExtras() {}
     func detachExtras() {}
     func wakeExtras() {}
-    func stepExtras(_ h: Double) {}
     func advanceExtras(_ elapsed: Double) -> [(String, [Value])] { [] }
     func accountsFrame(_ ms: Double, dt: Double, steps: Int) -> Bool { overBudget(ms, trust: host?.trust ?? .untrusted) }
     func accountsHandlers(_ ms: () -> Double, dt: Double) -> Bool { false }
     func didRest(stopped: Bool) {}
-    func tileOwner(_ body: Int32) -> String? { nil }
-    func tileSensorID(_ shape: Int32, _ body: Int32) -> String? { nil }
-    func contentPoint(_ q: CGPoint) -> CGPoint { q }
+    func contentPoint(_ q: CGPoint) -> CGPoint { cameraView?.content(q) ?? q }
     func pressPoint(_ p: CGPoint) -> CGPoint? {
         guard let c = container, let q = host?.physicsPoint(p, in: c), CGRect(origin: .zero, size: c.frame.size).contains(q) else { return nil }
         return contentPoint(q)
@@ -229,17 +227,57 @@ public class LoomPhysicsSimulation {
     func grabsExtra(at q: CGPoint) -> Bool { false }
     func dragExtra(to q: CGPoint) {}
     func releaseExtra() {}
-    func knowsExtra(_ id: String) -> Bool { false }
+    func knowsExtra(_ id: String) -> Bool { game.sprites.contains { $0.element.style.id == id } }
     func extraTargets(_ id: String) -> [Int32]? { nil }
-    func performExtra(_ name: String, _ args: [Value]) -> Bool { false }
-    func queryExtra(_ name: String, _ args: [Value]) -> Value? { nil }
+    func performExtra(_ name: String, _ args: [Value]) -> Bool { performGame(name, args) }
+    func queryExtra(_ name: String, _ args: [Value]) -> Value? { queryGame(name, args) }
     func appendExtraIDs(from a: V2, to b: V2, into result: inout [String]) {}
     func nearestExtra(from a: V2, to b: V2, mask: UInt32, within fraction: Float) -> (fraction: Float, normal: V2, id: String)? { nil }
     func ropeDrawing(_ record: JointRecord) -> P2RopeDrawing? { nil }
     func ropeReleased(_ rope: P2RopeDrawing) {}
 
+    func beginSync() {
+        tilemapSeen.removeAll(keepingCapacity: true)
+        guard usesGame, let host else { return }
+        if owner == nil {
+            syncSprites(host.runtime.root, skipping: Set(followers.compactMap { $0.assigned.map(ObjectIdentifier.init) }))
+        } else if let c = assigned {
+            syncSprites(c)
+        }
+    }
+
+    func finishElements() {
+        if !game.tilemaps.isEmpty { pruneTilemaps(tilemapSeen) }
+    }
+
+    func stepExtras(_ h: Double) {
+        if !game.sprites.isEmpty { stepSprites(h) }
+        if game.camera != nil { stepCamera(Float(h)) }
+    }
+
+    func scaleChanged() {
+        for i in game.tilemaps.indices {
+            game.tilemaps[i].spec = .null
+            game.tilemaps[i].scale = 0
+        }
+    }
+
+    func tileOwner(_ body: Int32) -> String? {
+        guard let t = game.tileBodies[body], t < game.tilemaps.count else { return nil }
+        return game.tilemaps[t].element?.style.id ?? ""
+    }
+
+    func tileSensorID(_ shape: Int32, _ body: Int32) -> String? {
+        guard let i = game.tileBodies[body], i < game.tilemaps.count else { return nil }
+        let u = Int(world.shapeUserData(shape))
+        if u > 0, u <= game.tilemaps[i].triggers.count { return game.tilemaps[i].triggers[u - 1] }
+        return game.tilemaps[i].element?.style.id
+    }
+
     func containerLeft() {
         scrollOffsets.removeAll()
+        pruneTilemaps([])
+        if !game.sprites.isEmpty { startIfNeeded() }
         guard world.bodyCount > 0 else { return }
         let gravity = world.gravity
         world = P2World()
@@ -251,6 +289,7 @@ public class LoomPhysicsSimulation {
 
     func showBodies(moved: Bool, settling: Bool, alpha: Float) -> Int {
         shownAlpha = settling ? 1 : alpha
+        applyCamera(alpha)
         guard moved || settling else { return 0 }
         return bodies.reduce(0) { $0 + ($1.dynamic && world.isAwake($1.id) ? 1 : 0) }
     }
@@ -356,12 +395,13 @@ public class LoomPhysicsSimulation {
             containerLeft()
             return
         }
+        if container !== c { game.cameraShown = CGPoint(x: CGFloat.nan, y: CGFloat.nan) }
         container = c
         if c.style.physics != configValue || appliedBudget != host.effectBudget { applyConfig(c.style.physics, host) }
         containerFound(c)
         if c.frame.size != containerSize {
             containerSize = c.frame.size
-            containerResized()
+            resizeCamera()
             wakeExtras()
             rebuildBounds()
         }
@@ -373,7 +413,10 @@ public class LoomPhysicsSimulation {
         func walk(_ e: Element, _ origin: CGPoint) {
             for child in e.children {
                 let o = CGPoint(x: origin.x + child.frame.minX, y: origin.y + child.frame.minY)
-                if usesGame, !child.style.hidden, child.style.body == .null, case let .record(g) = child.style.game, g["kind"]?.asString == "tilemap", takesGameElement(child, at: o) { continue }
+                if usesGame, !child.style.hidden, child.style.body == .null, case let .record(g) = child.style.game, g["kind"]?.asString == "tilemap" {
+                    if syncTilemap(child, origin: o) { tilemapSeen.insert(ObjectIdentifier(child)) }
+                    continue
+                }
                 if child.style.body != .null {
                     guard !child.style.hidden, case let .record(spec) = child.style.body else { continue }
                     let key = ObjectIdentifier(child)
@@ -477,7 +520,7 @@ public class LoomPhysicsSimulation {
         g.tickEvery = LoomFixedClock.ticksEvery(hz: g.clock.hz, tickHz: wanted)
         g.fixedTicking = handlers.contains("fixedTick")
         g.worldSize = P2Spec.worldSize(r?["world"])
-        applyExtraConfiguration(r)
+        applyCameraConfig(r?["camera"])
     }
 
     var boundsSize: CGSize { game.worldSize ?? containerSize }

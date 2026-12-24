@@ -51,6 +51,8 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
     private var displayMonitor: LoomEventMonitor?
     private var cursorPushed = false
     private var tint: CGColor?
+    private let overlap: CGFloat
+    private let inks: (neutral: String, selected: String)?
     private var isDark = false
 
     init(view: LoomView, document: Document) {
@@ -58,6 +60,8 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         groupId = document.meta["tabGroup"]?.asString ?? ""
         stateName = document.meta["tabGroupState"]?.asString ?? "tabGroup"
         state = LoomTabGroupState(elastic: document.meta["tabGroupElasticSelection"] == .bool(true))
+        overlap = CGFloat(document.meta["tabGroupOverlap"]?.asDouble ?? 0)
+        inks = document.meta["tabGroupInk"]?.asString.flatMap { neutral in document.meta["tabGroupSelectedInk"]?.asString.map { (neutral, $0) } }
         pill.masksToBounds = true
         pill.loomContinuousCorners = true
         liftedPlate.opacity = 0
@@ -91,7 +95,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
 
     private var scale: CGFloat { view?.window?.loomRasterScale ?? 2 }
 
-    private var layout: LoomTabGroupLayout { LoomTabGroupLayout(size: size, count: items.count, scale: scale, rightToLeft: view?.layoutEngine.rightToLeft == true) }
+    private var layout: LoomTabGroupLayout { LoomTabGroupLayout(size: size, count: items.count, scale: scale, rightToLeft: view?.layoutEngine.rightToLeft == true, overlap: overlap) }
 
     private var reduceMotion: Bool { LoomTabGroup.reduceMotion() }
 
@@ -368,8 +372,9 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         }
     }
 
-    func updateSelection(at point: CGPoint, timestamp: TimeInterval, updatesFrames: Bool = true) {
-        guard gesture != nil else { return }
+    func updateSelection(at touch: CGPoint, timestamp: TimeInterval, updatesFrames: Bool = true) {
+        guard let start = gesture?.start else { return }
+        let point = lens?.metal != nil && state.stretches ? CGPoint(x: start.x + (touch.x - start.x).rounded(), y: touch.y) : touch
         if let stretch = state.stretch(at: point) {
             if reduceMotion { resetElasticSelection() } else {
                 if lens?.metal == nil { updateElasticSelection(at: point, stretch: stretch) } else if timestamp >= barLiftEnd {
@@ -536,6 +541,8 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
                 return LoomLensSource(layer: l, frame: f, bounds: l.bounds, magnificationCenter: CGPoint(x: f.midX, y: f.midY))
             }
             lens.layoutHost(host.bounds)
+            inkIcons(lens)
+            lens.metal?.restShown = look.lens > 0
             lens.update(lensFrame: frame, progress: look.isLifted ? 1 : 0, backingScale: scale, animation: lensAnimation(transition), restingBlurRadius: LoomTabGroup.restingBlurRadius, restingTint: tint, sources: sources)
             fade(lens.root, to: Float(look.lens), transition: transition)
             pill.opacity = Float(look.pill)
@@ -550,6 +557,16 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         LoomLayerTransaction.commit()
         fade(pill, to: Float(look.pill), transition: transition)
         fade(liftedPlate, to: Float(look.plate), transition: transition)
+    }
+
+    private func inkIcons(_ lens: LoomLensLayers) {
+        guard let metal = lens.metal else { return }
+        metal.redraws = { [weak view] in view?.renderer.markMetalGlassDirty() }
+        guard let view, let inks, !items.isEmpty else { return metal.ink = nil }
+        func color(_ name: String) -> [Double] {
+            (view.theme.color(.token(name), default: name).converted(to: LoomRasterSpace.sRGB, intent: .defaultIntent, options: nil)?.components ?? [0, 0, 0]).map(Double.init)
+        }
+        metal.ink = LoomTabInk(icons: LoomTabGroupElements.icons(groupId, in: items).compactMap { layer($0) }, neutral: color(inks.neutral), selected: color(inks.selected))
     }
 
     private func fade(_ l: LoomPluginLayer, to opacity: Float, transition: LoomSegmentsTransition) {

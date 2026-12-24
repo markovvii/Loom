@@ -6,9 +6,9 @@ use std::{cell::RefCell, collections::HashMap, sync::Arc, time::Duration};
 
 const MAX_BYTES: usize = 1 << 16;
 
-fn hash_key(width: u32, opacity: u8, bgra: &[u8]) -> u64 {
+fn hash_key(width: u32, bgra: &[u8]) -> u64 {
     let pixels = bgra.as_chunks::<4>().0;
-    let mut hash = (u64::from(width) << 32) | (pixels.len() as u64) << 8 | u64::from(opacity);
+    let mut hash = (u64::from(width) << 32) | pixels.len() as u64;
     for pixel in [pixels[0], pixels[pixels.len() / 2], pixels[pixels.len() - 1]] {
         hash = (hash.rotate_left(5) ^ u64::from(u32::from_le_bytes(pixel))).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
@@ -17,27 +17,13 @@ fn hash_key(width: u32, opacity: u8, bgra: &[u8]) -> u64 {
 
 struct Held {
     width: u32,
-    opacity: u8,
-    source: Option<Box<[u8]>>,
     image: Arc<RenderImage>,
     painted: bool,
 }
 
 impl Held {
-    fn matches(&self, width: u32, opacity: u8, bgra: &[u8]) -> bool {
-        self.width == width
-            && self.opacity == opacity
-            && match &self.source {
-                Some(source) => &**source == bgra,
-                None if opacity == 255 => self.image.as_bytes(0) == Some(bgra),
-                None => self.image.as_bytes(0).is_some_and(|faded| {
-                    faded.len() == bgra.len()
-                        && faded.as_chunks::<4>().0.iter().zip(bgra.as_chunks::<4>().0).fold(0, |diff, (&pixel, &input)| {
-                            let original = u32::from_le_bytes(pixel) | 0xff00_0000;
-                            diff | (original ^ u32::from_le_bytes(input))
-                        }) == 0
-                }),
-            }
+    fn matches(&self, width: u32, bgra: &[u8]) -> bool {
+        self.width == width && self.image.as_bytes(0) == Some(bgra)
     }
 }
 
@@ -67,32 +53,21 @@ impl Cache {
         retired
     }
 
-    fn get_or_insert(&mut self, width: u32, opacity: u8, bgra: &[u8]) -> Option<Arc<RenderImage>> {
-        let hash = hash_key(width, opacity, bgra);
+    fn get_or_insert(&mut self, width: u32, bgra: &[u8]) -> Option<Arc<RenderImage>> {
+        let hash = hash_key(width, bgra);
         if let Some(bucket) = self.buckets.get_mut(&hash)
-            && let Some(entry) = bucket.iter_mut().find(|entry| entry.matches(width, opacity, bgra))
+            && let Some(entry) = bucket.iter_mut().find(|entry| entry.matches(width, bgra))
         {
             entry.painted = true;
             return Some(Arc::clone(&entry.image));
         }
         let row = width as usize * 4;
-        let (source, pixels) = if opacity == 255 {
-            (None, bgra.to_vec())
-        } else {
-            let mut faded = bgra.to_vec();
-            let mut alpha = 255;
-            for pixel in faded.as_chunks_mut::<4>().0 {
-                alpha &= pixel[3];
-                pixel[3] = (u16::from(pixel[3]) * u16::from(opacity) / 255) as u8;
-            }
-            ((alpha != 255).then(|| Box::<[u8]>::from(bgra)), faded)
-        };
-        let frame = BgraImage::from_bgra(width, (bgra.len() / row) as u32, pixels).ok()?;
+        let frame = BgraImage::from_bgra(width, (bgra.len() / row) as u32, bgra.to_vec()).ok()?;
         let image = Arc::new(RenderImage::from_frames([ImageFrame { image: frame, delay: Duration::ZERO }]));
         self.buckets
             .entry(hash)
             .or_default()
-            .push(Held { width, opacity, source, image: Arc::clone(&image), painted: true });
+            .push(Held { width, image: Arc::clone(&image), painted: true });
         Some(image)
     }
 
@@ -114,12 +89,12 @@ pub fn sweep() -> Vec<Arc<RenderImage>> {
     HELD.with_borrow_mut(Cache::sweep)
 }
 
-fn image(width: u32, opacity: u8, bgra: &[u8]) -> Option<Arc<RenderImage>> {
+fn image(width: u32, bgra: &[u8]) -> Option<Arc<RenderImage>> {
     let row = width as usize * 4;
     if row == 0 || bgra.is_empty() || bgra.len() > MAX_BYTES || !bgra.len().is_multiple_of(row) {
         return None;
     }
-    HELD.with_borrow_mut(|held| held.get_or_insert(width, opacity, bgra))
+    HELD.with_borrow_mut(|held| held.get_or_insert(width, bgra))
 }
 
 #[ffi_export]
@@ -140,8 +115,8 @@ pub fn loom_pixels_paint(
     d: f32,
     opacity: f32,
 ) -> bool {
-    let Some(data) = image(width, (opacity.clamp(0., 1.) * 255.).round() as u8, bgra.as_slice()) else { return false };
-    stage::image(Draw { bounds: rect(x, y, w, h), image: rect(ix, iy, iw, ih), radii: corners(a, b, c, d), data });
+    let Some(data) = image(width, bgra.as_slice()) else { return false };
+    stage::image(Draw { bounds: rect(x, y, w, h), image: rect(ix, iy, iw, ih), radii: corners(a, b, c, d), opacity: opacity.clamp(0., 1.), data });
     true
 }
 
@@ -154,11 +129,11 @@ mod tests {
         let _guard = exclusive();
         reset();
         let bgra = [10, 20, 30, 255, 40, 50, 60, 255];
-        let first = image(2, 255, &bgra).unwrap();
-        assert!(Arc::ptr_eq(&first, &image(2, 255, &bgra).unwrap()));
+        let first = image(2, &bgra).unwrap();
+        assert!(Arc::ptr_eq(&first, &image(2, &bgra).unwrap()));
         assert_eq!(first.as_bytes(0).unwrap(), &bgra);
         assert!(sweep().is_empty());
-        assert!(Arc::ptr_eq(&first, &image(2, 255, &bgra).unwrap()));
+        assert!(Arc::ptr_eq(&first, &image(2, &bgra).unwrap()));
         assert!(sweep().is_empty());
         let retired = sweep();
         assert_eq!(retired.len(), 1);
@@ -172,47 +147,28 @@ mod tests {
         reset();
         for step in 0..100 {
             sweep();
-            image(1, 255, &[step, 0, 0, 255]).unwrap();
+            image(1, &[step, 0, 0, 255]).unwrap();
             assert!(HELD.with_borrow(Cache::len) <= 2);
         }
         reset();
     }
 
     #[test]
-    fn opacity_scales_alpha_and_keeps_the_colors() {
-        let _guard = exclusive();
-        reset();
-        assert_eq!(image(1, 128, &[200, 100, 0, 255]).unwrap().as_bytes(0).unwrap(), &[200, 100, 0, 128]);
-        assert_eq!(image(1, 128, &[200, 100, 0, 255]).unwrap().as_bytes(0).unwrap(), &[200, 100, 0, 128]);
-        reset();
-    }
-
-    #[test]
-    fn opaque_entries_reuse_image_bytes_and_buckets_distinguish_entries() {
+    fn entries_in_one_bucket_are_told_apart_by_their_bytes() {
         let _guard = exclusive();
         reset();
         let first_bgra = [1, 2, 3, 255];
         let second_bgra = [4, 5, 6, 255];
-        let opaque = image(1, 255, &first_bgra).unwrap();
-        let faded = image(1, 128, &first_bgra).unwrap();
-        HELD.with_borrow(|cache| {
-            let entries: Vec<_> = cache.buckets.values().flatten().collect();
-            assert_eq!(entries.len(), 2);
-            assert!(entries.iter().any(|entry| entry.opacity == 255 && entry.source.is_none()));
-            assert!(entries.iter().any(|entry| entry.opacity == 128 && entry.source.is_none()));
-        });
-        assert!(Arc::ptr_eq(&opaque, &image(1, 255, &first_bgra).unwrap()));
-        assert!(Arc::ptr_eq(&faded, &image(1, 128, &first_bgra).unwrap()));
+        let first = image(1, &first_bgra).unwrap();
+        assert!(Arc::ptr_eq(&first, &image(1, &first_bgra).unwrap()));
 
         // Force two entries into the same bucket to confirm exact matching and partial sweep.
         HELD.with_borrow_mut(|cache| {
-            let hash = hash_key(1, 255, &first_bgra);
+            let hash = hash_key(1, &first_bgra);
             let other = BgraImage::from_bgra(1, 1, second_bgra.to_vec()).unwrap();
             let other_image = Arc::new(RenderImage::from_frames([ImageFrame { image: other, delay: Duration::ZERO }]));
             cache.buckets.entry(hash).or_default().push(Held {
                 width: 1,
-                opacity: 255,
-                source: None,
                 image: other_image,
                 painted: false,
             });
@@ -221,7 +177,7 @@ mod tests {
             assert_eq!(retired.len(), 1);
             assert_eq!(retired[0].as_bytes(0), Some(&second_bgra[..]));
             assert_eq!(cache.buckets[&hash].len(), 1);
-            assert!(cache.buckets[&hash][0].matches(1, 255, &first_bgra));
+            assert!(cache.buckets[&hash][0].matches(1, &first_bgra));
         });
         reset();
     }
@@ -230,10 +186,10 @@ mod tests {
     fn a_size_that_does_not_match_the_bytes_is_refused() {
         let _guard = exclusive();
         reset();
-        assert!(image(0, 255, &[0; 4]).is_none());
-        assert!(image(1, 255, &[]).is_none());
-        assert!(image(2, 255, &[0; 12]).is_none());
-        assert!(image(128, 255, &vec![0; MAX_BYTES + 512]).is_none());
+        assert!(image(0, &[0; 4]).is_none());
+        assert!(image(1, &[]).is_none());
+        assert!(image(2, &[0; 12]).is_none());
+        assert!(image(128, &vec![0; MAX_BYTES + 512]).is_none());
         assert_eq!(HELD.with_borrow(Cache::len), 0);
     }
 }

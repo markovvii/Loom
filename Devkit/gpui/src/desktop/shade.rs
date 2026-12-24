@@ -233,13 +233,22 @@ impl Shade<'_> {
         number(self.arguments[index][0], fallback)
     }
 
+    fn tick(&self) -> f32 {
+        (self.time * 24.).floor()
+    }
+
     pub fn sign(&self, key: &mut Vec<u32>) {
-        key.extend([self.kind as u32, self.time.to_bits(), self.columns as u32, self.starts.len() as u32, self.passes.len() as u32]);
+        let time = if self.kind == Kind::Noise { self.tick() } else { self.time };
+        key.extend([self.kind as u32, time.to_bits(), self.columns as u32, self.starts.len() as u32, self.passes.len() as u32]);
         key.extend(self.size.iter().chain(self.arguments.as_flattened()).chain(self.starts).chain(self.passes).map(|v| v.to_bits()));
     }
 
     pub fn moves(&self) -> bool {
         self.time != 0.
+    }
+
+    pub fn moves_in_steps(&self) -> bool {
+        self.moves() && self.kind == Kind::Noise
     }
 
     pub fn finest(&self) -> f32 {
@@ -269,7 +278,7 @@ impl Shade<'_> {
             }
             Kind::Shimmer => self.shimmer(content),
             Kind::Noise => {
-                let (amount, tick) = (self.number(0, 0.08).clamp(0., 1.), (self.time * 24.).floor());
+                let (amount, tick) = (self.number(0, 0.08).clamp(0., 1.), self.tick());
                 content.each(|position, color| {
                     let [x, y]: [f32; 2] = from_fn(|i| floor(position[i] * content.density[i]) + tick);
                     let grain = (random(x, y) - 0.5) * amount * color[3];

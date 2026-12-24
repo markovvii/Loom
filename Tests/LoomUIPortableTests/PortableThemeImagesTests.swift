@@ -1,6 +1,6 @@
 import LoomCompiler
 import LoomCore
-import LoomUI
+@testable import LoomUI
 import XCTest
 
 final class PortableThemeImagesTests: XCTestCase {
@@ -15,6 +15,29 @@ final class PortableThemeImagesTests: XCTestCase {
         }
         """)
         XCTAssertEqual(LoomThemeImages.names(in: document), ["second", "first"])
+    }
+
+    func testAPictureDrawnForALookupIsNotDrawnAgainAfterTheNextPrefetch() {
+        let claimed = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        var calls: [String] = []
+        let images = LoomThemeImages { name in
+            calls.append(name)
+            return nil
+        }
+        images.onClaim = {
+            claimed.signal()
+            _ = resume.wait(timeout: .now() + 5)
+        }
+        images.prefetch(["first"])
+        XCTAssertEqual(claimed.wait(timeout: .now() + 5), .success)
+        XCTAssertNil(images.image("first"))
+        images.prefetch(["second"])
+        resume.signal()
+        XCTAssertEqual(claimed.wait(timeout: .now() + 5), .success)
+        resume.signal()
+        XCTAssertNil(images.image("second"))
+        XCTAssertEqual(calls, ["first", "second"])
+        XCTAssertEqual(images.landedCount, 1)
     }
 
     #if !canImport(CoreGraphics)

@@ -262,7 +262,7 @@ pub fn loom_shader_paint(
             arguments: from_fn(|i| given.get(i).copied().unwrap_or_default().map(f32::to_bits)),
         };
         let Some((data, side)) = s.image(key) else { return true };
-        stage::image(Draw { bounds: rect(x, y, w, h), image: rect(ix, iy, iw, ih), radii: corners(a, b, c, d), data });
+        stage::image(Draw { bounds: rect(x, y, w, h), image: rect(ix, iy, iw, ih), radii: corners(a, b, c, d), opacity: 1., data });
         side == SHARP_SIDE || s.shown > SHARP_LIMIT
     })
 }

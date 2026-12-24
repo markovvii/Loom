@@ -98,19 +98,6 @@ struct LoomNavCellRect {
     }
 }
 
-struct LoomNavHeapEntry {
-    var score: Float
-    var cost: Float
-    var node: Int32
-
-    @inline(__always)
-    func precedes(_ other: LoomNavHeapEntry) -> Bool {
-        if score != other.score { return score < other.score }
-        if cost != other.cost { return cost > other.cost }
-        return node < other.node
-    }
-}
-
 private extension LoomNavShape {
     func interval(from a: SIMD2<Double>, delta: SIMD2<Double>, radius: Double, opening: Bool) -> Range<Double>? {
         let c = Double(cosine), s = Double(sine)
@@ -130,17 +117,15 @@ private extension LoomNavShape {
             return low < high ? low..<high : nil
         }
 
+        @inline(__always) func clip(_ part: Range<Double>, _ p: Double, _ d: Double, _ extent: Double) -> Range<Double>? {
+            if d == 0 { return (opening ? abs(p) <= extent : abs(p) < extent) ? part : nil }
+            let a = (-extent - p) / d, b = (extent - p) / d
+            let low = max(part.lowerBound, min(a, b)), high = min(part.upperBound, max(a, b))
+            return low < high ? low..<high : nil
+        }
+
         func box(_ width: Double, _ depth: Double) -> Range<Double>? {
-            var low = 0.0, high = 1.0
-            func clip(_ p: Double, _ d: Double, _ extent: Double) -> Bool {
-                if d == 0 { return opening ? abs(p) <= extent : abs(p) < extent }
-                let a = (-extent - p) / d, b = (extent - p) / d
-                low = max(low, min(a, b))
-                high = min(high, max(a, b))
-                return low < high
-            }
-            guard clip(px, dx, width), clip(pz, dz, depth) else { return nil }
-            return low..<high
+            clip(0..<1, px, dx, width).flatMap { clip($0, pz, dz, depth) }
         }
 
         if kind == .circle {
@@ -153,20 +138,15 @@ private extension LoomNavShape {
         }
         if radius == 0 { return box(w, h) }
         guard let bounds = box(w + radius, h + radius) else { return nil }
-        var low = 1.0, high = 0.0
-        func include(_ part: Range<Double>?) {
-            guard let part else { return }
-            low = min(low, part.lowerBound)
-            high = max(high, part.upperBound)
+        @inline(__always) func join(_ a: Range<Double>?, _ b: Range<Double>?) -> Range<Double>? {
+            guard let a, let b else { return a ?? b }
+            return min(a.lowerBound, b.lowerBound)..<max(a.upperBound, b.upperBound)
         }
-        include(box(w + radius, h))
-        include(box(w, h + radius))
-        if low == bounds.lowerBound && high == bounds.upperBound { return bounds }
-        include(disk(px - w, pz - h, radius))
-        include(disk(px - w, pz + h, radius))
-        include(disk(px + w, pz - h, radius))
-        include(disk(px + w, pz + h, radius))
-        return low < high ? low..<high : nil
+        let sides = join(box(w + radius, h), box(w, h + radius))
+        if sides == bounds { return bounds }
+        let near = join(disk(px - w, pz - h, radius), disk(px - w, pz + h, radius))
+        let far = join(disk(px + w, pz - h, radius), disk(px + w, pz + h, radius))
+        return join(sides, join(near, far))
     }
 }
 
@@ -206,14 +186,16 @@ public final class LoomNavGrid {
     private var shapeGeneration: UInt32 = 0
     private var candidates: [Int32] = []
 
-    private var gScore: [Float] = []
-    private var parent: [Int32] = []
-    private var openStamps: [UInt32] = []
-    private var closedStamps: [UInt32] = []
+    private struct Visit {
+        var cost: Float = 0
+        var parent: Int32 = -1
+        var opened: UInt32 = 0
+        var closed: UInt32 = 0
+    }
+
+    private var visits: [Visit] = []
     private var searchGeneration: UInt32 = 0
-    private var heap: [LoomNavHeapEntry] = []
-    private var obstacles: [Range<Double>] = []
-    private var openings: [Range<Double>] = []
+    private var heap = LoomPathHeap()
     private var components: [Int32] = []
     private var componentVersion = -1
     private var componentRadius: Float = -1
@@ -491,9 +473,12 @@ public final class LoomNavGrid {
         }
     }
 
+    @inline(__always)
+    private func bucket(_ i: Int, _ j: Int) -> Int { (j / Self.bucketSpan) * bucketColumns + i / Self.bucketSpan }
+
     func evaluate(_ p: SIMD2<Float>) -> Float {
         work += 1
-        let b = (row(p.y) / Self.bucketSpan) * bucketColumns + column(p.x) / Self.bucketSpan
+        let b = bucket(column(p.x), row(p.y))
         var value = cap
         for k in Int(bucketFirst[b])..<Int(bucketFirst[b + 1]) {
             let item = Int(bucketItems[k])
@@ -524,28 +509,38 @@ public final class LoomNavGrid {
         let count = max(1, Int((max(abs(delta.x), abs(delta.y)) / span).rounded(.up)))
         guard count <= limit - work else { return false }
         work += count
-        beginCandidates()
-        var i = column(first.x), j = row(first.y)
-        for step in 1...count {
-            let p = step == count ? last : SIMD2<Float>(start + delta * (Double(step) / Double(count)))
-            let ni = column(p.x), nj = row(p.y)
-            collectCandidates(in: LoomNavCellRect(i0: min(i, ni), j0: min(j, nj), i1: max(i, ni), j1: max(j, nj)))
-            i = ni
-            j = nj
-        }
-        obstacles.removeAll(keepingCapacity: true)
-        openings.removeAll(keepingCapacity: true)
-        for item in candidates {
+        let blocked = self.blocked, open = self.open
+        let middle = start + delta * 0.5, reach = SIMD2(abs(delta.x), abs(delta.y)) * 0.5 + Double(r)
+        var obstacles: [Range<Double>] = [], openings: [Range<Double>] = []
+        func crosses(_ item: Int32) -> Bool {
             let k = Int(item)
             let opening = k >= blocked.count
             let shape = opening ? open[k - blocked.count] : blocked[k]
-            guard let interval = shape.interval(from: start, delta: delta, radius: Double(r), opening: opening) else { continue }
+            let gap = SIMD2(abs(Double(shape.x) - middle.x), abs(Double(shape.z) - middle.y)) - reach
+            if gap.x > Double(shape.extentX) * 1.001 || gap.y > Double(shape.extentZ) * 1.001 { return true }
+            guard let interval = shape.interval(from: start, delta: delta, radius: Double(r), opening: opening) else { return true }
             if opening {
                 openings.append(interval)
             } else {
                 if open.isEmpty { return false }
                 obstacles.append(interval)
             }
+            return true
+        }
+        var i = column(first.x), j = row(first.y)
+        let b = bucket(i, j)
+        if count == 1, b == bucket(column(last.x), row(last.y)) {
+            for k in bucketFirst[b]..<bucketFirst[b + 1] where !crosses(bucketItems[Int(k)]) { return false }
+        } else {
+            beginCandidates()
+            for step in 1...count {
+                let p = step == count ? last : SIMD2<Float>(start + delta * (Double(step) / Double(count)))
+                let ni = column(p.x), nj = row(p.y)
+                collectCandidates(in: LoomNavCellRect(i0: min(i, ni), j0: min(j, nj), i1: max(i, ni), j1: max(j, nj)))
+                i = ni
+                j = nj
+            }
+            for item in candidates where !crosses(item) { return false }
         }
         if obstacles.isEmpty { return true }
         obstacles.sort { $0.lowerBound < $1.lowerBound }
@@ -631,86 +626,68 @@ public final class LoomNavGrid {
         return found.compactMap { segmentClear(p, center($0.1), r, fp, clearance[$0.1]) ? $0.1 : nil }
     }
 
-    private func ensureSearchScratch() {
-        guard gScore.count != cellCount else { return }
-        gScore = [Float](repeating: 0, count: cellCount)
-        parent = [Int32](repeating: -1, count: cellCount)
-        openStamps = [UInt32](repeating: 0, count: cellCount)
-        closedStamps = [UInt32](repeating: 0, count: cellCount)
-        searchGeneration = 0
-    }
-
     private func nextSearchGeneration() -> UInt32 {
-        if searchGeneration == UInt32.max {
-            for i in 0..<cellCount {
-                openStamps[i] = 0
-                closedStamps[i] = 0
-            }
+        if visits.count != cellCount || searchGeneration == .max {
+            visits = [Visit](repeating: Visit(), count: cellCount)
             searchGeneration = 0
         }
         searchGeneration += 1
         return searchGeneration
     }
 
-    private func push(_ entry: LoomNavHeapEntry) {
-        heap.append(entry)
-        var index = heap.count - 1
-        while index > 0 {
-            let up = (index - 1) >> 1
-            guard entry.precedes(heap[up]) else { break }
-            heap[index] = heap[up]
-            index = up
-        }
-        heap[index] = entry
-    }
+    private struct Steps {
+        let straight: Float
+        let diagonal: Float
 
-    private func pop() -> LoomNavHeapEntry? {
-        guard let last = heap.popLast() else { return nil }
-        guard !heap.isEmpty else { return last }
-        let top = heap[0]
-        var index = 0
-        let count = heap.count
-        while true {
-            let left = index * 2 + 1
-            if left >= count { break }
-            var child = left
-            if left + 1 < count && heap[left + 1].precedes(heap[left]) { child = left + 1 }
-            guard heap[child].precedes(last) else { break }
-            heap[index] = heap[child]
-            index = child
+        init(_ grid: LoomNavGrid, radius: Float) {
+            let far = max(abs(grid.originX), abs(grid.originZ), abs(grid.originX + grid.sizeX), abs(grid.originZ + grid.sizeZ))
+            straight = radius + grid.cell * 0.501 + far.ulp * 2
+            diagonal = radius + grid.cell * LoomNavGrid.diagonalStep * 0.501 + far.ulp * 2
         }
-        heap[index] = last
-        return top
+
+        @inline(__always)
+        func areOpen(_ from: Float, _ to: Float, direction: Int) -> Bool {
+            min(from, to) >= (direction < 4 ? straight : diagonal)
+        }
     }
 
     private func search(from start: Int, goals: [Int], aim: Int, slack: Float, target: SIMD2<Float>, radius r: Float, maxExpanded: Int) -> (end: Int, reached: Bool) {
-        ensureSearchScratch()
         let stamp = nextSearchGeneration()
-        heap.removeAll(keepingCapacity: true)
+        var visits: [Visit] = [], heap = LoomPathHeap()
+        swap(&visits, &self.visits)
+        swap(&heap, &self.heap)
+        defer {
+            swap(&visits, &self.visits)
+            swap(&heap, &self.heap)
+        }
+        heap.removeAll()
         let ai = aim % columns, aj = aim / columns
-        let cell = self.cell, columns = self.columns, rows = self.rows
+        let cell = self.cell, columns = self.columns, rows = self.rows, clearance = self.clearance
+        let steps = Steps(self, radius: r)
         let diagonal = cell * Self.diagonalStep
         func heuristic(_ i: Int, _ j: Int) -> Float {
             let dx = abs(i - ai), dz = abs(j - aj)
             return max(0, cell * (Float(max(dx, dz)) + (Self.diagonalStep - 1) * Float(min(dx, dz))) - slack)
         }
-        gScore[start] = 0
-        parent[start] = -1
-        openStamps[start] = stamp
-        push(LoomNavHeapEntry(score: heuristic(start % columns, start / columns), cost: 0, node: Int32(start)))
+        visits[start].cost = 0
+        visits[start].parent = -1
+        visits[start].opened = stamp
+        heap.push(node: Int32(start), score: heuristic(start % columns, start / columns), cost: 0)
         var best = start
         var bestDistance = Float.infinity
         var bestCost = Float.infinity
         var expanded = 0
         var reached = false
         let neighbours = Self.neighbours
-        while let top = pop() {
+        while !heap.isEmpty {
+            let top = heap.pop()
             let c = Int(top.node)
-            if closedStamps[c] == stamp || top.cost > gScore[c] { continue }
+            if visits[c].closed == stamp || top.cost > visits[c].cost { continue }
             if expanded >= maxExpanded { break }
-            closedStamps[c] = stamp
+            visits[c].closed = stamp
             expanded += 1
-            let q = center(c) - target
+            let j = c / columns, i = c - j * columns
+            let q = SIMD2(centerX(i), centerZ(j)) - target
             let d = q.x * q.x + q.y * q.y
             if d < bestDistance || (d == bestDistance && (top.cost < bestCost || (top.cost == bestCost && c < best))) {
                 best = c
@@ -722,20 +699,19 @@ public final class LoomNavGrid {
                 reached = true
                 break
             }
-            let j = c / columns, i = c - j * columns
+            let room = clearance[c]
             for direction in 0..<8 {
                 let ni = i + neighbours[direction].0, nj = j + neighbours[direction].1
                 guard ni >= 0, ni < columns, nj >= 0, nj < rows else { continue }
                 let n = nj * columns + ni
-                if closedStamps[n] == stamp { continue }
-                let step = direction < 4 ? cell : diagonal
-                let cost = top.cost + step
-                if openStamps[n] == stamp && cost >= gScore[n] { continue }
-                guard edgeClear(c, n, r) else { continue }
-                openStamps[n] = stamp
-                gScore[n] = cost
-                parent[n] = Int32(c)
-                push(LoomNavHeapEntry(score: cost + heuristic(ni, nj), cost: cost, node: Int32(n)))
+                guard clearance[n] >= r else { continue }
+                let known = visits[n]
+                if known.closed == stamp { continue }
+                let cost = top.cost + (direction < 4 ? cell : diagonal)
+                if known.opened == stamp && cost >= known.cost { continue }
+                guard steps.areOpen(room, clearance[n], direction: direction) || edgeClear(c, n, r) else { continue }
+                visits[n] = Visit(cost: cost, parent: Int32(c), opened: stamp, closed: known.closed)
+                heap.push(node: Int32(n), score: cost + heuristic(ni, nj), cost: cost)
             }
         }
         work += expanded
@@ -769,7 +745,7 @@ public final class LoomNavGrid {
         var cursor = end
         while cursor >= 0 && chain.count < cellCount {
             chain.append(cursor)
-            cursor = cursor == start ? -1 : Int(parent[cursor])
+            cursor = cursor == start ? -1 : Int(visits[cursor].parent)
         }
         var points: [SIMD2<Float>] = [a]
         for c in chain.reversed() {
@@ -812,6 +788,10 @@ public final class LoomNavGrid {
         componentVersion = version
         componentRadius = r
         if components.count != cellCount { components = [Int32](repeating: -1, count: cellCount) }
+        var components: [Int32] = []
+        swap(&components, &self.components)
+        defer { swap(&components, &self.components) }
+        let clearance = self.clearance, steps = Steps(self, radius: r)
         for c in 0..<cellCount { components[c] = -1 }
         var queue: [Int32] = []
         var label: Int32 = 0
@@ -824,12 +804,13 @@ public final class LoomNavGrid {
             while head < queue.count {
                 let c = Int(queue[head])
                 head += 1
-                let j = c / columns, i = c - j * columns
+                let j = c / columns, i = c - j * columns, room = clearance[c]
                 for direction in 0..<8 {
                     let ni = i + neighbours[direction].0, nj = j + neighbours[direction].1
                     guard ni >= 0, ni < columns, nj >= 0, nj < rows else { continue }
                     let n = nj * columns + ni
-                    guard components[n] < 0, edgeClear(c, n, r) else { continue }
+                    guard components[n] < 0, clearance[n] >= r else { continue }
+                    guard steps.areOpen(room, clearance[n], direction: direction) || edgeClear(c, n, r) else { continue }
                     components[n] = label
                     queue.append(Int32(n))
                 }

@@ -1513,7 +1513,7 @@ public enum VM {
                 let fraction = digits == 0 ? "" : "." + String(repeating: "0", count: digits)
                 return .string(String(integer) + fraction)
             }
-            return .string(String(format: "%.\(digits)f", a0.asDouble ?? 0))
+            return .string(FixedText.string(a0.asDouble ?? 0, digits: digits))
         case .contains:
             return contains(a0, a1)
         case .join:
@@ -1646,9 +1646,9 @@ public enum VM {
         case .compact:
             let n = a0.asDouble ?? 0
             let absn = Swift.abs(n)
-            if absn >= 999_950_000 { return .string(String(format: "%.1fB", n / 1_000_000_000)) }
-            if absn >= 999_950 { return .string(String(format: "%.1fM", n / 1_000_000)) }
-            if absn >= 10_000 { return .string(String(format: "%.1fK", n / 1000)) }
+            if absn >= 999_950_000 { return .string(FixedText.string(n / 1_000_000_000, digits: 1) + "B") }
+            if absn >= 999_950 { return .string(FixedText.string(n / 1_000_000, digits: 1) + "M") }
+            if absn >= 10_000 { return .string(FixedText.string(n / 1000, digits: 1) + "K") }
             return .string(Value.double(n).text)
         case .color:
             return colorValue(args)

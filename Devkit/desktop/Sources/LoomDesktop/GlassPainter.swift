@@ -115,7 +115,9 @@ extension Painter {
             let shown = animations.covers(e) ? self.shown(e).look : nil, frame = shown?.frame ?? e.frame
             let resting = Affine.translation(Double(swipes.offset(e)), 0).then(pose(e, shown?.turn, frame)).then(t)
             tiers.cover(resting.bounds(CGRect(origin: .zero, size: frame.size)))
-            if !e.style.clip && !e.kind.isScroll { e.children.forEach { cover($0, resting) } }
+            guard !e.style.clip && !e.kind.isScroll else { return }
+            let inside = viewed(e, resting)
+            e.children.forEach { cover($0, inside) }
         }
         func join(_ made: GlassMember, _ role: LoomBlendingGlassRole) -> Bool {
             guard apart else {
@@ -125,6 +127,7 @@ extension Painter {
             return !role.isInteractive && tiers.add(made, frame: made.rect, capacity: MetalGlassUniforms.maxElements) { $0.sharesPass(with: made) }
         }
         func collect(_ e: Element, _ t: Affine, _ factor: Double) {
+            let t = viewed(e, t)
             for child in ordered(e) {
                 let s = child.style
                 if s.hidden { continue }

@@ -86,16 +86,21 @@ extension Typesetter {
             return nearest == block.end(line) || block.covers(line, before..<nearest, x) ? before : nearest
         }
 
+        private var lineHeight: CGFloat { CGFloat(content.lineHeight ?? (block.ascent + block.descent).rounded(.down)) }
+
         var backgrounds: [(figure: LoomBackgroundFigure, color: Ink)] {
             guard !content.backgrounds.isEmpty else { return [] }
             let lines = (0..<block.lines).map { line in
                 (NSRange(location: block.start(line), length: block.end(line) - block.start(line)), CGPoint(x: block.lead(line, width: width, align: align), y: block.baselines[line]))
             }
-            let lineHeight = content.lineHeight ?? (block.ascent + block.descent).rounded(.down)
-            return LoomSpanBackground.figures(content.backgrounds, lines: lines, lineHeight: CGFloat(lineHeight), metrics: { block.lineMetrics[$0] }) { line, range, _ in
+            return LoomSpanBackground.figures(content.backgrounds, lines: lines, lineHeight: lineHeight, metrics: { block.lineMetrics[$0] }) { line, range, _ in
                 let extent = block.extent(line, range.location..<NSMaxRange(range))
                 return (CGFloat(extent.left), CGFloat(extent.right), CGFloat(extent.gap))
             }
+        }
+
+        func selectionRects(_ range: Range<Int>) -> [CGRect] {
+            block.selectionRects(range, lineHeight: lineHeight) { CGPoint(x: Double(origin.x) + block.lead($0, width: width, align: align), y: Double(origin.y)) }
         }
 
         func rects(_ range: Range<Int>) -> [CGRect] {

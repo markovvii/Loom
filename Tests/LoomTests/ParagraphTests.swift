@@ -1,3 +1,6 @@
+#if canImport(CoreText)
+import CoreText
+#endif
 import Foundation
 import XCTest
 @testable import LoomCore
@@ -300,6 +303,78 @@ final class ParagraphTests: XCTestCase {
         XCTAssertEqual(cut.glyphs.map { $0.isToken ? -1 : $0.range.location }, [-1, 7, 6, 4, 5])
     }
 
+    func testTabsReachTheStopsOfTheirLine() {
+        func carets(_ text: String, width: CGFloat = 1_000) -> [[CGFloat]] {
+            let content = content(text), breaker = content.breaker()
+            var lines: [[CGFloat]] = [], start = 0
+            while start < content.length {
+                let line = breaker.line(at: start, count: breaker.suggestedCount(at: start, width: width))
+                start = NSMaxRange(line.characterRange)
+                lines.append((line.characterRange.location...start).map { line.caret(at: $0).primary })
+            }
+            return lines
+        }
+        XCTAssertEqual(carets("a\tb\tc"), [[0, 10, 28, 38, 56, 66]])
+        XCTAssertEqual(carets("\t\tx"), [[0, 28, 56, 66]])
+        XCTAssertEqual(carets("abc\tdef\tg", width: 60), [[0, 10, 20, 30, 56], [0, 10, 20, 30, 56], [0, 10]])
+        XCTAssertEqual(carets(String(repeating: "\t", count: 14) + "x")[0].suffix(4), [336, 336, 336, 346])
+        XCTAssertEqual(carets("\u{5D0}\t\u{5D1}"), [[28, 18, 10, 0]])
+        let kerned = content("a\tb", kern: 5).breaker().rest(at: 0)
+        XCTAssertEqual(kerned.caret(at: 2).primary, 28)
+        let line = content("a\tbcdef").breaker().rest(at: 0)
+        XCTAssertEqual(line.truncated(maxWidth: 60, reserve: 0, truncation: .end) { content("…").breaker().rest(at: 0) }.line.glyphs.map(\.x), [0, 10, 28, 38, 48])
+    }
+
+    #if canImport(AppKit) && canImport(CoreText)
+    private final class CoreTextShaper: LoomTextShaper {
+        let font: LoomFont
+        init(_ font: LoomFont) { self.font = font }
+
+        func clusters(of text: String, style: LoomClusterStyle) -> [LoomGlyphCluster] {
+            (0..<text.utf16.count).map { index in
+                let range = NSRange(location: index, length: 1), letter = (text as NSString).substring(with: range)
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: letter, attributes: [.init(kCTFontAttributeName as String): font]))
+                let isRightToLeft = letter.unicodeScalars.contains { (0x0590...0x05FF).contains($0.value) }
+                return LoomGlyphCluster(range: range, advance: CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)), rightToLeft: isRightToLeft)
+            }
+        }
+    }
+
+    func testTabsMatchCoreText() {
+        for size in [9, 13, 17, 30] as [CGFloat] {
+            let font = CTFontCreateWithName("Menlo" as CFString, size, nil), shaper = CoreTextShaper(font)
+            for text in ["a\tb\tc", "if x {\n\tlet a = 1\n\t\treturn a\n}", "ab\tcd\tef\tgh\tij", "abcdefgh\tb  \tc", String(repeating: "\t", count: 15) + "x",
+                         "ab\t\u{5D0}\u{5D1}\t\u{5D2}", "\u{5D0}\u{5D1}\tcd\t\u{5D2}", "ab \u{5D0} \t \u{5D1}"] {
+                let typesetter = CTTypesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: [.init(kCTFontAttributeName as String): font]))
+                let breaker = LoomClusterText([.init(text, style: LoomClusterStyle(font: font))], shaper: shaper).breaker()
+                for width in [60, 100, 200, 1_000] as [CGFloat] {
+                    var start = 0
+                    while start < breaker.length {
+                        let count = breaker.suggestedCount(at: start, width: width), note = "\(text) \(size) \(width) \(start)"
+                        guard count == CTTypesetterSuggestLineBreak(typesetter, start, Double(width)) else { XCTFail(note); break }
+                        let line = breaker.line(at: start, count: count)
+                        let reference = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count))
+                        XCTAssertEqual(line.metrics.width, CGFloat(CTLineGetTypographicBounds(reference, nil, nil, nil)), accuracy: 0.05, note)
+                        for index in start..<(start + count) where !(text as NSString).substring(with: NSRange(location: index, length: 1)).contains("\n") {
+                            let place = line.glyphExtent(of: NSRange(location: index, length: 1))
+                            let runs = (CTLineGetGlyphRuns(reference) as? [CTRun]) ?? []
+                            let x = runs.lazy.compactMap { run -> CGFloat? in
+                                let count = CTRunGetGlyphCount(run)
+                                var indices = [CFIndex](repeating: 0, count: count), positions = [CGPoint](repeating: .zero, count: count)
+                                CTRunGetStringIndices(run, CFRange(), &indices)
+                                CTRunGetPositions(run, CFRange(), &positions)
+                                return indices.firstIndex(of: index).map { positions[$0].x }
+                            }.first
+                            if let place, let x { XCTAssertEqual(place.minX, x, accuracy: 0.05, "\(note) \(index)") }
+                        }
+                        start += count
+                    }
+                }
+            }
+        }
+    }
+    #endif
+
     func testKerningAndStylesReachTheClusters() {
         XCTAssertEqual(content("ab", kern: 2).breaker().rest(at: 0).metrics.width, 24)
         var struck = LoomClusterStyle(font: font)
@@ -363,4 +438,14 @@ final class ParagraphTests: XCTestCase {
         XCTAssertEqual(rules([.init("one ", style: plain), .init("two three", style: struck)], width: 80), [CGRect(x: 40, y: 0, width: 40, height: 9)])
     }
     #endif
+
+    func testTruncatedKeepsTheTokenInsideTheWidth() throws {
+        let line = content("abcdefgh").breaker().rest(at: 0), token = content("…").breaker().rest(at: 0)
+        XCTAssertTrue(line.truncated(to: 80, token: token) === line)
+        let cut = try XCTUnwrap(line.truncated(to: 45, token: token))
+        XCTAssertEqual(cut.metrics.width, 40)
+        XCTAssertEqual(cut.glyphs.map(\.isToken), [false, false, false, true])
+        XCTAssertEqual(cut.cut, 3 ..< 8)
+        XCTAssertNil(line.truncated(to: 5, token: token))
+    }
 }
