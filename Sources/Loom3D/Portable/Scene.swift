@@ -394,6 +394,7 @@ public final class Scene3DModel {
     }
 
     var particlesActive: Bool { particleNodes.contains { $0.shown && ($0.particles?.count ?? 0) > 0 } }
+    var hasGrass = false
     var swayingGrass = false
     var ids: [String: Int] = [:]
     var tags: [String: Int32] = [:]
@@ -1080,6 +1081,7 @@ public final class Scene3DModel {
         particleNodes.removeAll(keepingCapacity: true)
         shimmering = false
         grassPushers.removeAll(keepingCapacity: true)
+        hasGrass = false
         swayingGrass = false
         hasWater = false
         hasCutout = false
@@ -1110,9 +1112,12 @@ public final class Scene3DModel {
                     n.glyphMaterialSlots = asset.materials.map { m in g.glyph(forMaterial: m.glyphKey).map(slot) ?? n.glyphIndex }
                 }
             }
-            if n.kind == .grass, let g = n.grass, g.sway > 0, !g.cards.isEmpty { swayingGrass = true }
-            if n.kind == .grass, let g = n.grass, g.live.rate > 0, !g.cards.isEmpty { shimmering = true }
             if n.kind == .grass, let g = n.grass {
+                if !g.cards.isEmpty {
+                    hasGrass = true
+                    if g.sway > 0 { swayingGrass = true }
+                    if g.live.rate > 0 { shimmering = true }
+                }
                 for id in g.push where grassPushers.count < 4 && !grassPushers.contains(where: { $0.id == id }) { grassPushers.append((id, g.pushRadius)) }
             }
             if n.swaySpec != nil, swayNodes.count < Self.maxSwayNodes { swayNodes.append(n) }

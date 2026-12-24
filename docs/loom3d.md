@@ -132,7 +132,8 @@ LoomDesktop on Linux and Windows has no Metal: `SceneDriver3D` runs the same sce
 - `g3d` calls with a node id as their first argument go to its scene. The desktop host supports body forces, impulses, velocity, rotation, placement, gravity, motor and vehicle control, walking, jumping, waking and resetting. Queries include body state, contacts, overlap, ray and shape casts, point and region queries, terrain height and normal, position, hit, vehicle state, grounded state, scene time, fixed time and tick budget.
 - `Emitter3D` uses the same seeded simulation as Metal. The CPU renderer draws the particles as textured quads with four coverage samples per pixel. It supports sprite sheets, frame blending, stretch and additive or alpha blending. In a linear scene it blends the sprites in linear light.
 - Only app documents can load sprite images. The desktop host reads them from its image provider or the `--media` map. It keeps up to 4,194,304 source pixels per scene, at most 1,048,576 per image and 2048 per side. The sum of clipped sprite bounds per frame is limited to four times the picture area or 65,536 pixels, whichever is larger.
-- The renderer skips contact and cloud shadows, `.ascii` looks, glyph materials, grass, `Particles3D`, tilt-shift and `Panel3D`.
+- `GlyphGrass` shares the scene's card limit across visible fields (20,000, 80,000 or 250,000 by trust level). It samples 40 × 64 glyph masks from the desktop text host, receives directional shadows and skips linear scenes. An embedded driver needs a `glyphMask` provider. Projected card bounds share a per-frame limit of 16 screen areas, with a minimum of 65,536 pixels.
+- The renderer skips contact and cloud shadows, `.ascii` looks, glyph materials, `Particles3D`, tilt-shift and `Panel3D`.
 - Shader materials draw as `lambert`. Linear colour and `.gloss` fall back to ordinary `pbr` lighting. `mist`, `vignette` and `idleFps` are ignored.
 - A picture is at most 2048 px on its longest side.
 

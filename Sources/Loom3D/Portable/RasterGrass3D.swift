@@ -33,7 +33,7 @@ private struct GrassBlade3D {
         base = F4(start, simd_dot(z, start))
         dx = F4(x, simd_dot(z, x))
         dy = F4(y, simd_dot(z, y))
-        guard (base * 0 + dx * 0 + dy * 0).sum() == 0, x != .zero, y != .zero else { return nil }
+        guard x != .zero, y != .zero, (base * 0).sum() == 0, (dx * 0).sum() == 0, (dy * 0).sum() == 0 else { return nil }
         let w = (a.w + d.w) * 0.5
         func slope(_ delta: F3) -> SIMD2<Float> { (SIMD2(delta.x, delta.y) - delta.z * 0.5) * w }
         filter = RasterGlyph3D.Filter(dx: slope(x), dy: slope(y))
@@ -51,9 +51,6 @@ final class RasterGrass3D {
     private var blades: [GrassBlade3D] = []
     private var bands: [[UInt32]] = []
     private var pushers: [F3] = []
-    private var phases = ScenePhases3D()
-    private var remaining = 0
-    private var area = 0
     private(set) var animating = false
 
     var bytes: Int {
@@ -61,20 +58,37 @@ final class RasterGrass3D {
             + glyphs.values.reduce(0) { $0 + ($1?.bytes ?? 0) }
     }
 
-    func begin(_ scene: Scene3DModel, _ view: SceneView3D, width: Int, height: Int, count: Int) {
-        remaining = GlyphGrass3D.cardBudget(scene.trust)
-        area = max(65_536, width * height * 16)
+    func prepare(_ fields: [(Node3D, GlyphGrass3D)], _ scene: Scene3DModel, _ view: SceneView3D, _ frame: RasterFrame3D, mask: SceneGlyph3D) {
+        let count = frame.bands.count
         animating = false
         blades.removeAll(keepingCapacity: true)
         if bands.count != count { bands = Array(repeating: [], count: count) }
-        for band in bands.indices { bands[band].removeAll(keepingCapacity: true) }
-        phases.advance(scene, gust: view.gust)
+        for band in bands.indices {
+            let keep = bands[band].capacity <= max(4096, bands[band].count * 4)
+            bands[band].removeAll(keepingCapacity: keep)
+        }
         pushers.removeAll(keepingCapacity: true)
         for p in scene.grassPushers {
             guard let node = scene.node(p.id), node.shown else { continue }
             let at = node.worldPosition
             pushers.append(F3(at.x, at.z, p.radius))
         }
+        var available = max(65_536, frame.width * frame.height * 16)
+        for (i, field) in fields.enumerated() {
+            let share = available / (fields.count - i)
+            available -= add(field.0, field.1, scene, view, half: frame.half, mask: mask, budget: share)
+        }
+    }
+
+    private static func coprimeStep(_ count: Int) -> Int {
+        var step = max(1, Int(Double(count) * ((5.0.squareRoot() - 1) / 2)))
+        while step > 1 {
+            var a = count, b = step
+            while b != 0 { (a, b) = (b, a % b) }
+            if a == 1 { break }
+            step -= 1
+        }
+        return step
     }
 
     private func bend(at root: F3) -> F3 {
@@ -88,7 +102,7 @@ final class RasterGrass3D {
         return bend
     }
 
-    private func gustWave(_ root: F3, _ time: Float) -> Float {
+    private func gustWave(_ root: F3, _ time: Float, _ phases: ScenePhases3D) -> Float {
         let phase = simd_dot(root, phases.direction) * 0.8
         let first = Float(2 * Double.pi * 847 / ScenePhases3D.clockWrap)
         let second = Float(2 * Double.pi * 1890 / ScenePhases3D.clockWrap)
@@ -96,16 +110,19 @@ final class RasterGrass3D {
         return Float(phases.wind * phases.gust) * wave
     }
 
-    func add(_ node: Node3D, _ grass: GlyphGrass3D, _ scene: Scene3DModel, _ view: SceneView3D, half: SIMD2<Float>, mask: SceneGlyph3D) {
-        guard grass.cards.count <= remaining, area > 0 else { return }
-        remaining -= grass.cards.count
+    private func add(_ node: Node3D, _ grass: GlyphGrass3D, _ scene: Scene3DModel, _ view: SceneView3D, half: SIMD2<Float>, mask: SceneGlyph3D, budget: Int) -> Int {
+        let step = Self.coprimeStep(grass.cards.count)
+        var area = budget, index = 0
         let matrix = node.instance, axis = matrix.columns.1
         let scale = simd_length(F3(axis.x, axis.y, axis.z)), color = Scene3DModel.rgb(node.color)
-        let live = grass.live, start = blades.count
+        let live = grass.live, start = blades.count, phases = view.phases
         let time = Float(scene.time.truncatingRemainder(dividingBy: ScenePhases3D.clockWrap))
         let clock = scene.time * Double(live.rate) * 2 * .pi + phases.gustTurns * Double(live.wind) * 1.5
         let cycle = Float(clock.truncatingRemainder(dividingBy: 2 * .pi))
-        for card in grass.cards {
+        for _ in grass.cards.indices {
+            let card = grass.cards[index]
+            index += step
+            if index >= grass.cards.count { index -= grass.cards.count }
             let code = Int(card.glyph & 255), key = code + grass.weight * 256
             if glyphs[key] == nil { glyphs[key] = .some(RasterGlyph3D(code, weight: grass.weight, codes: scene.glyphCodes, mask: mask)) }
             guard let glyph = glyphs[key] ?? nil else { continue }
@@ -121,7 +138,7 @@ final class RasterGrass3D {
             var wave: Float = 0
             if live.enabled {
                 let motion = simd_length(SIMD2(push.x, push.z)) + push.y
-                wave = sin(cycle + live.wind * 1.5 * gustWave(root, time) + live.motion * motion * 3 + phase)
+                wave = sin(cycle + live.wind * 1.5 * gustWave(root, time, phases) + live.motion * motion * 3 + phase)
             }
             let bent = F3(push.x, -min(push.y, 1) * 0.45, push.z)
             let rise = (up * (1 + 0.08 * wave) + right * sway + bent) * h
@@ -137,6 +154,7 @@ final class RasterGrass3D {
             if area == 0 { break }
         }
         if blades.count > start, grass.sway > 0 || live.rate > 0 { animating = true }
+        return budget - area
     }
 
     func draws(_ band: Int) -> Bool { !bands[band].isEmpty }

@@ -28,6 +28,7 @@ public final class SceneDriver3D {
     private var spec = Value.null
     private var camera = SceneCamera3D()
     private var view = SceneView3D()
+    private var gust: Float = 1
     private var paused = false
     private var ticking = true
     private var size = CGSize.zero
@@ -155,7 +156,7 @@ public final class SceneDriver3D {
         view.triangles = scene.limits.triangles
         view.shadows = SceneShadows3D(fields)
         view.linear = fields?["linear"]?.isTruthy ?? false
-        view.gust = Scene3DModel.float(fields?["gust"], 1).clamped(0...6)
+        gust = Scene3DModel.float(fields?["gust"], 1).clamped(0...6)
         scene.wind = Scene3DModel.wind(fields?["fields"] ?? .null)
         gravity = Scene3DModel.vec(fields?["gravity"], F3(0, -9.81, 0))
         budget.configure(fields, trust: scene.trust)
@@ -308,6 +309,10 @@ public final class SceneDriver3D {
         needsUpdate = false
         updateSprites(sprite)
         if width == raster.width, height == raster.height, !raster.pixels.isEmpty, !needsDraw { return false }
+        if scene.hasGrass || !scene.swayNodes.isEmpty {
+            view.phases.advance(scene, gust: gust)
+            scene.gust = Float(view.phases.gust)
+        }
         view.lighting = SceneLighting3D(scene.authoredNodes)
         look(after: unseen)
         unseen = 0

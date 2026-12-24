@@ -15,7 +15,7 @@ struct SceneView3D {
     var fogColor = F3(0, 0, 0)
     var background: UInt32 = 0
     var triangles = Int.max
-    var gust: Float = 1
+    var phases = ScenePhases3D()
 }
 
 final class SceneRaster3D {
@@ -49,7 +49,7 @@ final class SceneRaster3D {
         if view.shadow != nil && !needsShadows(scene, ambient: view.shadows.ambient) { view.shadow = nil }
         let grass = frame.grass
         guard begin(view, width: width, height: height) else { return false }
-        frame.add(scene, view, materials, glyphMask, grass)
+        frame.add(scene, view, materials, view.linear ? nil : glyphMask, grass)
         if !sprites.isEmpty { frame.addEmitters(scene, view, sprites) }
         finish()
         return true
@@ -147,14 +147,14 @@ extension RasterFrame3D {
     mutating func add(_ scene: Scene3DModel, _ view: SceneView3D, _ materials: RasterMaterials3D, _ mask: SceneGlyph3D?, _ cached: RasterGrass3D?) {
         let planes = M3D.frustumPlanes(view.viewProj)
         var fringe: [Node3D] = []
+        var fields: [(Node3D, GlyphGrass3D)] = []
+        var cards = 0
         for node in scene.nodes where node.hasBounds && node.visible && node.shown && node.lo.x <= node.hi.x {
             if M3D.boxVisible(planes, node.lo, node.hi, margin: 0) {
-                if let field = node.grass, let mask {
-                    if grass == nil {
-                        grass = cached ?? RasterGrass3D()
-                        grass?.begin(scene, view, width: width, height: height, count: bands.count)
-                    }
-                    grass?.add(node, field, scene, view, half: half, mask: mask)
+                if let field = node.grass {
+                    guard mask != nil, field.cards.count <= GlyphGrass3D.cardBudget(scene.trust) - cards else { continue }
+                    fields.append((node, field))
+                    cards += field.cards.count
                 } else {
                     add(node, view, scene, materials)
                 }
@@ -163,6 +163,11 @@ extension RasterFrame3D {
             }
         }
         for node in fringe where drawnTriangles < view.triangles { add(node, view, scene, materials) }
+        if let mask, !fields.isEmpty {
+            let pass = cached ?? RasterGrass3D()
+            pass.prepare(fields, scene, view, self, mask: mask)
+            grass = pass
+        }
     }
 
     private mutating func add(_ node: Node3D, _ view: SceneView3D, _ scene: Scene3DModel, _ materials: RasterMaterials3D) {

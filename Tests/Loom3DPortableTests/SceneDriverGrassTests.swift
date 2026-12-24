@@ -9,8 +9,10 @@ final class SceneDriverGrassTests: XCTestCase {
     private func stage(_ nodes: String, states: String = "", eye: String = "[0, 0, 10]", lights: String = "Light(.ambient, intensity: 1)", trust: LoomTrust = .user) throws -> LoomRuntime {
         let document = try LoomCompiler.compile("""
         state stopped = false
+        state linearLight = false
+        state gustLevel = 1
         \(states)
-        Scene3D(camera: .ortho(size: 4, position: \(eye), target: [0, 0, 0]), background: "#000000", paused: stopped) {
+        Scene3D(camera: .ortho(size: 4, position: \(eye), target: [0, 0, 0]), background: "#000000", paused: stopped, linear: linearLight, gust: gustLevel) {
             \(lights)
             \(nodes)
         }.frame(width: 96, height: 96)
@@ -54,6 +56,12 @@ final class SceneDriverGrassTests: XCTestCase {
         XCTAssertEqual(pixel(43, 37, on: active), SIMD3(0, 0, 255))
         XCTAssertGreaterThan(pixel(43, 48, on: active).y, 120)
         XCTAssertEqual(pixel(53, 48, on: active), SIMD3(255, 0, 0))
+        runtime.set("linearLight", .bool(true))
+        try draw(runtime, on: active, sprite: red)
+        XCTAssertEqual(pixel(43, 48, on: active), SIMD3(255, 0, 0))
+        runtime.set("linearLight", .bool(false))
+        try draw(runtime, on: active, sprite: red)
+        XCTAssertGreaterThan(pixel(43, 48, on: active).y, 120)
     }
 
     func testVisibleSwayAndLiveHeightReuseTheMaskAndPause() throws {
@@ -90,6 +98,89 @@ final class SceneDriverGrassTests: XCTestCase {
         XCTAssertEqual(pixel(48, 48), .zero)
         driver.release()
         XCTAssertEqual(driver.bufferBytes, 0)
+    }
+
+    func testClosingAHoleRevealsABladeWhoseTipBendsAwayFromAPusher() throws {
+        let runtime = try stage("""
+        Mesh(.box).size(0.1).position([x, -1.5, 0]).id("runner")
+        GlyphGrass(area: [1, 1], density: 1, height: 1, patches: 0, sway: 0, holes: holes, push: ["runner"]).position([0.5, -0.5, 0.5])
+        """, states: "state holes = [[-0.5, -0.5, 1]]\nstate x = -0.1")
+        driver.glyphMask = solid
+        try draw(runtime)
+        XCTAssertEqual(pixel(48, 58), .zero)
+        runtime.set("holes", .list([]))
+        try draw(runtime)
+        XCTAssertGreaterThan(pixel(48, 58).y, 0)
+        XCTAssertGreaterThan(pixel(66, 45).y, 0)
+        XCTAssertEqual(pixel(29, 45), .zero)
+        runtime.set("x", .double(0.1))
+        try draw(runtime)
+        XCTAssertGreaterThan(pixel(48, 58).y, 0)
+        XCTAssertGreaterThan(pixel(29, 45).y, 0)
+        XCTAssertEqual(pixel(66, 45), .zero)
+        XCTAssertFalse(driver.wantsClock)
+    }
+
+    func testDenseGrassCoversEveryQuadrantAndLeavesRoomForAnotherField() throws {
+        let runtime = try stage("""
+        GlyphGrass(area: [4, 4], density: 100, height: 1, patches: 0, sway: 0, colors: ["#00ff00"])
+        GlyphGrass(area: [1, 1], density: 1, height: 1, patches: 0, sway: 0, colors: ["#ff0000"]).position([0.5, 2, 0.5])
+        """, eye: "[0, 8, 0]")
+        driver.glyphMask = solid
+        try draw(runtime)
+        let first = driver.pixels
+        for y in [0, 48] {
+            for x in [0, 48] {
+                var green = 0
+                for row in y..<y + 48 {
+                    for column in x..<x + 48 where pixel(column, row).y > 40 { green += 1 }
+                }
+                XCTAssertGreaterThan(green, 250)
+            }
+        }
+        XCTAssertGreaterThan(pixel(48, 38).x, 100)
+        driver.release()
+        try draw(runtime)
+        XCTAssertEqual(driver.pixels, first)
+    }
+
+    func testCalmGrassAndSwayingMeshesUseTheSameGust() throws {
+        let runtime = try stage("""
+        Mesh(.box).size([0.2, 1, 0.2]).position([-1, 0, 0]).sway().id("plant")
+        GlyphGrass(area: [1, 1], density: 1, height: 1, patches: 0).position([0.5, -0.5, 0.5])
+        """)
+        runtime.set("gustLevel", .int(0))
+        driver.glyphMask = solid
+        try draw(runtime)
+        let calm = driver.pixels
+        let plant = try XCTUnwrap(driver.scene.node("plant"))
+        driver.advance(0.1)
+        XCTAssertTrue(driver.draw(width: 96, height: 96))
+        XCTAssertEqual(plant.sway.tilt, .zero)
+        XCTAssertEqual(driver.pixels, calm)
+        runtime.set("gustLevel", .int(2))
+        try draw(runtime)
+        for _ in 0..<4 {
+            driver.advance(0.1)
+            XCTAssertTrue(driver.draw(width: 96, height: 96))
+        }
+        XCTAssertGreaterThan(plant.sway.tilt.x, 0)
+        XCTAssertLessThan(driver.scene.gust, 2)
+        XCTAssertNotEqual(driver.pixels, calm)
+    }
+
+    func testMovingADenseStripReleasesItsOldBand() throws {
+        let runtime = try stage("""
+        GlyphGrass(area: [8, 8], density: 100, height: 0.02, patches: 0, sway: 0).scale([0.02, 1, 0.02]).position([0, y, 0])
+        """, states: "state y = 1.0")
+        driver.glyphMask = solid
+        try draw(runtime)
+        runtime.set("y", .double(-1))
+        try draw(runtime)
+        let moved = driver.bufferBytes
+        runtime.set("y", .double(-0.9))
+        try draw(runtime)
+        XCTAssertLessThan(driver.bufferBytes + 4096 * 4, moved)
     }
 
     func testUserBudgetIsSharedAndSkipsHiddenFields() throws {
