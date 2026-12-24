@@ -49,6 +49,64 @@ final class ShaderMachineTests: XCTestCase {
         XCTAssertEqual(out[3], 2)
     }
 
+    func testSixteenPointsTakeTheirOwnWayThroughAProgram() throws {
+        let m = try machine("""
+        static float walk(float x) {
+            float list[3] = {1, 2, 3};
+            for (int i = 0; i < 6; i++) {
+                if (x < 0) { return -x; }
+                if (i == int(x)) { break; }
+                if (i % 2 == 0) { continue; }
+                list[i % 3] += x;
+                x -= 0.25;
+            }
+            return x + list[int(x * 3) % 3];
+        }
+        LOOM_FILL(s) {
+            float2 p = position - 6.0;
+            float left = p.x > 0 && walk(p.x) > 3 ? walk(p.y) : 0.5;
+            int whole = int(p.x * 7) / int(p.y);
+            uint turned = uint(position.x) << uint(position.y);
+            if (p.x + p.y < -4) { return half4(left, 1, 2, 3); }
+            left += walk(p.x - p.y);
+            return half4(left, float(whole % 5), float(turned >> 3u), sqrt(p.x) > 1 ? 1.0 : pow(abs(p.y), 1.5));
+        }
+        """)
+        let points = (0 ..< 160).map { SIMD4<Float>(Float($0 % 16) * 0.83, Float($0 / 16) * 1.37, 0, 0) }
+        let one = points.map { point in
+            m.set(.position, point)
+            return m.run()
+        }
+        XCTAssertGreaterThan(Set(one).count, 100)
+        for count in [16, 7, 1] {
+            for start in stride(from: 0, to: points.count, by: count) {
+                let ready = min(count, points.count - start)
+                for lane in 0 ..< ready { m.set(.position, lane: lane, points[start + lane]) }
+                m.run(lanes: ready)
+                for lane in 0 ..< ready { XCTAssertEqual(m.color(lane), one[start + lane], "\(start + lane) of \(count)") }
+            }
+        }
+    }
+
+    func testATextureIsReadOnlyForThePointsThatAskForIt() throws {
+        let m = try machine("""
+        LOOM_LAYER_EFFECT(s) {
+            if (position.x < 3) { return half4(0.25); }
+            return layer.sample(position);
+        }
+        """)
+        var asked: [Float] = []
+        m.sampler = { _, at, _ in
+            asked.append(at.x)
+            return SIMD4(at.x, at.y, 0, 1)
+        }
+        for lane in 0 ..< LoomShaderMachine.lanes { m.set(.position, lane: lane, SIMD4(Float(lane), 9, 0, 0)) }
+        m.run(lanes: 6)
+        XCTAssertEqual(asked, [3, 4, 5])
+        XCTAssertEqual(m.color(2), SIMD4(repeating: 0.25))
+        XCTAssertEqual(m.color(5), SIMD4(5, 9, 0, 1))
+    }
+
     private func chain(_ branches: [Int]) -> LoomShaderProgram {
         let functions = branches.enumerated().map { i, count in
             let one = LoomShaderExpr.construct(.float4, [.float(1)])

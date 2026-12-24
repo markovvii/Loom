@@ -72,7 +72,7 @@ A document's own `shader` blocks run on the CPU when they are Loom shader: fills
 
 - A fill has at most 1,024 pixels a side. A costly or moving program gets fewer pixels, which GPUI scales up, and is drawn sharper when it stops. Several moving fills share the work of one frame.
 - A program that can't finish in a frame even with few pixels is not drawn, and the view of such an effect stays plain.
-- Textures read as clear. `instances:` with `place:` are drawn by `LoomShaderMachine`, at most 128 pixels a side while they move and 384 when they stand still.
+- Textures read as clear. `instances:` with `place:` are drawn by `LoomShaderMachine`, 16 pixels at a time, at most 384 pixels a side while they move and 1,024 when they stand still.
 - At most 256 programs are open at once.
 - Branches, loops and calls nest at most 256 levels deep, counted through the functions a program calls. A deeper program is not drawn.
 

@@ -330,8 +330,10 @@ extension RasterFrame3D {
             let l = (v * v).sum().squareRoot()
             return l > 0 ? v / l : v
         }
-        for v in data.vertices {
-            let clip = c0 * v.x + c1 * v.y + c2 * v.z + c3, world4 = m0 * v.x + m1 * v.y + m2 * v.z + m3
+        let last = data.vertices.count - 1
+        var waiting: [(clip: F4, world: F3, normal: F3)] = []
+        for (index, v) in data.vertices.enumerated() {
+            let lane = waiting.count, clip = c0 * v.x + c1 * v.y + c2 * v.z + c3, world4 = m0 * v.x + m1 * v.y + m2 * v.z + m3
             let world = F3(world4.x, world4.y, world4.z), local = F3(v.x, v.y, v.z)
             let packed = MeshEntry.unpackedNormal(v.normal)
             let normal = unit(turn.0 * packed.x + turn.1 * packed.y + turn.2 * packed.z)
@@ -339,17 +341,23 @@ extension RasterFrame3D {
             color = F4(color.x * tint.x, color.y * tint.y, color.z * tint.z, color.w)
             let view3 = unit(view.eye - world), localView = unit(localEye - local)
             let screen = clip.w != 0 ? SIMD2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5) : SIMD2<Float>(0.5, 0.5)
-            machine.set(.surfaceWorld, SIMD4(world.x, world.y, world.z, 0))
-            machine.set(.surfaceNormal, SIMD4(normal.x, normal.y, normal.z, 0))
-            machine.set(.surfaceColor, color)
-            machine.set(.surfaceView, SIMD4(view3.x, view3.y, view3.z, 0))
-            machine.set(.surfaceScreen, SIMD4(screen.x, screen.y, 0, 0))
-            machine.set(.surfaceLocal, SIMD4(local.x, local.y, local.z, 0))
-            machine.set(.surfaceLocalNormal, SIMD4(packed.x, packed.y, packed.z, 0))
-            machine.set(.surfaceLocalView, SIMD4(localView.x, localView.y, localView.z, 0))
-            let out = machine.run()
-            let shaded = F4(out.x.isFinite ? out.x : 0, out.y.isFinite ? out.y : 0, out.z.isFinite ? out.z : 0, 1)
-            vertices.append(RasterVertex3D(clip: clip, world: world, normal: normal, color: shaded, half: half))
+            machine.set(.surfaceWorld, lane: lane, SIMD4(world.x, world.y, world.z, 0))
+            machine.set(.surfaceNormal, lane: lane, SIMD4(normal.x, normal.y, normal.z, 0))
+            machine.set(.surfaceColor, lane: lane, color)
+            machine.set(.surfaceView, lane: lane, SIMD4(view3.x, view3.y, view3.z, 0))
+            machine.set(.surfaceScreen, lane: lane, SIMD4(screen.x, screen.y, 0, 0))
+            machine.set(.surfaceLocal, lane: lane, SIMD4(local.x, local.y, local.z, 0))
+            machine.set(.surfaceLocalNormal, lane: lane, SIMD4(packed.x, packed.y, packed.z, 0))
+            machine.set(.surfaceLocalView, lane: lane, SIMD4(localView.x, localView.y, localView.z, 0))
+            waiting.append((clip, world, normal))
+            guard waiting.count == LoomShaderMachine.lanes || index == last else { continue }
+            machine.run(lanes: waiting.count)
+            for (lane, vertex) in waiting.enumerated() {
+                let out = machine.color(lane)
+                let shaded = F4(out.x.isFinite ? out.x : 0, out.y.isFinite ? out.y : 0, out.z.isFinite ? out.z : 0, 1)
+                vertices.append(RasterVertex3D(clip: vertex.clip, world: vertex.world, normal: vertex.normal, color: shaded, half: half))
+            }
+            waiting.removeAll(keepingCapacity: true)
         }
         var surface = RasterSurface3D(material: RasterSurface3D.unlit, roughness: node.roughness, metalness: node.metalness)
         surface.casts = node.castShadow

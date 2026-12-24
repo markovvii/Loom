@@ -4,8 +4,8 @@ import LoomCore
 final class PortableFills {
     static let movingSide = 1024.0
     static let stillSide = 1024.0
-    private static let placedMovingSide = 128.0
-    private static let placedStillSide = 384.0
+    private static let placedMovingSide = 384.0
+    private static let placedStillSide = 1024.0
     private static let movingWork = 2e6
     private static let stillWork = 2e7
     private static let leastWork = movingWork / 32
