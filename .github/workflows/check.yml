@@ -1,0 +1,61 @@
+name: Check Ogg Vorbis
+on:
+  push:
+    branches: [codex/check-vorbis]
+permissions:
+  contents: read
+concurrency:
+  group: check-vorbis
+  cancel-in-progress: true
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q lld libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - working-directory: Devkit/gpui
+        run: cargo rustc --locked --lib --crate-type cdylib --features capture -- -C link-arg=-Wl,-soname,libloom_gpui.so
+      - working-directory: Devkit/desktop
+        run: |
+          L=$(dirname "$(find ../gpui/target/debug -maxdepth 1 -name 'libloom_gpui.so' | head -1)"); L=$(realpath "$L"); ls -la "$L" | head; nm -D "$L/libloom_gpui.so" | grep -c loom_host_
+          export LOOM_HOST_LIBRARY="$L" LD_LIBRARY_PATH="$L" LIBRARY_PATH="$L"
+          xvfb-run -a swift test --filter 'SoundFilesTests|LinuxPortalTests.SoundTests'
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["swift:6.2.3-noble", "swift:6.4.4-noble"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash .check/run.sh
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - shell: bash
+        run: |
+          mkdir -p /d/stand/Sources /d/stand/Tests
+          cp -R Sources/LoomAudioPayload Sources/LoomWireBytes /d/stand/Sources/; cp -R Tests/LoomAudioPayloadTests /d/stand/Tests/
+          printf '%s\n' '// swift-tools-version:5.9' 'import PackageDescription' 'let package = Package(name: "stand", targets: [.target(name: "LoomWireBytes"), .target(name: "LoomAudioPayload", dependencies: ["LoomWireBytes"]), .testTarget(name: "LoomAudioPayloadTests", dependencies: ["LoomAudioPayload"])])' > /d/stand/Package.swift
+      - run: swift test --package-path D:\stand -Xswiftc -O
