@@ -38,6 +38,7 @@ public final class SceneDriver3D {
         }
     }
     private var sprites: [String: SceneSprite3D] = [:]
+    private var imageMaterials: [Node3D] = []
     private let tick: ((Double) -> Void)?
     private var primary = true
     private var handlers: Set<String> = []
@@ -391,24 +392,52 @@ public final class SceneDriver3D {
         }
     }
 
+    private func releaseTextures() {
+        sprites.removeAll()
+        imageMaterials.removeAll()
+        guard !scene.materialTextures.isEmpty else { return }
+        for node in scene.nodes { node.materialInputs = nil }
+        scene.materialTextures.removeAll()
+        scene.materialSourcesDirty = true
+    }
+
     private func updateSprites(_ sprite: (String) -> SceneSprite3D?) {
-        let isGlossy = view.linear && scene.usesMaterialShaders
-        guard scene.trust == .app, isGlossy || !scene.emitterNodes.isEmpty || !sprites.isEmpty else { return }
+        guard scene.trust == .app, scene.usesMaterialShaders || !scene.emitterNodes.isEmpty || !sprites.isEmpty else { return }
+        let changed = scene.materialSourcesDirty
+        if changed { imageMaterials.removeAll(keepingCapacity: true) }
+        scene.syncMaterialInputs(source: { node in
+            guard node.kind == .mesh || node.kind == .voxels, let shader = node.materialShader,
+                  scene.portableMaterials[shader.name] != nil else { return nil }
+            return node.materialSource
+        }) { value in
+            RasterMaterialInputs3D(value) { [weak self] in self?.needsDraw = true }
+        }
+        if changed {
+            for node in scene.nodes where (node.materialInputs as? RasterMaterialInputs3D)?.hasImages == true {
+                imageMaterials.append(node)
+            }
+        }
         var active: [String: SceneSprite3D] = [:]
         var seen: Set<String> = []
-        func use(_ name: String) {
-            guard !name.isEmpty, seen.insert(name).inserted, let image = sprite(name) else { return }
+        func load(_ name: String) -> SceneSprite3D? {
+            guard !name.isEmpty, seen.insert(name).inserted else { return active[name] }
+            guard let image = sprite(name) else { return nil }
             active[name] = image
             if sprites[name] !== image { needsDraw = true }
+            return image
         }
         for node in scene.emitterNodes where node.shown {
             guard let emitter = node.emitter, emitter.isActive || !emitter.particles.isEmpty else { continue }
-            use(emitter.spec.image)
+            _ = load(emitter.spec.image)
         }
-        if isGlossy {
+        if view.linear {
             for node in scene.nodes where node.shown {
                 guard let gloss = node.gloss else { continue }
-                for map in [gloss.texture, gloss.emissive] { use(map.picture?.asset ?? "") }
+                for map in [gloss.texture, gloss.emissive] { _ = load(map.picture?.asset ?? "") }
+            }
+        } else {
+            for node in imageMaterials where node.shown {
+                (node.materialInputs as? RasterMaterialInputs3D)?.loadImages(load)
             }
         }
         if sprites.count != active.count { needsDraw = true }
@@ -422,7 +451,7 @@ public final class SceneDriver3D {
         let start = DispatchTime.now().uptimeNanoseconds
         defer { scene.dispatchModelEvents(parameters: animationEventParameters, to: handle) }
         updateWorld()
-        if asciiConfig != nil && glyphProvider != nil { sprites.removeAll() } else { updateSprites(sprite) }
+        if asciiConfig != nil && glyphProvider != nil { releaseTextures() } else { updateSprites(sprite) }
         if width == self.width, height == self.height, !pixels.isEmpty, !needsDraw { return false }
         if scene.hasGrass || !scene.swayNodes.isEmpty || !scene.liveNodes.isEmpty || view.atmosphere.casts {
             view.phases.advance(scene, gust: gust, cloudSpeed: view.atmosphere.cloudSpeed)
@@ -464,7 +493,7 @@ public final class SceneDriver3D {
     }
 
     public func release() {
-        sprites.removeAll()
+        releaseTextures()
         raster.release()
         view.lighting = SceneLighting3D([])
         asciiPass = nil

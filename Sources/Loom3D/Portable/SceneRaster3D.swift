@@ -307,7 +307,11 @@ extension RasterFrame3D {
                   let mesh = node.deformedMesh ?? node.mesh, mesh.triangles <= view.triangles - drawnTriangles, let data = mesh.rasterData {
             drawnTriangles += mesh.triangles
             if !view.ascii, node.material == SceneMaterialShader.kind, let shader = node.materialShader, let machine = materials.machine(shader.name, in: scene) {
+                if let inputs = node.materialInputs as? RasterMaterialInputs3D {
+                    machine.sampler = inputs.sample
+                }
                 addShaded(data, node, shader, machine, view, scene)
+                machine.sampler = { _, _, _ in .zero }
             } else {
                 add(data, node, view)
             }
@@ -326,7 +330,8 @@ extension RasterFrame3D {
         machine.set(.time, SIMD4(Float(scene.time.truncatingRemainder(dividingBy: 3600)), 0, 0, 0))
         machine.set(.scale, SIMD4(scene.scale, 0, 0, 0))
         machine.set(.surfaceModel, [linear.0.x, linear.0.y, linear.0.z, linear.1.x, linear.1.y, linear.1.z, linear.2.x, linear.2.y, linear.2.z])
-        for (i, v) in RasterMaterials3D.arguments(shader.args).enumerated() { machine.setArgument(i, v) }
+        let args = RasterMaterials3D.arguments(shader.args)
+        for i in 0..<8 { machine.setArgument(i, i < args.count ? args[i] : .zero) }
         func unit(_ v: F3) -> F3 {
             let l = (v * v).sum().squareRoot()
             return l > 0 ? v / l : v

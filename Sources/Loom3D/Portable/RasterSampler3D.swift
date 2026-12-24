@@ -26,13 +26,19 @@ struct RasterSampler3D {
         let size = SIMD2(Float(levels[0].width), Float(levels[0].height)), x = across * size, y = down * size
         let spread = max((x * x).sum(), (y * y).sum())
         guard spread > 1 else { return sample(uv, levels[0]) }
-        let level = min(0.5 * log2(spread), Float(levels.count - 1)), whole = Int(level)
+        return sample(uv, lod: 0.5 * log2(spread))
+    }
+
+    func sample(_ uv: SIMD2<Float>, lod: Float) -> F4 {
+        guard uv.x.isFinite, uv.y.isFinite else { return .zero }
+        guard isReduced, lod > 0 else { return sample(uv, levels[0]) }
+        let level = min(lod, Float(levels.count - 1)), whole = Int(level)
         let near = sample(uv, levels[whole])
         return level == Float(whole) ? near : near + (sample(uv, levels[whole + 1]) - near) * (level - Float(whole))
     }
 
     private func sample(_ uv: SIMD2<Float>, _ level: SceneSprite3D.Level) -> F4 {
-        let x = place(uv.x, level.width), y = place(uv.y, level.height)
+        let x = Self.place(uv.x, level.width, wrap), y = Self.place(uv.y, level.height, wrap)
         if isSharp { return texel(level, x.share < 0.5 ? x.first : x.second, y.share < 0.5 ? y.first : y.second) }
         let upper = texel(level, x.first, y.first) * (1 - x.share) + texel(level, x.second, y.first) * x.share
         let lower = texel(level, x.first, y.second) * (1 - x.share) + texel(level, x.second, y.second) * x.share
@@ -45,7 +51,7 @@ struct RasterSampler3D {
         return decodes ? SceneLight3D.color(texel) : F4(Float(texel.x), Float(texel.y), Float(texel.z), Float(texel.w)) / 255
     }
 
-    private func place(_ part: Float, _ size: Int) -> (first: Int, second: Int, share: Float) {
+    static func place(_ part: Float, _ size: Int, _ wrap: LoomShaderTextureSpec.Wrap) -> (first: Int, second: Int, share: Float) {
         var folded = part
         switch wrap {
         case .clamp: folded = min(max(part, 0), 1)

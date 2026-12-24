@@ -358,28 +358,12 @@ public final class LoomScenePlugin: LoomViewPlugin {
     func syncMaterialTextures(_ view: LoomView) {
         scene.shaderLibrary = view.shaderLibraryKey
         scene.scale = Float(windowScale(view))
-        guard scene.materialSourcesDirty else {
-            for inputs in scene.materialTextures.values { inputs.refresh() }
-            return
-        }
-        scene.materialSourcesDirty = false
-        var wanted = Set<Value>()
-        for n in scene.nodes {
-            if let t = n.materialSource { wanted.insert(t) }
-        }
-        if scene.materialTextures.keys.contains(where: { !wanted.contains($0) }) {
-            scene.materialTextures = scene.materialTextures.filter { wanted.contains($0.key) }
-        }
-        for t in wanted where scene.materialTextures[t] == nil {
-            if let inputs = LoomMaterialTextures(t, view: view, element: container, changed: { [weak self] in
+        scene.syncMaterialInputs(source: { $0.materialSource }) { value in
+            LoomMaterialTextures(value, view: view, element: container, changed: { [weak self] in
                 self?.needsDraw = true
                 self?.schedule()
-            }) {
-                scene.materialTextures[t] = inputs
-            }
+            })
         }
-        for n in scene.nodes { n.materialInputs = n.materialSource.flatMap { scene.materialTextures[$0] } }
-        for inputs in scene.materialTextures.values { inputs.refresh() }
     }
 
     func applyConfig(_ v: Value) {

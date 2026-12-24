@@ -450,6 +450,25 @@ public final class Scene3DModel {
     }
     public internal(set) var missingParts: [String] = []
 
+    func syncMaterialInputs(source: (Node3D) -> Value?, make: (Value) -> MaterialInputs3D?) {
+        if materialSourcesDirty {
+            materialSourcesDirty = false
+            var wanted = Set<Value>()
+            for node in nodes {
+                node.materialInputs = nil
+                if let value = source(node) { wanted.insert(value) }
+            }
+            if materialTextures.keys.contains(where: { !wanted.contains($0) }) {
+                materialTextures = materialTextures.filter { wanted.contains($0.key) }
+            }
+            for value in wanted where materialTextures[value] == nil {
+                materialTextures[value] = make(value)
+            }
+            for node in nodes { node.materialInputs = source(node).flatMap { materialTextures[$0] } }
+        }
+        for inputs in materialTextures.values { inputs.refresh() }
+    }
+
     func resolvePart(_ n: Node3D) {
         guard !n.partName.isEmpty, let asset = n.modelAsset else {
             n.modelPart = nil
@@ -645,6 +664,7 @@ public final class Scene3DModel {
             return
         }
         let oldPos = n.pos, oldRot = n.rot, oldScl = n.scl, oldSize = n.size
+        let oldKind = n.kind
         let oldMesh = n.mesh, oldMaterial = n.material, oldGlyph = n.glyph, oldShader = n.materialShader, oldSource = n.materialSource
         let oldAttachJoint = n.attachJoint, oldAttachTarget = n.attachTargetId
         if n.terrain != nil && r["kind"]?.asString != "terrain" {
@@ -987,7 +1007,9 @@ public final class Scene3DModel {
         if n.kind != .grass { n.grass = nil }
         if n.kind != .particles { n.particles = nil }
         if n.kind != .emitter, n.emitter != nil { n.emitter = nil; n.emitterTexture = nil; emittersDirty = true }
-        if n.materialSource != oldSource { materialSourcesDirty = true }
+        if n.materialSource != oldSource || oldSource != nil && (n.kind != oldKind || oldShader?.name != n.materialShader?.name) {
+            materialSourcesDirty = true
+        }
     }
 
     func sync(_ root: Element) -> Bool {
