@@ -15,6 +15,7 @@ struct SceneView3D {
     var fogColor = F3(0, 0, 0)
     var background: UInt32 = 0
     var triangles = Int.max
+    var gust: Float = 1
 }
 
 final class SceneRaster3D {
@@ -27,10 +28,12 @@ final class SceneRaster3D {
     private let materials = RasterMaterials3D()
     private(set) var pixels: [UInt8] = []
 
+    var glyphMask: SceneGlyph3D? { didSet { frame.grass = nil } }
+    var animatesGrass: Bool { frame.grass?.animating == true }
     var width: Int { frame.width }
     var height: Int { frame.height }
     var bytes: Int {
-        pixels.capacity + lanes.reduce(0) { $0 + $1.bytes } + (frame.light.shadow?.bytes ?? 0)
+        pixels.capacity + lanes.reduce(0) { $0 + $1.bytes } + (frame.light.shadow?.bytes ?? 0) + (frame.grass?.bytes ?? 0)
             + frame.vertices.capacity * MemoryLayout<RasterVertex3D>.stride
             + frame.emissions.capacity * MemoryLayout<RasterEmission3D>.stride
             + frame.triangles.capacity * MemoryLayout<RasterTriangle3D>.stride + frame.bands.reduce(0) { $0 + $1.capacity * 4 }
@@ -44,8 +47,9 @@ final class SceneRaster3D {
     func draw(_ scene: Scene3DModel, _ view: SceneView3D, width: Int, height: Int, sprites: [String: SceneSprite3D] = [:]) -> Bool {
         var view = view
         if view.shadow != nil && !needsShadows(scene, ambient: view.shadows.ambient) { view.shadow = nil }
+        let grass = frame.grass
         guard begin(view, width: width, height: height) else { return false }
-        frame.add(scene, view, materials)
+        frame.add(scene, view, materials, glyphMask, grass)
         if !sprites.isEmpty { frame.addEmitters(scene, view, sprites) }
         finish()
         return true
@@ -54,9 +58,13 @@ final class SceneRaster3D {
     private func needsShadows(_ scene: Scene3DModel, ambient: Float) -> Bool {
         var casts = ambient < 1, receives = false
         for n in scene.nodes where n.hasBounds && n.visible && n.shown {
-            guard n.kind == .model || (n.kind == .mesh || n.kind == .voxels) && n.material != RasterSurface3D.glyphs else { continue }
-            if n.castShadow { casts = true }
-            if n.receiveShadow, n.material != RasterSurface3D.unlit { receives = true }
+            if n.kind == .grass {
+                if n.receiveShadow, glyphMask != nil { receives = true }
+            } else {
+                guard n.kind == .model || (n.kind == .mesh || n.kind == .voxels) && n.material != RasterSurface3D.glyphs else { continue }
+                if n.castShadow { casts = true }
+                if n.receiveShadow, n.material != RasterSurface3D.unlit { receives = true }
+            }
             if casts && receives { return true }
         }
         return false
@@ -99,6 +107,7 @@ extension RasterFrame3D {
         (self.width, self.height) = (width, height)
         half = SIMD2(Float(width), Float(height)) / 2
         drawnTriangles = 0
+        grass = nil
         vertices.removeAll(keepingCapacity: true)
         triangles.removeAll(keepingCapacity: true)
         surfaces.removeAll(keepingCapacity: true)
@@ -135,12 +144,20 @@ extension RasterFrame3D {
         self.light = light
     }
 
-    mutating func add(_ scene: Scene3DModel, _ view: SceneView3D, _ materials: RasterMaterials3D) {
+    mutating func add(_ scene: Scene3DModel, _ view: SceneView3D, _ materials: RasterMaterials3D, _ mask: SceneGlyph3D?, _ cached: RasterGrass3D?) {
         let planes = M3D.frustumPlanes(view.viewProj)
         var fringe: [Node3D] = []
         for node in scene.nodes where node.hasBounds && node.visible && node.shown && node.lo.x <= node.hi.x {
             if M3D.boxVisible(planes, node.lo, node.hi, margin: 0) {
-                add(node, view, scene, materials)
+                if let field = node.grass, let mask {
+                    if grass == nil {
+                        grass = cached ?? RasterGrass3D()
+                        grass?.begin(scene, view, width: width, height: height, count: bands.count)
+                    }
+                    grass?.add(node, field, scene, view, half: half, mask: mask)
+                } else {
+                    add(node, view, scene, materials)
+                }
             } else if view.shadow != nil, node.castShadow, M3D.boxVisible(planes, node.lo, node.hi, margin: 2) {
                 fringe.append(node)
             }

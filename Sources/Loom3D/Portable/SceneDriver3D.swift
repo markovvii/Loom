@@ -10,6 +10,12 @@ public final class SceneDriver3D {
     let scene = Scene3DModel()
     private let raster = SceneRaster3D()
     private var sprites: [String: SceneSprite3D] = [:]
+    public var glyphMask: SceneGlyph3D? {
+        didSet {
+            raster.glyphMask = glyphMask
+            needsDraw = true
+        }
+    }
     private let tick: ((Double) -> Void)?
     private var primary = true
     private var handlers: Set<String> = []
@@ -97,7 +103,7 @@ public final class SceneDriver3D {
     }
 
     private var isLively: Bool {
-        scene.moving || scene.tweening || scene.animatingModels || scene.swaying || stirred || !settled || animatingSprites
+        scene.moving || scene.tweening || scene.animatingModels || scene.swaying || stirred || !settled || animatingSprites || raster.animatesGrass
     }
 
     private var animatingSprites: Bool {
@@ -149,6 +155,7 @@ public final class SceneDriver3D {
         view.triangles = scene.limits.triangles
         view.shadows = SceneShadows3D(fields)
         view.linear = fields?["linear"]?.isTruthy ?? false
+        view.gust = Scene3DModel.float(fields?["gust"], 1).clamped(0...6)
         scene.wind = Scene3DModel.wind(fields?["fields"] ?? .null)
         gravity = Scene3DModel.vec(fields?["gravity"], F3(0, -9.81, 0))
         budget.configure(fields, trust: scene.trust)
