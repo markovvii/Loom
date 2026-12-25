@@ -1,0 +1,59 @@
+name: Check host services
+on:
+  push:
+    branches: [codex/check-services-win]
+permissions:
+  contents: read
+concurrency:
+  group: check-services-win
+  cancel-in-progress: true
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: PlatformServices of the app
+        shell: bash
+        run: |
+          git clone -q --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git "$RUNNER_TEMP/client"
+          cd "$RUNNER_TEMP/client" && git sparse-checkout set packages/PlatformServices packages/PlatformIsolation packages/BoundedInflate && git checkout -q && git log --oneline -1
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -v "$HOME/.cargo:/root/.cargo" -v "$HOME/.rustup:/root/.rustup" -w "$GITHUB_WORKSPACE" \
+            -e LOOM_PLATFORM_SERVICES="$RUNNER_TEMP/client/packages/PlatformServices" swift:6.2.3-noble bash -c '
+              set -e -o pipefail; export PATH="/root/.cargo/bin:$PATH"
+              apt-get update -q >/dev/null && apt-get install -yq build-essential curl ffmpeg libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb >/dev/null 2>&1
+              git config --global --add safe.directory "*"
+              (cd Devkit/gpui && cargo build --release --locked --features capture 2>&1 | tail -3)
+              export LD_LIBRARY_PATH="$PWD/Devkit/gpui/target/release"; cd Devkit/desktop
+              swift build --build-tests 2>&1 | grep -E "error:|warning: var|Compiling|Build" | tail -15
+              failed=0; for f in HostInputTests LinuxPortalTests WindowsClipboardTests; do echo "== $f"; xvfb-run -a swift test --skip-build --filter "$f" > part.log 2>&1 || { failed=1; tail -40 part.log; }; grep -E "error:|HostServices|KeepsTheServices|Executed [1-9]" part.log | sort -u; done; exit $failed'
+      - name: Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -o pipefail
+          export MSYS2_ARG_CONV_EXCL=/STACK: LOOM_PLATFORM_SERVICES="$(cygpath -m "$RUNNER_TEMP/client/packages/PlatformServices")"
+          (cd Devkit/gpui && cargo rustc --release --locked --lib --crate-type cdylib --features capture 2>&1 | tail -3 && cp target/release/loom_gpui.dll.lib target/release/loom_gpui.lib)
+          export PATH="$PWD/Devkit/gpui/target/release:$PATH"; cd Devkit/desktop
+          swift build --build-tests -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH 2>&1 | grep -E "error|Build|Compiling" | tail -25
+          mt="$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/mt.exe | sort -V | tail -1)"; echo "$mt"
+          for r in .build/out/Products/Debug-windows-x86_64/*-test-runner.exe; do MSYS2_ARG_CONV_EXCL='*' "$mt" -nologo -manifest windows/LoomDesktop.exe.manifest "-outputresource:$(cygpath -w "$r");#1"; cp windows/LoomDesktop.exe.manifest "$r.manifest"; done
+          failed=0
+          for f in HostInputTests WindowsClipboardTests; do echo "== $f"; for try in 1 2 3 4 5 6; do code=0; swift test --skip-build -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --filter "$f" > part.log 2>&1 || code=$?; grep -qa "invalid list test JSON" part.log || break; echo "test list was cut, try $try"; done; [ $code = 0 ] || { failed=1; tail -40 part.log | cut -c1-600; }; grep -aE "error:|HostServices|KeepsTheServices|Executed [1-9]" part.log | sort -u; done
+          exit $failed
