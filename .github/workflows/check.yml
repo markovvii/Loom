@@ -1,0 +1,56 @@
+name: Check material inputs
+on:
+  push:
+    branches: [codex/check-inputs]
+permissions:
+  contents: read
+concurrency:
+  group: check-inputs
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo xcode-select --switch /Applications/Xcode_26.2.app && (xcrun -f metal || xcodebuild -downloadComponent MetalToolchain)
+      - run: swift test --filter 'Loom3DTests|Loom3DPortableTests'
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["swift:6.2.3-noble", "swift:6.4.4-noble"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: apt-get update -q && apt-get install -y -q libasound2-dev
+      - run: swift test --filter 'Loom3DPortableTests'
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - shell: bash
+        run: |
+          export MSYS2_ARG_CONV_EXCL=/STACK:
+          swift build --build-tests -Xlinker /STACK:8388608 2>&1 | tail -20
+          grep -rhoE "class [A-Za-z0-9_]+: *(XCTestCase|[A-Za-z0-9]+Case)" Tests/Loom3DPortableTests Tests/LoomGLTFTests | sed -E 's/class ([A-Za-z0-9_]+).*/\1/' | sort -u > classes.txt
+          wc -l classes.txt; failed=0
+          while read -r a b c d; do
+            f="[.](${a}${b:+|$b}${c:+|$c}${d:+|$d})/"
+            swift test --skip-build -Xlinker /STACK:8388608 --filter "$f" > part.log 2>&1 || { failed=1; tail -40 part.log; }
+            grep -aE "error:|Executed [1-9][0-9]* test" part.log | sort -u || true
+          done < <(paste -d' ' - - - - < classes.txt)
+          exit $failed
