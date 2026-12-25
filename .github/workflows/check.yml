@@ -1,0 +1,32 @@
+name: Check typing on Linux
+on:
+  push:
+    branches: [codex/check-typing-linux]
+permissions:
+  contents: read
+concurrency:
+  group: check-typing-linux
+  cancel-in-progress: true
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["swift:6.2.3-noble", "swift:6.4.4-noble"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: apt-get update -q && apt-get install -y -q libasound2-dev libfontconfig-dev
+      - shell: bash
+        run: |
+          swift build --build-tests 2>&1 | grep -E "error:|Build|Compiling" | tail -5
+          failed=0
+          for f in LoomSpellingTests 'LoomUIPortableTests[.](TypingRules|EditorSpelling|TextEditor|PortableTextEditor)' 'LoomUIPortableTests[.][A-B]' 'LoomUIPortableTests[.]C' 'LoomUIPortableTests[.][D-G]' 'LoomUIPortableTests[.][H-K]' 'LoomUIPortableTests[.]L' 'LoomUIPortableTests[.][M-O]' 'LoomUIPortableTests[.][P-R]' 'LoomUIPortableTests[.]S' 'LoomUIPortableTests[.]T' 'LoomUIPortableTests[.][U-Z]'; do
+            echo "== $f"; swift test --skip-build --filter "$f" > part.log 2>&1 || { failed=1; tail -15 part.log | cut -c1-600; }
+            grep -aE "error:|Executed [1-9][0-9]* test" part.log | cut -c1-600 | sort -u || true
+          done
+          exit $failed
