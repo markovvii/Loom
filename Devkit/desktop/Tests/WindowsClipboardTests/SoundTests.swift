@@ -52,8 +52,8 @@ final class SoundTests: XCTestCase {
     func testFormatsThatTelegramUsesAreDecodedHere() throws {
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../media/fixtures").standardizedFileURL
         func decoded(_ name: String) throws -> LoomAudioPayload? { try DecodedSounds.decode(Data(contentsOf: fixtures.appendingPathComponent(name)), repeating: false) }
-        for name in ["tone.mp3", "tone.flac", "tone.m4a", "tone.aac", "tone.caf"] { XCTAssertGreaterThan(try XCTUnwrap(decoded(name), name).frames, 0, name) }
-        for name in ["tone.ogg", "tone.opus", "tone.aiff"] { XCTAssertNil(try decoded(name), name) }
+        for name in ["tone.mp3", "tone.flac", "tone.m4a", "tone.aac", "tone.caf", "tone.ogg", "tone.aiff"] { XCTAssertGreaterThan(try XCTUnwrap(decoded(name), name).frames, 0, name) }
+        XCTAssertNil(try decoded("tone.opus"))
         XCTAssertEqual(DecodedSounds.decode(silence, repeating: false)?.frames, 144)
         for data in [Data(), Data("not a sound".utf8), silence.prefix(50)] { XCTAssertNil(DecodedSounds.decode(data, repeating: false)) }
     }

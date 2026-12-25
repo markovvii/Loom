@@ -8,11 +8,12 @@ import IsolatedProcess
 import PlatformServices
 import PlatformWindows
 
-public final class WindowsPlatform: PlatformServicing {
+public final class WindowsPlatform: HostServices {
     #if os(Windows)
     private static var idle: WindowsIdleTime?
     #endif
-    private let base: PlatformServicing
+    public let base: PlatformServicing
+    private let helpers: PlatformServicing
     private let host: WindowsHostApplication?
     public let notifications: PlatformNotifications
     public let pasteboard: PlatformPasteboard
@@ -34,9 +35,6 @@ public final class WindowsPlatform: PlatformServicing {
     public let accessibility: PlatformAccessibility
     public let secrets: PlatformSecrets
     public let cursor: PlatformCursor
-    public var haptics: PlatformHaptics { base.haptics }
-    public var glass: PlatformGlassFactory { base.glass }
-    public var mapSnapshots: PlatformMapSnapshots { base.mapSnapshots }
     public let capturePermissions: PlatformCapturePermissions
     #if os(Windows)
     private let devices: WindowsCaptureDevices
@@ -82,10 +80,6 @@ public final class WindowsPlatform: PlatformServicing {
     public let location: PlatformLocation
     public let userVerification: PlatformUserVerification
     public let webViews: PlatformWebViews?
-    public var fonts: PlatformFonts { base.fonts }
-    public var formulaFonts: PlatformFormulaFonts { base.formulaFonts }
-    public var compositor: PlatformCompositor { base.compositor }
-    public var geocoder: PlatformGeocoder { base.geocoder }
     #if os(Windows)
     public var biometricsAvailable: Bool { userVerification.biometry.isAvailable }
     #else
@@ -95,8 +89,10 @@ public final class WindowsPlatform: PlatformServicing {
 
     init(_ owner: ClipboardOwner, notifications: PlatformNotifications? = nil, idle: (() -> TimeInterval)? = nil, tray: TrayOwner? = nil, appearance: WindowsAppearanceCenter? = nil, taskbar: Taskbar? = nil,
          secrets: PlatformSecrets? = nil, webViews: PlatformWebViews? = nil, keyboard: WindowsKeyboardLanguages? = nil, shortcuts: DesktopShortcutMonitor? = nil, assistive: WindowsAssistiveSource? = nil,
-         filePreviews: WindowsFilePreviewBus? = nil, links: WindowsLinkHandler? = nil, microphone: WindowsMicrophoneHost? = nil, address: @escaping () -> Data? = { nil }) {
-        base = Platform.current
+         filePreviews: WindowsFilePreviewBus? = nil, links: WindowsLinkHandler? = nil, microphone: WindowsMicrophoneHost? = nil, address: @escaping () -> Data? = { nil },
+         base: PlatformServicing = Platform.current, isolatedHelpers: IsolatedBackend? = nil) {
+        self.base = base
+        helpers = isolatedHelpers.map { Platform.headless(isolatedHelpers: $0) } ?? base
         self.secrets = secrets ?? base.secrets
         self.webViews = webViews ?? base.webViews
         self.notifications = notifications ?? base.notifications
@@ -187,9 +183,7 @@ public final class WindowsPlatform: PlatformServicing {
     }
     #endif
 
-    public func pasteboard(named name: String) -> PlatformPasteboard { base.pasteboard(named: name) }
-    public func distanceString(meters: Double) -> String { base.distanceString(meters: meters) }
-    public func isolatedService(_ helper: IsolatedHelper) -> IsolatedService { base.isolatedService(helper) }
+    public func isolatedService(_ helper: IsolatedHelper) -> IsolatedService { helpers.isolatedService(helper) }
 
     public static func copy(_ text: String) -> Bool {
         let board = Platform.current.pasteboard
@@ -221,7 +215,6 @@ public final class WindowsPlatform: PlatformServicing {
 
     public static func install(app: String = "org.telegram.loom.desktop", name: String = "LoomDesktop", program: String? = nil,
                                microphone: WindowsMicrophoneHost? = nil, address: @escaping () -> Data? = { nil }) {
-        ProcessIsolatedBackend.install()
         let idle = systemIdleTime()
         WindowsPlatform.idle = idle
         loom_input_observe { WindowsPlatform.idle?.inputReceived() }
@@ -230,7 +223,8 @@ public final class WindowsPlatform: PlatformServicing {
                                        appearance: WindowsAppearanceCenter(source: HostAppearance(), deliver: onMain),
                                        taskbar: .host(describeUnread: { describeUnread($0) }), secrets: secrets(app: app), webViews: webViews(app: app),
                                        keyboard: HostKeyboard.connect(), shortcuts: WindowsGlobalShortcuts(host: HostShortcuts(), onMain: onMain),
-                                       links: program.map { WindowsLinkHandler(executable: $0, registry: HostRegistry()) }, microphone: microphone, address: address)
+                                       links: program.map { WindowsLinkHandler(executable: $0, registry: HostRegistry()) }, microphone: microphone, address: address,
+                                       base: (Platform.current as? WindowsPlatform)?.base ?? Platform.current, isolatedHelpers: ProcessIsolatedBackend(directory: IsolatedHelper.programs))
         Platform.install(platform)
         (platform.screens as? WindowsScreens)?.follow()
     }

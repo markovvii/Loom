@@ -41,6 +41,19 @@ final class HostApplicationTests: XCTestCase {
         XCTAssertFalse(application.isRunning || application.isActive || application.isVisible)
     }
 
+    func testTheWindowKeepsTheServicesOfTheProgram() {
+        let saved = Platform.current, audio = HeadlessAudio(), speech = HeadlessSpeech()
+        defer { Platform.install(saved) }
+        Platform.install(Platform.headless(speech: speech, audio: audio))
+        for _ in 0 ..< 2 {
+            LinuxPlatform.install()
+            XCTAssertTrue(Platform.current is LinuxPlatform)
+            XCTAssertTrue(Platform.current.audio === audio)
+            XCTAssertTrue(Platform.current.speech === speech)
+            XCTAssertNotNil(Platform.current.makeAACEncoder(PlatformAACEncoderConfiguration(outputSampleRate: 48_000, outputChannels: 1, bitRate: 64_000)))
+        }
+    }
+
     private func take() -> [PlatformApplicationEvent] {
         defer { events = [] }
         return events

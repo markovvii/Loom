@@ -59,6 +59,22 @@ final class PlatformTests: XCTestCase {
         XCTAssertEqual(platform.distanceString(meters: 1_500), base.distanceString(meters: 1_500))
     }
 
+    #if os(Windows)
+    func testTheWindowKeepsTheServicesOfTheProgram() {
+        let saved = Platform.current, audio = HeadlessAudio()
+        defer { Platform.install(saved) }
+        let program = Platform.headless(audio: audio)
+        Platform.install(program)
+        let helper = IsolatedHelper(name: "helper", operations: [.echo])
+        for _ in 0 ..< 2 {
+            WindowsPlatform.install()
+            XCTAssertTrue((Platform.current as? WindowsPlatform)?.base === program)
+            XCTAssertTrue(Platform.current.audio === audio)
+            XCTAssertFalse(Platform.current.isolatedService(helper) === program.isolatedService(helper))
+        }
+    }
+    #endif
+
     func testIdleTimeComesFromTheReadings() {
         let input = WindowsPlatform(FakeOwner(), idle: { 90 }).input
         XCTAssertEqual(input.idleTime, 90)

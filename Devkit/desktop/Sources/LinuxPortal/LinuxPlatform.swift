@@ -4,9 +4,9 @@ import HostInput
 import PlatformLinux
 import PlatformServices
 
-public final class LinuxPlatform: PlatformServicing {
+public final class LinuxPlatform: HostServices {
     private static var idle: LinuxIdleTime?
-    private let base: PlatformServicing
+    public let base: PlatformServicing
     private let fprintVerification: FprintUserVerification?
     private let host: HostApplication
     private let linux: LinuxApplication
@@ -38,17 +38,9 @@ public final class LinuxPlatform: PlatformServicing {
     public let cursor: PlatformCursor
     private let web: HostWebViews?
     public var webViews: PlatformWebViews? { web.flatMap { $0.isAvailable ? $0.views : nil } ?? base.webViews }
-    public var haptics: PlatformHaptics { base.haptics }
-    public var sharing: PlatformSharing { base.sharing }
-    public var glass: PlatformGlassFactory { base.glass }
-    public var mapSnapshots: PlatformMapSnapshots { base.mapSnapshots }
     public var userVerification: PlatformUserVerification { fprintVerification ?? base.userVerification }
     public let fonts: PlatformFonts = LinuxFonts()
-    public var formulaFonts: PlatformFormulaFonts { base.formulaFonts }
-    public var compositor: PlatformCompositor { base.compositor }
-    public var geocoder: PlatformGeocoder { base.geocoder }
     public var biometricsAvailable: Bool { fprintVerification?.biometry.isAvailable ?? base.biometricsAvailable }
-    public var passkeys: PlatformPasskeys { base.passkeys }
 
     init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus & PortalAppearanceBus & PortalMemoryBus & PortalNetworkBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil, launcher: LinuxLauncherBadge? = nil, sounds: HostSounds? = nil, secrets: SecretServiceBus? = nil, keyboard: HostKeyboard? = nil, previewer: LinuxPreviewerBus? = nil, clipboard: DesktopClipboardBus? = nil, control: HostWindowControl = HostWindowControl(), fprint: FprintBus? = nil, session: DesktopSessionBus? = nil, web: HostWebViews? = nil, address: @escaping () -> Data? = HostAddress.current) {
         base = Platform.current
@@ -93,10 +85,6 @@ public final class LinuxPlatform: PlatformServicing {
     }
 
     public func makeVideoEncoder(_ configuration: PlatformVideoEncoderConfiguration) -> PlatformVideoEncoder? { HostVideoEncoder(configuration) }
-
-    public func pasteboard(named name: String) -> PlatformPasteboard { base.pasteboard(named: name) }
-    public func isolatedService(_ helper: IsolatedHelper) -> IsolatedService { base.isolatedService(helper) }
-    public func distanceString(meters: Double) -> String { base.distanceString(meters: meters) }
 
     public static func copyThroughPasteboard() -> ((String) -> Bool)? {
         guard let board = Platform.current.pasteboard as? DesktopPasteboard else { return nil }
