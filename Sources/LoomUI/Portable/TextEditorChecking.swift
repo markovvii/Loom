@@ -42,6 +42,7 @@ extension LoomTextEditor {
 
     func substituteAfterTyping(_ typed: String) {
         guard composition == nil, selection.length == 0 else { return }
+        defer { correctTypedWord(after: typed) }
         let kinds = LoomTextCheckingSession.typingSubstitutionKinds(
             for: typed,
             settings: .init(

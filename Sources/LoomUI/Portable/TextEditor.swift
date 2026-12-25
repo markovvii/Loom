@@ -189,6 +189,7 @@ public class LoomTextEditor: NSObject {
     func pastedText(rich: Bool) -> NSAttributedString? { nil }
     func checkingResults(in range: NSRange, spelling: Bool, grammar: Bool, typingAt caret: Int?) -> [LoomTextCheckingSession.CheckResult] { [] }
     func substitutions(_ kinds: LoomTextCheckingSession.SubstitutionKinds, in range: NSRange) -> [LoomTextCheckingSession.SubstitutionCandidate] { [] }
+    func correctTypedWord(after typed: String) {}
     func showMisspelling(_ word: String) {}
     func performHostAction(_ name: String, sender: Any?) -> Bool { false }
     func announceTextChange() {}

@@ -1,7 +1,7 @@
 public enum LoomSpellingScript: Hashable, Sendable, CaseIterable {
     case latin, greek, cyrillic, armenian, hebrew, arabic, devanagari, bengali, gurmukhi, gujarati, tamil, telugu, kannada, malayalam, sinhala, georgian, hangul
 
-    init?(_ letter: UInt16) {
+    public init?(_ letter: UInt16) {
         switch letter {
         case 0x41 ... 0x5A, 0x61 ... 0x7A, 0xAA, 0xBA, 0xC0 ... 0xD6, 0xD8 ... 0xF6, 0xF8 ... 0x2AF, 0x1E00 ... 0x1EFF, 0xFB00 ... 0xFB06: self = .latin
         case 0x370 ... 0x3FF, 0x1F00 ... 0x1FFF: self = .greek
@@ -104,7 +104,7 @@ public struct LoomSpellingWord: Equatable, Sendable {
         return start ..< end
     }
 
-    private static func isSpace(_ letter: UInt16) -> Bool {
+    static func isSpace(_ letter: UInt16) -> Bool {
         letter == 0x20 || letter >= 0x09 && letter <= 0x0D || letter == 0xA0 || letter >= 0x2000 && letter <= 0x200A || letter == 0x2028 || letter == 0x2029 || letter == 0x3000
     }
 

@@ -287,5 +287,140 @@ final class EditorSpellingTests: XCTestCase {
             XCTAssertEqual(editor.string[try XCTUnwrap(Range(editor.selection, in: editor.string))], word[...])
         }
     }
+
+    private func correcting(_ use: () -> Void = {}) {
+        use()
+        editor.isAutomaticSpellingCorrectionEnabled = true
+    }
+
+    func testAWrongWordIsCorrectedAfterItsSpaceAndUndoTakesItBack() {
+        type("teh ")
+        XCTAssertEqual(editor.string, "teh ")
+        correcting()
+        type("wrold")
+        XCTAssertEqual(editor.string, "teh wrold")
+        type(" ")
+        XCTAssertEqual(editor.string, "teh world ")
+        XCTAssertEqual(editor.selection, NSRange(location: 10, length: 0))
+        XCTAssertEqual(marked(editor), ["teh"])
+        XCTAssertTrue(editor.performCommand("undo:"))
+        XCTAssertEqual(editor.string, "teh wrold ")
+        XCTAssertTrue(editor.performCommand("deleteBackward:"))
+        type(" wrold ")
+        XCTAssertEqual(editor.string, "teh wrold wrold ")
+    }
+
+    func testAWordIsCorrectedAgainInTheNextMessage() {
+        correcting()
+        for _ in 0..<3 {
+            type("teh wrold, ")
+            XCTAssertEqual(editor.string, "the world, ")
+            _ = editor.replace(NSRange(location: 0, length: editor.length), with: NSAttributedString(string: ""))
+        }
+    }
+
+    func testCorrectionsKeepTheStyleOfTheWordAndOfTheTyping() {
+        correcting()
+        editor.typingAttributes[.underlineStyle] = 1
+        type("teh")
+        editor.typingAttributes[.underlineStyle] = nil
+        type(" ")
+        XCTAssertEqual(editor.string, "the ")
+        XCTAssertEqual((0..<4).map { editor.attributedText.attribute(.underlineStyle, at: $0, effectiveRange: nil) as? Int }, [1, 1, 1, nil])
+        XCTAssertNil(editor.typingAttributes[.underlineStyle])
+    }
+
+    func testALateCorrectionOnlyChangesTheSameText() throws {
+        var answers: [() -> Void] = []
+        let words = try words()
+        correcting { use(LoomSpellingChecker(work: { find, done in answers.append { done(find()) } }) { _, done in done([words]) }) }
+        type("wrold and")
+        XCTAssertEqual(answers.count, 1)
+        answers.removeFirst()()
+        XCTAssertEqual(editor.string, "world and")
+        XCTAssertEqual(editor.selection, NSRange(location: 9, length: 0))
+        editor.setAttributedText(NSAttributedString(string: "", attributes: editor.typingAttributes))
+        let changes: [() -> Void] = [
+            { self.editor.select(NSRange(location: 2, length: 0)) },
+            { self.editor.select(NSRange(location: 0, length: 6)) },
+            { self.editor.setAttributedText(NSAttributedString(string: "hello the")) },
+            { (0..<3).forEach { _ in _ = self.editor.performCommand("deleteBackward:") } },
+            { self.editor.mark("t", selecting: NSRange(location: 1, length: 0), replacing: self.none) },
+            { self.editor.isEditable = false },
+            { self.editor.isAutomaticSpellingCorrectionEnabled = false },
+        ]
+        for (index, change) in changes.enumerated() {
+            editor.unmark()
+            (editor.isEditable, editor.isAutomaticSpellingCorrectionEnabled) = (true, true)
+            editor.setAttributedText(NSAttributedString(string: "", attributes: editor.typingAttributes))
+            answers = []
+            type("wrold ")
+            change()
+            let before = editor.string
+            XCTAssertEqual(answers.count, 1, "\(index)")
+            answers.forEach { $0() }
+            XCTAssertEqual(editor.string, before, "\(index)")
+        }
+    }
+
+    func testAWordWaitsForTheAnswerOfTheSystem() {
+        final class Late: LoomSpellingService {
+            var onNews: ((LoomSpellingNews) -> Void)?
+            func check(_ word: String, _ script: LoomSpellingScript) {}
+            func suggestions(for word: String, _ script: LoomSpellingScript, limit: Int, isWanted: @escaping @Sendable () -> Bool, done: @escaping ([String]) -> Void) { done(["the"]) }
+            func learn(_ word: String, _ script: LoomSpellingScript, done: @escaping (Bool) -> Void) { done(true) }
+        }
+        let service = Late()
+        correcting { use(LoomSpellingChecker(service: service) { _, done in done([]) }) }
+        editor.isContinuousSpellCheckingEnabled = false
+        type("teh wo")
+        XCTAssertEqual(editor.string, "teh wo")
+        service.onNews?(.checked(right: [], wrong: ["teh"]))
+        XCTAssertEqual(editor.string, "the wo")
+        XCTAssertEqual(editor.selection, NSRange(location: 6, length: 0))
+        type(" hte wo")
+        service.onNews?(.checked(right: ["wo"], wrong: ["hte"]))
+        XCTAssertEqual(editor.string, "the wo the wo")
+        type(" thee ")
+        (0..<3).forEach { _ in _ = editor.performCommand("deleteBackward:") }
+        service.onNews?(.checked(right: [], wrong: ["thee"]))
+        XCTAssertEqual(editor.string, "the wo the wo th")
+    }
+
+    func testTheHostCanRefuseACorrection() {
+        correcting()
+        editor.shouldChangeText = { $1.string != "the" }
+        type("teh wrold ")
+        XCTAssertEqual(editor.string, "teh world ")
+    }
+
+    func testLearnedWordsNamesAndCodeStay() {
+        correcting()
+        LoomTypesetEditor.speller?.learn("teh")
+        type("teh Wrold @wrold wrold.com :wrold: ")
+        XCTAssertEqual(editor.string, "teh Wrold @wrold wrold.com :wrold: ")
+    }
+
+    func testQuotesAndDashesChangeWhileTyping() {
+        editor.isAutomaticQuoteSubstitutionEnabled = true
+        type("hello \"the\"--world")
+        XCTAssertEqual(editor.string, "hello \u{201C}the\u{201D}--world")
+        editor.isAutomaticDashSubstitutionEnabled = true
+        type("--hello")
+        XCTAssertEqual(editor.string, "hello \u{201C}the\u{201D}--world\u{2014}hello")
+        XCTAssertEqual(editor.selection, NSRange(location: editor.length, length: 0))
+        XCTAssertTrue(editor.performCommand("undo:"))
+        XCTAssertTrue(editor.performCommand("undo:"))
+        XCTAssertEqual(editor.string, "hello \u{201C}the\u{201D}--world--h")
+    }
+
+    func testQuotesInTheSelectionChangeInOneStep() {
+        type("\"hello\" and \"the\"")
+        editor.select(NSRange(location: 0, length: 7))
+        XCTAssertTrue(editor.performCommand("replaceQuotesInSelection:"))
+        XCTAssertEqual(editor.string, "\u{201C}hello\u{201D} and \"the\"")
+        XCTAssertTrue(editor.performCommand("undo:"))
+        XCTAssertEqual(editor.string, "\"hello\" and \"the\"")
+    }
 }
 #endif

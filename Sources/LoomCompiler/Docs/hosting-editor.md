@@ -57,5 +57,9 @@ view.onHostSecondaryPointer = { event, point in
 }
 ```
 - **Checker.** The static `LoomTypesetEditor.speller`, a `LoomSpellingChecker`, checks the words of every editor; without one nothing is marked. `LoomHostProgram` sets it to the checker of its fields, with the Hunspell dictionaries of Linux or the spell checker of Windows.
-A host that sets its own calls `LoomTypesetEditor.checkSpellingAgain()` from the checker's `onChange`, which reports new dictionaries and ignored or learned words. There is no grammar check and no automatic correction.
+A host that sets its own calls `LoomTypesetEditor.checkSpellingAgain()` from the checker's `onChange`, which reports new dictionaries and ignored or learned words. There is no grammar check.
+- **While typing.** The switches are the ones of the Mac's editor and are off at first; the host sets and saves them. All changes are undo steps of their own.
+`isAutomaticSpellingCorrectionEnabled` corrects a wrong word after the space that follows it, if one word is clearly meant: the same letters with an apostrophe or a capital, two letters in the wrong order, a letter doubled or not, or a single other letter in a word of five letters or more.
+A word with several such corrections stays as it is, and so do names, capitals, tags, addresses and code. A correction that is found late is dropped if the text changed, and a word that was taken back is not corrected again in that editor.
+`isAutomaticQuoteSubstitutionEnabled` turns straight quotes into those of the language, which is the first preferred one written in the letters before the quote. `isAutomaticDashSubstitutionEnabled` turns two hyphens into a dash, but not in `--option`, `-->` or a line of hyphens. Replace Quotes and Replace Dashes use the same rules. Text replacement has no list here.
 - **Corrections.** `misspelling(at:done:)` gives the marked word under the pointer with up to eight corrections as soon as they are found, or nil if there is no mark. `correct(_:with:)` replaces the word as one undo step and does nothing if the text there has changed since. `ignore(_:)` and `learn(_:)` of the checker take the word's text.

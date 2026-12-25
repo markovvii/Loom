@@ -29,6 +29,7 @@ extension LoomTypesetEditor {
         guard composition == nil else { return textChecking.recordEdit(range: all, delta: 0, textLength: length) }
         checkText(in: all, skippingCaretWord: textChecking.skippedRange != nil)
         refreshSelection()
+        resumeCorrection()
     }
 }
 #endif
