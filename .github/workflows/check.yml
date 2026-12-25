@@ -1,0 +1,53 @@
+name: Check typing
+on:
+  push:
+    branches: [codex/check-typing]
+permissions:
+  contents: read
+concurrency:
+  group: check-typing
+  cancel-in-progress: true
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["swift:6.2.3-noble", "swift:6.4.4-noble"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: apt-get update -q && apt-get install -y -q libasound2-dev libfontconfig-dev
+      - shell: bash
+        run: |
+          swift build --build-tests 2>&1 | grep -E "error:|Build|Compiling" | tail -5
+          failed=0
+          for f in LoomSpellingTests 'LoomUIPortableTests[.](TypingRules|EditorSpelling|TextEditor|PortableTextEditor)' 'LoomUIPortableTests[.][A-B]' 'LoomUIPortableTests[.]C' 'LoomUIPortableTests[.][D-G]' 'LoomUIPortableTests[.][H-K]' 'LoomUIPortableTests[.]L' 'LoomUIPortableTests[.][M-O]' 'LoomUIPortableTests[.][P-R]' 'LoomUIPortableTests[.]S' 'LoomUIPortableTests[.]T' 'LoomUIPortableTests[.][U-Z]'; do
+            echo "== $f"; swift test --skip-build --filter "$f" > part.log 2>&1 || { failed=1; tail -15 part.log | cut -c1-600; }
+            grep -aE "error:|Executed [1-9][0-9]* test" part.log | cut -c1-600 | sort -u || true
+          done
+          exit $failed
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - shell: bash
+        run: |
+          export MSYS2_ARG_CONV_EXCL=/STACK:
+          swift build --build-tests -Xlinker /STACK:8388608 2>&1 | grep -E "error|Build|Compiling" | tail -20
+          failed=0
+          for f in LoomSpellingTests TypingRulesTests EditorSpellingTests PortableTextEditor TextChecking TextEditor; do
+            echo "== $f"; swift test --skip-build -Xlinker /STACK:8388608 --filter "$f" > part.log 2>&1 || { failed=1; tail -30 part.log; }
+            grep -aE "error:|Executed [1-9][0-9]* test" part.log | sort -u || true
+          done
+          exit $failed
