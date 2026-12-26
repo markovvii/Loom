@@ -626,7 +626,7 @@ fn canonical(stroke: &Keystroke, shift_held: bool, shifted: impl Fn(&str) -> Str
         "delete" if stroke.modifiers == shift && field::active() => ("x", control),
         "f10" if stroke.modifiers == shift => ("menu", Modifiers::none()),
         key if shift_held && !stroke.modifiers.shift && letter_shortcut(stroke.modifiers) && key.chars().count() == 1 && !NAMED.contains(&key) => {
-            NAMED[50..61].iter().copied().find(|base| shifted(base) == key)
+            NAMED[50..61].iter().chain(&NAMED[39..49]).copied().find(|base| shifted(base) == key)
                 .map_or((key, stroke.modifiers), |base| (base, Modifiers { shift: true, ..stroke.modifiers }))
         }
         key => (key, stroke.modifiers),
@@ -2228,6 +2228,10 @@ mod tests {
             ("-", "?", "ctrl-?", "-", both),
             ("'", "\"", "ctrl-\"", "'", both),
             ("`", "~", "ctrl-~", "`", both),
+            ("1", "!", "ctrl-!", "1", both),
+            ("2", "@", "ctrl-@", "2", both),
+            ("7", "&", "ctrl-&", "7", both),
+            ("0", ")", "ctrl-)", "0", both),
             ("7", "/", "ctrl-/", "/", control),
             ("'", "4", "ctrl-4", "4", control),
             (",", ";", "ctrl-;", ";", control),
