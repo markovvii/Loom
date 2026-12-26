@@ -1,0 +1,89 @@
+name: LoomDesktop number row shortcuts
+on:
+  push:
+    branches: [codex/verify-loom-number-26]
+permissions:
+  contents: read
+concurrency:
+  group: verify-loom-number-26
+  cancel-in-progress: true
+env:
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '3'
+  RUST_BACKTRACE: '0'
+jobs:
+  keyboard:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libpulse-dev libpipewire-0.3-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libglib2.0-dev libudev-dev libvulkan-dev libxcursor-dev libxrandr-dev libxi-dev libxdamage-dev libxfixes-dev libxext-dev libxcomposite-dev libgl1-mesa-dev mesa-vulkan-drivers pkg-config libgbm-dev libxdo-dev libxdo3 libxft-dev libxtst-dev libxkbcommon0 dbus-x11 xvfb xauth fonts-dejavu-core
+      - name: Run the same shortcut test before and after
+        working-directory: Devkit/gpui
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD^ HEAD -- .
+          git diff --check HEAD~2 HEAD^
+          git log --oneline -3
+          rustup show active-toolchain
+          cargo --version
+          test "$(git rev-parse HEAD^)" = "a48fc35bf6d1b217f3bf1d8b6b0e3533d7016444"
+          test "$(git rev-parse HEAD~2)" = "7fa8e67f29d9fa65fdb8f21eb1623cc69e7c036e"
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('src/desktop/window.rs')
+          src=p.read_text()
+          change='.iter().chain(&NAMED[39..49]).copied()'
+          assert src.count(change)==1
+          p.write_text(src.replace(change,'.iter().copied()'))
+          PY
+          git diff HEAD~2 -- src/desktop/window.rs
+          function check() {
+            local log="$1.log"
+            shift
+            local args=(cargo test --locked --lib --features capture "$@" -- --test-threads=1)
+            if [[ "$RUNNER_OS" == Linux ]]; then args=(xvfb-run -a "${args[@]}"); fi
+            local status=0
+            "${args[@]}" >"$log" 2>&1 || status=$?
+            tail -30 "$log"
+            return "$status"
+          }
+          rc=0
+          check original desktop::window::tests::control_signs_reach_the_screen_once || rc=$?
+          git restore --source=HEAD^ -- src/desktop/window.rs
+          git diff --exit-code HEAD^ -- .
+          check candidate desktop::window::tests::control_
+          grep -F 'control_signs_reach_the_screen_once ... ok' candidate.log
+          test "$rc" -ne 0
+          grep -E 'control_signs_reach_the_screen_once.*FAILED' original.log
+          grep -F 'assertion ' original.log
+      - name: Window tests
+        working-directory: Devkit/gpui
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a cargo test --locked --lib --features capture desktop::window::tests:: -- --test-threads=1 | tee window-tests.log
+          else
+            cargo test --locked --lib --features capture desktop::window::tests:: -- --test-threads=1 | tee window-tests.log
+          fi
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keyboard-${{ matrix.os }}
+          retention-days: 1
+          path: Devkit/gpui/*.log
+
