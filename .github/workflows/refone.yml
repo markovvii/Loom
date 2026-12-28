@@ -1,0 +1,60 @@
+name: Isolate the paging change in one executable per platform
+on:
+  push:
+    branches: [codex/qa28-isolate-final]
+permissions:
+  contents: read
+env:
+  ENGINE: 23d8e5b6328c5ebeaa346178e21b3aa32dd54fc5
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '4'
+jobs:
+  opening:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 75
+    steps:
+      - name: Keep source and patch line endings consistent
+        shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - name: Select the control and candidate within one optimized executable
+        shell: bash
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$ENGINE"
+          echo 'c8f1b065a16e881d1f4137b2f2a8721e67c2dbd2cd63164d7de3a1cff8162566  ../checks/indexed.patch' | sha256sum --check
+          cp ../checks/isolatedM2.rs rust/runtime/examples/first_show.rs
+          rustc -Vv; uname -a
+          suffix=''
+          if [[ $RUNNER_OS = Windows ]];then suffix=.exe;fi
+          python -B ../checks/isolate.py
+          cargo build --manifest-path rust/Cargo.toml --release --example first_show -p loom-runtime --locked --offline
+          cp "rust/target/release/examples/first_show$suffix" "../both$suffix"
+          cd ..
+          sha256sum "both$suffix"
+          mkdir -p report
+          python -Bu checks/verify.py "$suffix"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: isolated-load-${{ matrix.system }}
+          path: report
+          retention-days: 5
