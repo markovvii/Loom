@@ -1,0 +1,36 @@
+diff --git a/rust/bridge/src/mac_display/mod.rs b/rust/bridge/src/mac_display/mod.rs
+--- a/rust/bridge/src/mac_display/mod.rs
++++ b/rust/bridge/src/mac_display/mod.rs
+@@ -3737,6 +3750,32 @@ fn an_outside_shimmer_has_one_square_band_and_a_separate_corner_path() {
+     assert!(crate::free(page));
+ }
+ 
++#[test]
++fn the_media_view_knows_its_own_opacity_and_what_the_display_shows() {
++    use crate::page::motion_tests::test_page;
++    for clip in ["", ".clip()"] {
++        let page = test_page(&format!(r#"
++            ScrollView {{
++                List(spacing: 0) {{
++                    for i in range(20) key i {{
++                        ZStack {{
++                            Media("badge").frame(width: 16, height: 16).opacity(0.5)
++                        }}.frame(height: 32).fillWidth(){clip}.opacity(0.25)
++                    }}.rowHeight(32)
++                }}
++            }}
++        "#));
++        let mut presenter = Presenter::default();
++        let tree = with_page_snapshot(page, |s| presenter.collect(s, 2., &mut None)).flatten().unwrap();
++        let mut media = tree.nodes.iter().map(|(_, node)| &node.style).filter(|style| style.kind == 11).peekable();
++        assert!(media.peek().is_some());
++        for style in media {
++            assert_eq!(style.args[..2], [0.5, 0.125], "{clip}");
++        }
++        assert!(crate::free(page));
++    }
++}
++
+ #[test]
+ fn animated_media_meters_draw_their_own_progress_without_a_host_control() {
+     use crate::page::{Output, host::tests::hosted_document, motion_tests, step};

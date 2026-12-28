@@ -1,0 +1,69 @@
+name: Mac media in a lazy list respects both levels of opacity
+on:
+  push:
+    branches: [codex/qa28-badge-opacity-on-rust]
+permissions:
+  contents: read
+env:
+  REF: 46fca1daa682f2e757f8ebd4ebcd397ac1076a2d
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Measure what rust hands to a native media view
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo 'd29a0dcbb7826ebf16eebf2742c52320dcf588923fdc6a323d0293924baec4ac  ../checks/display-rust.patch
+          0837507cb3273ec8d99dcff6f1c312956011f1efc0dce488364a1c80b8953160  ../checks/display-test.patch' | sha256sum --check
+          git apply ../checks/display-test.patch
+          for variant in before after;do
+            log="../$variant.txt"
+            status=0
+            (cd rust; cargo test --offline --locked --lib -p loom-bridge mac_display::) > "$log" 2>&1 || status=$?
+            grep -E 'error|^test result:|FAILED|left:|right:|the_media_view_knows' "$log" |tail -18
+            test "$status" = 0 || test "$status" = 101
+            grep -q '^test result:' "$log" || { tail -32 "$log";exit 1; }
+            awk '/^test .* \.\.\. FAILED/ { print $2 }' "$log" | sort > "../$variant-fail"
+            if test "$variant" = before;then
+              git apply --reverse ../checks/display-test.patch
+              git diff --exit-code HEAD
+              git apply ../checks/display-rust.patch
+              git diff --check
+              git diff |bash scripts/unsafe-diff.sh -
+            fi
+          done
+          grep -F 'the_media_view_knows_its_own_opacity' ../before-fail
+          grep -Fv 'the_media_view_knows_its_own_opacity' ../before-fail > ../expected || true
+          diff -u ../expected ../after-fail
+          cd rust
+          cargo test --offline --locked --lib -p loom-bridge --release -- the_media_view_knows_its_own_opacity

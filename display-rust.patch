@@ -1,0 +1,57 @@
+diff --git a/rust/bridge/src/mac_display/mod.rs b/rust/bridge/src/mac_display/mod.rs
+index 56c4aeebe..6779c9d92 100644
+--- a/rust/bridge/src/mac_display/mod.rs
++++ b/rust/bridge/src/mac_display/mod.rs
+@@ -2905,6 +2905,19 @@ impl Presenter {
+                 }
+                 (style.frame[0], style.frame[1]) = (x, y);
+             }
++            if style.kind == 11 {
++                // A native media view sits beside the display tree. Its layer never inherits the group opacity.
++                style.args[0] = s.layout.paint(cmd.element).opacity;
++                style.args[1] = groups.iter().rev().map(|&(_, at, _)| {
++                    let parent = &tree.nodes[at].1.style;
++                    match parent.kind {
++                        5 => parent.args[0],
++                        4 if parent.flags & (16 | 64) == 64 => parent.args[5],
++                        6 if parent.flags & 64 != 0 => parent.color[3],
++                        _ => 1.,
++                    }
++                }).product();
++            }
+             let is_finite = |values: &[f64]| !values.iter().fold(false, |bad, v| bad | !v.is_finite());
+             if !(is_finite(&style.frame) && is_finite(&style.args) && is_finite(&style.radii) && is_finite(&style.color) && is_finite(&node.operands)) {
+                 return None;
+@@ -3737,6 +3750,32 @@ fn an_outside_shimmer_has_one_square_band_and_a_separate_corner_path() {
+     assert!(crate::free(page));
+ }
+ 
++#[test]
++fn the_media_view_knows_its_own_opacity_and_what_the_display_shows() {
++    use crate::page::motion_tests::test_page;
++    for clip in ["", ".clip()"] {
++        let page = test_page(&format!(r#"
++            ScrollView {{
++                List(spacing: 0) {{
++                    for i in range(20) key i {{
++                        ZStack {{
++                            Media("badge").frame(width: 16, height: 16).opacity(0.5)
++                        }}.frame(height: 32).fillWidth(){clip}.opacity(0.25)
++                    }}.rowHeight(32)
++                }}
++            }}
++        "#));
++        let mut presenter = Presenter::default();
++        let tree = with_page_snapshot(page, |s| presenter.collect(s, 2., &mut None)).flatten().unwrap();
++        let mut media = tree.nodes.iter().map(|(_, node)| &node.style).filter(|style| style.kind == 11).peekable();
++        assert!(media.peek().is_some());
++        for style in media {
++            assert_eq!(style.args[..2], [0.5, 0.125], "{clip}");
++        }
++        assert!(crate::free(page));
++    }
++}
++
+ #[test]
+ fn animated_media_meters_draw_their_own_progress_without_a_host_control() {
+     use crate::page::{Output, host::tests::hosted_document, motion_tests, step};
