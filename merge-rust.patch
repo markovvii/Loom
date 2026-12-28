@@ -1,0 +1,234 @@
+diff --git a/rust/bridge/PAGE.md b/rust/bridge/PAGE.md
+index 40af2d4e0..85f8cc534 100644
+--- a/rust/bridge/PAGE.md
++++ b/rust/bridge/PAGE.md
+@@ -100,7 +100,7 @@ A renderer in Rust reads the text inside a field with NativePage::field_speech,
+ 
+ A renderer in Rust opens the menu of a right click in a text field in two steps. Page::edit_offer takes the field, its edit and, over a misspelled word, the correction. It gives the commands in their order, with the titles from the page's table, otherwise English, and tells which of them work: a secure or secret field has no Cut and Copy, a code field only Paste. NativePage::open_edit_menu measures the titles and shows the menu at the click. For a field in a hosted page the offer comes from that page and the menu opens on the outermost one. The menu is drawn over the page, grows from the click, fades when it closes and closes when the window becomes too small for it. While Page::edit_menus().open() has a menu, the host gives it the pointer (point_at, press, release), the keys (key) and typed letters (type_text), and none of them to the page. A release or a key that chooses a row returns its command, and the host carries it out. The rows with their titles, rectangles and state are what a screen reader is told.
+ 
+-loom_page_told gives a host that draws a page but keeps its handlers the rows as a screen reader hears them, without surface flag 8. It takes the page id, whether sensitive texts are read, and the visible area in page coordinates. The answer is an LPI1 list with one list for each row: the persistent identity, the part (the index of a segment, and their count for the group around them), the role in the numbers of Swift's Access.Role, what can be done with it in the bits above, whether it is enabled, whether it is on and whether it is selected (both null when that means nothing), the drawn rectangle as x, y, width and height, [value, low, high] or an empty list, the label, the value, the help and the names of its actions. A single link appends its destination. An otherwise silent media slot gives the host six fields in reading order. The name and busy flag precede the visible x, y, width and height. The host inserts the matching child’s rows there and disables their actions while busy. The rectangle is cut as the page cuts the view. It is refused while the page has something that only the host tells: a field, a scroll bar, a link in a part of a text or an action inside a text. loom_page_told_place gives the document's node in the upper half and the number of the view among the views of that node in the lower half, for the host to find its own view and run its handler. loom_page_follow_told then does in the page what the host's handler can't: it shows the segment with that index, or, for a named action, takes the step of a chart or moves the row.
++loom_page_told gives a host that draws a page but keeps its handlers the rows as a screen reader hears them, without surface flag 8. It takes the page id, whether sensitive texts are read, and the visible area in page coordinates. The answer is an LPI1 list with one list for each row: the persistent identity, the part (the index of a segment, and their count for the group around them), the role in the numbers of Swift's Access.Role, what can be done with it in the bits above, whether it is enabled, whether it is on and whether it is selected (both null when that means nothing), the drawn rectangle as x, y, width and height, [value, low, high] or an empty list, the label, the value, the help and the names of its actions. A single link appends its destination. A scroll bar (Swift role 20, part 4294967295) gives its position between 0 and 100. It appends the size of one page in percent and a Boolean that is true for a horizontal bar. The host sends turnScrollBar with the row identity, "increment", "decrement" or a target percentage, and the current time in seconds. The page checks the current row and uses the same scroll action as a window with surface flag 8. An otherwise silent media slot gives the host six fields in reading order. The name and busy flag precede the visible x, y, width and height. The host inserts the matching child’s rows there and disables their actions while busy. The rectangle is cut as the page cuts the view. It is refused while the page has something that only the host tells: a field, a link in a part of a text or an action inside a text. loom_page_told_place gives the document's node in the upper half and the number of the view among the views of that node in the lower half, for the host to find its own view and run its handler. loom_page_follow_told then does in the page what the host's handler can't: it shows the segment with that index, or, for a named action, takes the step of a chart or moves the row.
+ 
+ loom_page_speech returns what a screen reader says by itself after these rows: LPA1, a counted array of a u32 number and a text, and a presence byte with the binary64 time at which this changes again. Each entry is told as a text of the page's root element that can do nothing, and its number is unique on the page. Ask once for every frame that is told to the screen reader, with the number of that frame, its time in seconds and whether the place that shows the page is kept from the screen reader. When part of the page is under a visible .busy() for a quarter of a second, the entry is the translation of VoiceOver.Common.Loading, and when that ends VoiceOver.Common.Done for two seconds, except on a covered page. A page that missed a frame number begins anew. loom_page_announce adds a text of the app, told for two seconds from the next call on, the last eight of them. Without surface flag 8 there is nothing to say and these texts are dropped.
+ 
+diff --git a/rust/bridge/src/page/frame.rs b/rust/bridge/src/page/frame.rs
+index 71fca5aa5..c60edbfaf 100644
+--- a/rust/bridge/src/page/frame.rs
++++ b/rust/bridge/src/page/frame.rs
+@@ -330,7 +330,7 @@ pub(super) fn told(rows: &[loom_runtime::access::Told], instances: &[loom_runtim
+             numbers(&mut w, &frame)?;
+             continue;
+         }
+-        w.count(16 + usize::from(row.link.is_some()))?;
++        w.count(if row.scroll.is_some() { 18 } else { 16 + usize::from(row.link.is_some()) })?;
+         let identity = instances.get(row.instance as usize)?.identity.0 as i64;
+         for number in [identity, row.part.into(), row.role as i64, row.allowed.0.into()] {
+             w.byte(3)?;
+@@ -353,7 +353,10 @@ pub(super) fn told(rows: &[loom_runtime::access::Told], instances: &[loom_runtim
+             w.byte(5)?;
+             w.string(name)?;
+         }
+-        if let Some(link) = &row.link {
++        if let Some((jump, horizontal)) = row.scroll {
++            numbers(&mut w, &[jump])?;
++            w.byte(1 + u8::from(horizontal))?;
++        } else if let Some(link) = &row.link {
+             w.byte(5)?;
+             w.string(link)?;
+         }
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index c4796aa29..dd69e21e0 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -1121,6 +1121,10 @@ mod tests {
+             end.push(1);
+             assert!(bytes.ends_with(&end), "{:?}", &bytes[bytes.len() - end.len()..]);
+             assert!(crate::free(answer.id));
++            let rows = told(id, false).unwrap();
++            assert_eq!(rows.len(), 1);
++            assert_eq!(rows[0][11], format!("{:?}", Input::List(&[Input::Double(percent), Input::Double(0.), Input::Double(100.)])));
++            assert_eq!(rows[0][16..], ["44", "Bool(true)"]);
+             crate::with_page_snapshot(id, |s| {
+                 assert_eq!(s.access.len(), 1);
+                 let position = s.access[0].scroll_bar(s.layout).unwrap();
+@@ -1255,13 +1259,53 @@ mod tests {
+             assert_eq!([false, true].map(|reads| told(id, reads).unwrap().len()), [plain, sensitive], "{source}");
+             assert!(crate::free(id));
+         }
+-        for source in ["state name = \"\"\nTextField(\"Name\", text: $name)", "ScrollView { Rect().frame(width: 200, height: 1000) }.fillWidth().fillHeight()"] {
++        for source in ["state name = \"\"\nTextField(\"Name\", text: $name)", "state name = \"\"\nScrollView { TextField(\"Name\", text: $name).frame(height: 1000) }.fillWidth().fillHeight()"] {
+             let id = hosted(source);
+             assert_eq!(told(id, false), None, "{source}");
+             assert!(crate::free(id));
+         }
+     }
+ 
++    #[test]
++    fn a_named_action_still_finds_the_button_beside_its_scroll_bar() {
++        let id = hosted(r#"state rows = ["One", "Two"]
++            VStack(spacing: 0) {
++                for row in rows key row {
++                    ScrollView { Rect().frame(width: 100, height: 600) }.frame(width: 100, height: 50)
++                        .onTap { emit("open", row) }.accessibilityLabel(row)
++                }.onMove { rows = ["Two", "One"] }
++            }"#);
++        let rows = told(id, false).unwrap();
++        let bar = rows.iter().find(|row| row[2] == "Int(20)").unwrap_or_else(|| panic!("{rows:?}"));
++        assert!(rows.iter().any(|row| row[0] == bar[0] && row[1] != bar[1]), "{rows:?}");
++        let identity = bar[0].strip_prefix("Int(").unwrap().strip_suffix(')').unwrap().parse::<i64>().unwrap() as u64;
++        assert_eq!(crate::page::follow_told(id, identity, None, Some(0)), Some(true));
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn a_hosted_scroll_area_has_its_own_reader_part_and_page_step() {
++        let id = hosted("ScrollView { Rect().frame(width: 200, height: 1000) }.fillWidth().fillHeight()");
++        let rows = told(id, false).unwrap();
++        assert_eq!(rows.len(), 1);
++        assert_eq!(rows[0][1..3], ["Int(4294967295)", "Int(20)"]);
++        assert_eq!(rows[0][16..], ["87.69", "Bool(false)"]);
++        let identity = crate::with_page_snapshot(id, |s| s.session.instances()[0].identity.0 as i64).unwrap();
++        assert_eq!(rows[0][0], format!("Int({identity})"));
++        let turn = |target| crate::page::queries::query(id, &[Input::Text("turnScrollBar"), Input::Int(identity), target, Input::Double(10.)]);
++        assert!(turn(Input::Text("increment")).is_some());
++        assert_eq!(crate::with_page_snapshot(id, |s| s.seconds), Some(10.));
++        assert!(turn(Input::Double(50.)).is_some());
++        assert!(turn(Input::Double(f64::NAN)).is_none());
++        assert!(crate::page::queries::query(id, &[Input::Text("turnScrollBar"), Input::Int(-1), Input::Text("decrement"), Input::Double(11.)]).is_none());
++        assert!(crate::free(id));
++
++        let id = hosted("ScrollView { Rect().frame(width: 200, height: 1000) }.fillWidth().fillHeight().disabled(true)");
++        let identity = crate::with_page_snapshot(id, |s| s.session.instances()[0].identity.0 as i64).unwrap();
++        assert!(crate::page::queries::query(id, &[Input::Text("turnScrollBar"), Input::Int(identity), Input::Text("increment"), Input::Double(11.)]).is_none());
++        assert!(crate::free(id));
++    }
++
+     #[test]
+     fn hosted_presses_on_layers_and_fields_match_the_swift_recordings() {
+         let document = include_str!("../../../runtime/tests/fixtures/press-layers.txt");
+diff --git a/rust/bridge/src/page/queries.rs b/rust/bridge/src/page/queries.rs
+index 796560713..66d562446 100644
+--- a/rust/bridge/src/page/queries.rs
++++ b/rust/bridge/src/page/queries.rs
+@@ -375,6 +375,16 @@ fn answer(handle: &PageHandle, request: &[Input<'_>]) -> Option<Vec<u8>> {
+                 w.value(session.values(), spec, 0)?;
+             }
+         }
++        [Input::Text("turnScrollBar"), Input::Int(id), target, now] => {
++            use loom_runtime::page::AccessAction;
++            let action = match target {
++                Input::Text("increment") => AccessAction::Increment,
++                Input::Text("decrement") => AccessAction::Decrement,
++                value => AccessAction::ScrollTo(number(value).filter(|v| v.is_finite())?),
++            };
++            if !page.turn_told(id as u64, action, number(now)?, &mut live.metrics).ok()? { return None }
++            w.byte(1)?;
++        }
+         [Input::Text("positionPins"), Input::List(entries)] => {
+             let pins = entries.iter().map(|&entry| {
+                 let Input::List(&[Input::Int(id), shift]) = entry else { return None };
+diff --git a/rust/runtime/src/access/told.rs b/rust/runtime/src/access/told.rs
+index 7a2867817..ca6199bc2 100644
+--- a/rust/runtime/src/access/told.rs
++++ b/rust/runtime/src/access/told.rs
+@@ -40,6 +40,7 @@ pub enum ToldRole {
+     MenuItem,
+     TabGroup,
+     Toggle = 19,
++    ScrollBar,
+ }
+ 
+ #[derive(Clone, Debug, Default, PartialEq)]
+@@ -57,6 +58,7 @@ pub struct Told {
+     pub on: Option<bool>,
+     pub is_selected: Option<bool>,
+     pub range: Option<[f64; 3]>,
++    pub scroll: Option<(f64, bool)>,
+     pub allowed: Allowed,
+     pub actions: Vec<String>,
+ }
+@@ -170,8 +172,9 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
+             Role::MenuItem => ToldRole::MenuItem,
+             Role::TabGroup => ToldRole::TabGroup,
+             Role::RadioGroup => ToldRole::RadioGroup,
++            Role::ScrollBar => ToldRole::ScrollBar,
+             Role::TextField if kind == Kind::KeyEntry => ToldRole::Field,
+-            Role::TextField | Role::ScrollBar | Role::CodeField | Role::TimePicker | Role::Tokens => return Ok(None),
++            Role::TextField | Role::CodeField | Role::TimePicker | Role::Tokens => return Ok(None),
+         }))
+     }
+ 
+@@ -233,7 +236,6 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
+                 return Ok(true);
+             }
+         }
+-        let selected = self.value(instance, key::SELECTED)?;
+         let mut row = Told {
+             instance,
+             role,
+@@ -244,12 +246,19 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
+             link: node.link.clone(),
+             is_enabled: node.enabled,
+             on: node.on,
+-            is_selected: if selected == Value::Null { None } else { Some(self.session.values().truth(selected)?) },
+-            range: self.range(node, kind)?,
+             allowed: allowed(self.session, node)?,
+-            actions: offered_actions(self.session, self.layout, instance)?.into_iter().map(|action| action.name).collect(),
+             ..Told::default()
+         };
++        if let Some(position) = node.scroll_bar(self.layout) {
++            row.part = u32::MAX;
++            row.range = node.number.map(|value| [value, 0., 100.]);
++            row.scroll = Some((position.page_percent(), position.horizontal));
++        } else {
++            let selected = self.value(instance, key::SELECTED)?;
++            row.is_selected = if selected == Value::Null { None } else { Some(self.session.values().truth(selected)?) };
++            row.range = self.range(node, kind)?;
++            row.actions = offered_actions(self.session, self.layout, instance)?.into_iter().map(|action| action.name).collect();
++        }
+         if role == ToldRole::Text && !row.value.is_empty() {
+             let value = std::mem::take(&mut row.value);
+             if row.label.is_empty() {
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index 6b0cbf8da..261071138 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -811,7 +811,9 @@ impl<'doc> Page<'doc> {
+     pub fn follow_told(&mut self, identity: u64, part: Option<u32>, name: Option<u32>, host: &mut (impl TextHost + AccessHost)) -> Result<bool> {
+         self.sync_controls()?;
+         let nodes = self.access_rows(host, true)?;
+-        let is_told = |node: &AccessNode| self.session.instances()[node.instance as usize].identity.0 == identity;
++        let is_told = |node: &AccessNode| {
++            node.role != access::Role::ScrollBar && self.session.instances()[node.instance as usize].identity.0 == identity
++        };
+         let Some(row) = nodes.iter().position(is_told) else { return Ok(false) };
+         let action = match (part, name) {
+             (Some(part), _) if self.layout.has_segment(nodes[row].element, part as usize) => AccessAction::Reveal(Some(part)),
+@@ -824,9 +826,27 @@ impl<'doc> Page<'doc> {
+             }
+             _ => return Ok(false),
+         };
++        self.act_on_told(nodes, row, action, self.surface.now, host)
++    }
++
++    pub fn turn_told(&mut self, identity: u64, action: AccessAction, now: f64, host: &mut (impl TextHost + AccessHost)) -> Result<bool> {
++        if !now.is_finite() || !matches!(action, AccessAction::Increment | AccessAction::Decrement | AccessAction::ScrollTo(_)) {
++            return Ok(false);
++        }
++        self.sync_controls()?;
++        let nodes = self.access_rows(host, true)?;
++        let Some(row) = nodes.iter().position(|node| {
++            node.role == access::Role::ScrollBar && self.session.instances()[node.instance as usize].identity.0 == identity
++        }) else { return Ok(false) };
++        self.act_on_told(nodes, row, action, now, host)
++    }
++
++    fn act_on_told(&mut self, nodes: Vec<AccessNode>, row: usize, action: AccessAction, now: f64, host: &mut (impl TextHost + AccessHost)) -> Result<bool> {
+         let kept = std::mem::replace(&mut self.access, nodes);
++        let previous = std::mem::replace(&mut self.surface.now, now);
+         let follows = self.accessibility_action(self.revision, row as u32, action, Tap::default(), host);
+         if !matches!(follows, Ok(true)) {
++            self.surface.now = previous;
+             self.access = kept;
+         }
+         follows

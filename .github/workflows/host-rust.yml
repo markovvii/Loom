@@ -1,0 +1,84 @@
+name: Compare the original and modified scroll bridge suites on both systems
+on:
+  push:
+    branches: [codex/qa28-upstream-scroll]
+permissions:
+  contents: read
+env:
+  REF: fb41d21834e05b01bfde3c8d78105719b57a112c
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Confirm the new reader check catches the missing scroll bar row
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo 'd51d3260f6fef8e27b15d3fa378917df7f42b92924ebe5b7fa216061bdce4f60  ../checks/merge-rust.patch' | sha256sum --check
+          git diff --exit-code HEAD
+          (cd rust && cargo test --locked --offline -p loom-bridge --lib) > ../reference.log 2>&1 || { grep -E 'test result:|error:|FAILED|left:|right:' ../reference.log | tail -25; grep -Fxq 'test mac_display::slide_tests::a_grid_and_its_raised_heading_slide_without_repainting ... FAILED' ../reference.log; grep -Fq '1 failed;' ../reference.log; }
+          grep -E 'test result:|FAILED|left: |right: ' ../reference.log > ../before.txt
+          cat ../before.txt
+          git apply --check --index ../checks/merge-rust.patch
+          git apply --index --include='rust/bridge/src/page/interaction.rs' ../checks/merge-rust.patch
+          git diff --cached --stat
+          cd rust
+          rc=0
+          cargo test --offline --locked -p loom-bridge --lib a_hosted_scroll_area_has_its_own_reader_part_and_page_step > ../old.log 2>&1 || rc=$?
+          tail -20 ../old.log
+          test "$rc" = 101
+          grep -F 'Option::unwrap()' ../old.log
+          grep -F '1 failed' ../old.log
+      - name: Check both scroll axes through the runtime and bridge
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          git apply --reverse --index --include='rust/bridge/src/page/interaction.rs' ../checks/merge-rust.patch
+          git diff --exit-code HEAD
+          git apply ../checks/merge-rust.patch
+          git diff --check
+          git diff |bash scripts/unsafe-diff.sh -
+          git diff --shortstat -- '*.swift'
+          cd rust
+          rc=0
+          cargo test --locked --offline -p loom-bridge --lib > ../../patched.log 2>&1 || rc=$?
+          grep -E 'test result:|FAILED|left: |right: ' ../../patched.log |tee ../../after.txt
+          if test "$rc" != "0"; then
+            test "$rc" = 101
+            diff -u <(grep -v 'test result:' ../../before.txt) <(grep -v 'test result:' ../../after.txt)
+            grep -q '1 failed;' ../../after.txt
+            echo "::warning::Both versions fail the existing slide count test, see the two results above."
+          fi
+          cargo test --locked --offline -p loom-bridge --lib page::interaction::tests::
+          cargo test --locked --offline -p loom-runtime --test access
+          cargo test --locked --offline -p loom-runtime --lib access::
+          cargo test --locked --offline -p loom-bridge --release --lib page::interaction::tests::
