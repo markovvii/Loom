@@ -1,0 +1,77 @@
+name: Measure native media opacity in a lazy list and on an ordinary Mac page
+on:
+  push:
+    branches: [codex/qa28-list-opacity-isolated]
+permissions:
+  contents: read
+env:
+  SOURCE: f590d67549609e34bf0c64f3a7da11fcf34e6414
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Prepare the diagnostic package outside the checkout
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(uname -m)" = x86_64
+          swift --version
+          xcodebuild -version
+          rustup default stable
+          cargo --version
+          mkdir "$RUNNER_TEMP/qa-engine" "$RUNNER_TEMP/opacity"
+          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/qa-engine"
+          cd "$RUNNER_TEMP/qa-engine"
+          bash "$GITHUB_WORKSPACE/checks/isolate.sh"
+          swift package describe --type json > "$RUNNER_TEMP/opacity/package.json"
+          bash Scripts/build-rust.sh
+          bash Scripts/build-rust.sh --check
+      - name: Run both original controls and four probes on stock and own.patch
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qa-engine"
+          out="$RUNNER_TEMP/opacity"
+          export LOOM_RUST_LIBRARY="$PWD/rust/target/release" LOOM_PHYSICS_LIBRARY="$PWD/rust/target/release"
+          for mode in before after; do
+            if test "$mode" = after; then
+              git apply --no-index --whitespace=error "$GITHUB_WORKSPACE/checks/own.patch"
+            fi
+            log="$out/$mode.log"
+            status=0
+            swift test -j 4 -Xswiftc -gnone -Xswiftc -target -Xswiftc x86_64-apple-macosx14.0 \
+              --filter RustPageChangeTests > "$log" 2>&1 || status=$?
+            echo "$status" > "$out/$mode.status"
+            echo "$mode exit $status"
+            grep -Ei 'error:|QA-LIST rows=|Test Case .* (passed|failed)' "$log" | cut -c1-300 | tail -90 || true
+            tail -6 "$log"
+          done
+          for mode in before after; do
+            log="$out/$mode.log"
+            test "$(grep -Ec 'Test Case .* (passed|failed)' "$log")" = 6
+            test "$(grep -c 'QA-LIST rows=' "$log")" = 24
+            grep -Eq 'Test Case .*testConditionalMediaOnlyNeedsAHostWhenItsRustRowAppears.*passed' "$log"
+            grep -Eq 'Test Case .*testAViewOfTheAppTakesItsOwnOpacityOnceAsInSwift.*passed' "$log"
+          done
+          grep -Eq 'Test Case .*testQAListOpacityOwn.*passed' "$out/after.log"
+          exit "$(cat "$out/after.status")"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: isolated-list-opacity
+          path: ${{ runner.temp }}/opacity/
+          if-no-files-found: warn
+          retention-days: 4
