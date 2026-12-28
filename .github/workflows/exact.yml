@@ -1,0 +1,104 @@
+name: Select whole words while dragging with the second press
+on:
+  push:
+    branches: [codex/qa28-select-edited-word]
+permissions:
+  contents: read
+env:
+  REF: a58cc40bf7bd9642dadfcc2fb3b6216a61159be5
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Reproduce loss of the selection through the unmodified host
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          cargo --version
+          echo '0256c85e89ec6147e5b16aff1ef2fcfc41e809df4e85df23ef0da114bd2ad9c6  ../checks/actual.patch'|sha256sum --check
+          git apply --check ../checks/actual.patch
+          git diff --exit-code HEAD
+          cd rust
+          for label in before after; do
+            if test "$label" = after;then (cd ..;git apply ../checks/actual.patch);fi
+            status=0
+            cargo test --offline --locked -p loom-bridge --lib --quiet > "../$label.log" 2>&1 || status=$?
+            test "$status" = 0 || test "$status" = 101
+            grep 'test result:' "../$label.log"
+            grep -E ' --- FAILED' "../$label.log" |sort > "../$label.fail" || :
+            cat "../$label.fail"
+          done
+          diff -u ../before.fail ../after.fail
+          cd ..
+          git apply --reverse ../checks/actual.patch
+          git diff --exit-code HEAD
+          git apply --index ../checks/unittests.patch
+          git diff --cached --stat
+          cd rust
+          rc=0
+          cargo test --offline --locked -p loom-bridge --lib a_press_a_drag_and_shift_select_the_text_of_a_field > ../red.log 2>&1 || rc=$?
+          tail -32 ../red.log
+          test "$rc" = 101
+          grep -F 'right: (0, 31)' ../red.log
+          grep -F '1 failed' ../red.log
+          status=0
+          cargo test --offline --locked -p loom-runtime --lib holding_the_second_press_extends_the_selection_by_word_in_both_directions > ../editor.log 2>&1 || status=$?
+          tail -20 ../editor.log
+          test "$status" = 101
+          grep -F '1 failed' ../editor.log
+          grep -F 'right: Some("two")' ../editor.log
+          status=0
+          cargo test --offline --locked -p loom-runtime --lib dragging_after_an_edit_selects_the_union_of_the_pressed_and_current_words > ../edited.log 2>&1 || status=$?
+          tail -18 ../edited.log
+          test "$status" = 101
+          grep -F 'right: (7, 0)' ../edited.log
+      - name: Test the editor through the bridge in debug and release
+        if: success()
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          git apply --reverse --index ../checks/unittests.patch
+          git diff --exit-code HEAD
+          git apply ../checks/actual.patch
+          git diff --check
+          git diff --stat
+          git diff |bash scripts/unsafe-diff.sh -
+          cd rust
+          cargo test --locked --offline -p loom-bridge --lib 'page::interaction::'
+          cargo test --locked --offline -p loom-bridge --release --lib a_press_a_drag_and_shift_select_the_text_of_a_field
+      - name: Run all runtime tests in the same checkout
+        if: success()
+        working-directory: engine/rust
+        run: cargo test --locked --offline -p loom-runtime --no-fail-fast --quiet
+      - name: Typing comparisons with Swift
+        if: success()
+        working-directory: engine/rust
+        run: cargo test --locked --offline -p loom-tools --test typing

@@ -1,0 +1,59 @@
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index 345114110..1ff5a4fb6 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -1160,7 +1160,10 @@ mod tests {
+         assert_eq!(send(2.2, &release), (5, 9));
+         assert_eq!(send(3., &press(30., 2, false)), (0, 10));
+         assert_eq!(send(3.1, &pull(90.)), (0, 10));
++        assert_eq!(send(3.12, &pull(110.)), (0, 31));
++        assert_eq!(send(3.15, &pull(90.)), (0, 10));
+         assert_eq!(send(3.2, &release), (0, 10));
++        assert_eq!(send(3.3, &pull(110.)), (0, 10));
+         assert_eq!(send(4., &press(30., 3, false)), (0, 31));
+         assert_eq!(send(4.1, &pull(50.)), (0, 31));
+         assert_eq!(send(4.2, &release), (0, 31));
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index 10f81f814..980c199a3 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -472,6 +472,39 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn holding_the_second_press_extends_the_selection_by_word_in_both_directions() {
++        for system in [System::Linux, System::Windows] {
++            let mut field = Typing::new(InstanceId(1), "one two three four", false, 0, system);
++            field.drag.press(None, true, 1.);
++            let mut apply = |input| field.apply(&AsciiCharacters, &Rows::default(), system, input).unwrap();
++            apply(Typed::Caret { offset: 5, clicks: 2 });
++            let copy = Typed::Key { code: 8, letter: Some("c"), flags: COMMAND };
++            for (offset, selected) in [(5, "two"), (9, "two three"), (6, "two"), (1, "one two"), (17, "two three four")] {
++                apply(Typed::Reach(offset));
++                assert_eq!(apply(copy).copied.as_deref(), Some(selected));
++            }
++            field.drag.release();
++            field.apply(&AsciiCharacters, &Rows::default(), system, Typed::Text("X")).unwrap();
++            assert_eq!(field.editor.edit.text(), "one X");
++        }
++    }
++
++    #[test]
++    fn dragging_after_an_edit_selects_the_union_of_the_pressed_and_current_words() {
++        for system in [System::Linux, System::Windows] {
++            for (press, text, reach, expected) in [(3, "X", 4, (7, 0)), (1, "x y", 0, (0, 3))] {
++                let mut field = Typing::new(InstanceId(1), "one two", false, 0, system);
++                field.drag.press(None, true, 1.);
++                for input in [Typed::Caret { offset: press, clicks: 2 }, Typed::Text(text), Typed::Reach(reach)] {
++                    field.apply(&AsciiCharacters, &Rows::default(), system, input).unwrap();
++                }
++                let edit = &field.editor.edit;
++                assert_eq!((edit.anchor(), edit.caret()), expected);
++            }
++        }
++    }
++
+     #[test]
+     fn holding_the_third_press_extends_the_selection_by_paragraph_in_both_directions() {
+         for system in [System::Linux, System::Windows] {
