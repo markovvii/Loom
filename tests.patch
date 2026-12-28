@@ -1,0 +1,30 @@
+diff --git a/Devkit/desktop/Tests/ime/check.py b/Devkit/desktop/Tests/ime/check.py
+index 3f18f1d4f..af30d3481 100644
+--- a/Devkit/desktop/Tests/ime/check.py
++++ b/Devkit/desktop/Tests/ime/check.py
+@@ -133,6 +133,25 @@ def replay(app):
+         blurred = [match[2] for match in last if match[1] == "1"][-1] == '"かな"' and last[-1].group(2, 4) == ("secure", "2")
+         failed |= not blurred
+         print("same" if blurred else "DIFFERENT", "blur and secure field")
++        form = pathlib.Path(work, "form.loom")
++        form.write_text('''state word = "ab"
++state digits = "12"
++VStack(spacing: 0) {
++    TextField(text: $word).limit(3).fillWidth().frame(height: 64)
++    TextField(text: $digits).allow("[0-9]").fillWidth()
++    TextField("Other")
++    Spacer()
++}
++''', encoding="utf-8")
++        steps = ["--click", "200,32", "--key", "end", "--preedit", "zhong", "--key", "tab",
++                 "--preedit", "3", "--key", "shift-tab", "--key", "tab"]
++        fields = draw(steps, 1, form)
++        marked = [m.group(2, 5) for m in fields if m[5] != "none"]
++        saved = (('"abzhong"', "2..7") in marked and ('"3"', "0..1") in marked
++                 and any(m.group(2, 3, 4, 5) == ('"abz"', "0", "3", "none") for m in fields)
++                 and fields[-1].group(2, 3, 4, 5) == ('"3"', "0", "1", "none"))
++        failed |= not saved
++        print("same" if saved else "DIFFERENT", "Tab and Shift-Tab during preedit", [m.group(2, 3, 4, 5) for m in fields])
+         start = ["--click", "200,133"]
+         place = ["--commit", "e\u0301W", "--key", "left"]
+         cold = draw(start + place, 1)[-1]
