@@ -1,0 +1,79 @@
+name: Verify lazy media opacity, placement and composition
+on:
+  push:
+    branches: [codex/qa28-placed-media-slot]
+permissions:
+  contents: read
+env:
+  REF: c70a759a27a3c95b16316b23715f47ca98712b76
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare stock and patch on the same runner
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo '1e92db3c35d6962c6af0d20b028f6c2b4b0fbb92b5303ce5bc6323bff7c11da7  ../checks/list-slot.patch
+          eb78af796b71addd554f1dad1b69e3ea5e05b264f2227c6036fabd114e05ab3f  ../checks/fold-tests.patch' | sha256sum --check
+          git apply ../checks/fold-tests.patch
+          for phase in reference final; do
+            git diff --check
+            git diff |bash scripts/unsafe-diff.sh -
+            rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-bridge --no-fail-fast) > ../$phase.log 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tail -15 ../$phase.log
+            grep -q '^test result:' ../$phase.log
+            grep -E '^test .* [.][.][.] FAILED' ../$phase.log | sort > ../$phase.fail || true
+            grep -E '^test result:|^test .* [.][.][.] FAILED|left:|right:' ../$phase.log |head -40
+            if test "$phase" = reference; then
+              git apply --reverse ../checks/fold-tests.patch
+              git diff --exit-code HEAD
+              git apply ../checks/list-slot.patch
+            fi
+          done
+          for probe in the_media_view_knows_its_own_opacity_and_what_the_display_shows a_fade_can_use_the_media_layer_only_when_it_is_the_only_child a_media_view_keeps_its_content_when_an_ancestor_fades; do
+            grep -F "${probe} ... FAILED" ../reference.fail
+            grep -F "${probe} ... ok" ../final.log
+          done
+          echo "Unrepaired in stock: $(wc -l < ../reference.fail). After: $(wc -l < ../final.fail)."
+          test "$(( $(wc -l < ../reference.fail) - $(wc -l < ../final.fail) ))" = 3
+          test -z "$(comm -13 ../reference.fail ../final.fail)"
+      - name: Check the optimized display and its layer tree
+        if: always() && !cancelled()
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          (cd .. && git apply --reverse --check ../checks/list-slot.patch)
+          cargo test --offline --locked --release --lib -p loom-bridge mac_display::
+
