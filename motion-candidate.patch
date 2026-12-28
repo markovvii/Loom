@@ -1,0 +1,29 @@
+diff --git a/Sources/LoomUI/Renderer/RustAccess.swift b/Sources/LoomUI/Renderer/RustAccess.swift
+--- a/Sources/LoomUI/Renderer/RustAccess.swift
++++ b/Sources/LoomUI/Renderer/RustAccess.swift
+@@ -51,12 +51,12 @@
+                                allowed: .init(rawValue: UInt32(whole[3])), actions: .init(hostedNames: names), link: row.count == 17 ? row[16].asString : nil, owner: owner, hostedID: 1 << 61 | (page & 0xffff) << 40 | whole[0])
+         if row.count == 18 { (node.jump, node.horizontal) = (numbers[16], flags[17] == true) }
+         var turning: ElementLink?
+-        node.act = { [weak self, part = node.part] action, value in
++        node.act = { [weak self, weak root = frameRoot, part = node.part] action, value in
+             guard let self, owner.handle == page else { return }
+             let turns = role == .scrollBar && part == Access.scrollPart && (action == .increment || action == .decrement || action == .edit && value.isFinite)
+             if hostedPage == nil, turns, let e = turning?.element {
+-                guard !drawsRustPage, owner.shows(runtime, theme), isReadable(true), scrollActions.destination(of: e) != nil,
+-                      let bar = accessNodes().first(where: { $0.element === e && $0.part == part && $0.role == role }), bar.screen === self, bar.owner == nil, bar.enabled else { return }
++                guard !drawsRustPage, owner.shows(runtime, theme), isReadable(true), let root, isDrawn(with: root),
++                      let bar = root.accessNodes().first(where: { $0.element === e && $0.part == part && $0.role == role }), bar.screen === self, bar.owner == nil, bar.enabled else { return }
+                 return perform(bar, action, value: value, text: "")
+             }
+             guard hostedPage === owner else { return }
+@@ -66,8 +66,8 @@
+                   var now = access(nil, readsSensitive: true).nodes(runtime.root, in: placement.bounds(CGRect(origin: .zero, size: size))).first(where: { $0.element === e && $0.part == part }), now.role == role, now.names == names else { return }
+             now.enabled = now.enabled && flags[4] == true
+             guard !turns || now.enabled else { return }
+-            if turns { turning = e.link }
+             perform(now, action, value: value, text: "")
++            if turns, scrollActions.destination(of: e) != nil { turning = e.link }
+             guard let index = action == .named ? UInt32(exactly: value) : action == .reveal ? part : nil, loom_page_follow_told(page, whole[0], action == .named, index) else { return }
+             _ = owner.readMotion()
+             redraw()
