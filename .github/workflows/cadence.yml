@@ -1,0 +1,71 @@
+name: Page and display scheduling of finite keyframes
+on:
+  push:
+    branches: [codex/qa28-keyframes]
+permissions:
+  contents: read
+env:
+  REF: 516435ddfe5a46cd800e1a0d24c9467ba1701f89
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  render:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Show both failures before the change
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          cargo --version
+          git apply --check ../checks/timing.patch
+          cd rust
+          if cargo test --locked -p loom-render --test runtime -- keyframes_the_display_can_not_play_still_ask_for_frames what_moves_gets_an_even_beat_from_a_host_that_calls_with_every_refresh > "$RUNNER_TEMP/parent.log" 2>&1; then
+            echo "Baseline unexpectedly passed"
+            exit 1
+          fi
+          tail -32 "$RUNNER_TEMP/parent.log"
+          grep -q 'keyframes_the_display_can_not_play_still_ask_for_frames .* FAILED' "$RUNNER_TEMP/parent.log"
+          grep -q 'what_moves_gets_an_even_beat_from_a_host_that_calls_with_every_refresh .* FAILED' "$RUNNER_TEMP/parent.log"
+          grep -q '0 passed; 2 failed;' "$RUNNER_TEMP/parent.log"
+      - name: Check the exact diff and replay all renderer runtime cases
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          git apply ../checks/timing.patch
+          git diff --check
+          git diff --stat
+          git diff | bash scripts/unsafe-diff.sh -
+          cd rust
+          cargo test --locked -p loom-render --lib --test runtime
+      - name: Page and display controls
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          cargo test --locked -p loom-runtime --lib -- keyframe native_loop motion:: nap
+          cargo test --locked -p loom-bridge --lib -- mac_display::loop_tests

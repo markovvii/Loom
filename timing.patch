@@ -1,0 +1,86 @@
+diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
+--- a/rust/render/tests/runtime.rs
++++ b/rust/render/tests/runtime.rs
+@@ -2789,7 +2789,7 @@
+ fn keyframes_the_display_can_not_play_still_ask_for_frames() {
+     for keys in [
+         "width: [10, 20], duration: 1, repeat: true",
+-        "opacity: [0, 1], duration: 1, repeat: 3",
++        "opacity: [0, 1], width: [10, 20], duration: 1, repeat: 3",
+         "opacity: [0, 1], width: [10, 20], duration: 1, repeat: true",
+         "scale: [1, 2], scaleX: [2, 1], duration: 1, repeat: true",
+         "scaleX: [2, 1], rotation: [0, 90], duration: 1, repeat: true",
+@@ -2802,6 +2802,42 @@
+ }
+ 
+ #[test]
++fn the_display_plays_finite_keyframes_then_returns_to_the_resting_value() {
++    use loom_runtime::display::LoopPart;
++    for (view, part, duration, repeats, values) in [
++        (r##"Rect().fill("#ff0000").opacity(0.25).frame(width: 20, height: 10).keyframes(opacity: [0, 1], duration: 1, repeat: 3)"##,
++            LoopPart::Fade, 1., 3., &[(0., 0.), (1., 1.)][..]),
++        (r#"Text("A").opacity(0.25).keyframes(scale: [1, 1.5, 1], duration: 60)"#,
++            LoopPart::Turn, 60., 1., &[(0., 1.), (0.5, 1.5), (1., 1.)]),
++    ] {
++        let mut pages = looping(&format!("VStack {{ {view} }}"));
++        let end = 99. + duration * repeats;
++        let revision = pages[1].snapshot().unwrap().revision;
++        let shown = pages[1].step(&[], &[], beat(end - 1. / 60.), &mut Room).unwrap();
++        assert!(!shown.moves_on);
++        assert_eq!(shown.revision, revision);
++        let scene = shown.display.drawing().unwrap();
++        let (playing, _) = (0..scene.commands.len()).find_map(|at| scene.loop_at(at)).unwrap();
++        let rows = playing.rows(part);
++        assert_eq!(&rows[0][2..], &[values.len() as f64, 99., duration, 0., repeats]);
++        assert_eq!(rows[1..].iter().map(|row| (row[1], row[2])).collect::<Vec<_>>(), values);
++        assert_eq!(pages[1].motion_schedule(), (false, f64::INFINITY));
++
++        let mut resized = beat(end);
++        resized.viewport.width += 1.;
++        for page in &mut pages {
++            let shown = page.step(&[], &[], resized, &mut Room).unwrap();
++            assert!(!shown.moves_on);
++            let scene = shown.display.drawing().unwrap();
++            assert!((0..scene.commands.len()).all(|at| scene.loop_at(at).is_none()));
++            let resting = looks(scene, end);
++            assert_eq!(resting.len(), 1);
++            assert_eq!(resting[0].1, [0.25, 0., 0., 0., 0., 0.]);
++        }
++    }
++}
++
++#[test]
+ fn a_loop_that_stops_starts_again_or_is_calmed_looks_the_same() {
+     use loom_runtime::{model::SlotId, session::{Event, Input}};
+     let source = r##"
+@@ -3136,14 +3172,19 @@
+ 
+ #[test]
+ fn what_moves_gets_an_even_beat_from_a_host_that_calls_with_every_refresh() {
++    assert_even_beat(r#"VStack { Text("A").keyframes(scale: [1, 1.5, 1], duration: 60) }"#, false);
++    assert_even_beat(r#"VStack { Text("A").keyframes(scale: [1, 1.5, 1], width: [10, 20, 10], duration: 60) }"#, true);
++}
++
++fn assert_even_beat(source: &str, native: bool) {
+     use loom_runtime::page::{Page, Surface};
+-    let bytes = compiled("VStack { Text(\"A\").keyframes(scale: [1, 1.5, 1], duration: 60) }");
++    let bytes = compiled(source);
+     let surface = |now| Surface { viewport: Size { width: 100., height: 100. }, now, ..Surface::default() };
+     for opened in [10., 1_798_390_000.] {
+         for (rate, pictures, latest) in [(60, 60, 0.002), (75, 75, 0.0005), (90, 45, 0.002), (120, 60, 0.002), (144, 72, 0.001)] {
+             for late in [0., latest] {
+                 let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface(opened + late), &mut Room).unwrap();
+-                page.set_native_loops();
++                if native { page.set_native_loops(); }
+                 let mut last = page.snapshot().unwrap().revision;
+                 let mut shown = Vec::new();
+                 for call in 1..=rate {
+@@ -3156,7 +3197,7 @@
+                     }
+                 }
+                 let even: Vec<_> = (1..=pictures).map(|at| at * rate / pictures).collect();
+-                assert_eq!(shown, even, "{rate} calls a second, {late} s late, opened at {opened}");
++                assert_eq!(shown, even, "{rate} calls a second, {late} s late, opened at {opened}, native: {native}");
+             }
+         }
+     }
