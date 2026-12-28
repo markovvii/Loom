@@ -1,0 +1,61 @@
+name: Compare first show and application of new rows, separately from page recycling
+on:
+  push:
+    branches: [codex/qa28-indexed-refresh]
+permissions:
+  contents: read
+env:
+  ENGINE: 9a376b17501cb82f82bb629779af5526c9aef97f
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '4'
+jobs:
+  opening:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 75
+    steps:
+      - name: Keep source and patch line endings consistent
+        shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - name: Compile the same first-show harness and the original control with and without the change
+        shell: bash
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$ENGINE"
+          echo 'c8f1b065a16e881d1f4137b2f2a8721e67c2dbd2cd63164d7de3a1cff8162566  ../checks/indexed.patch' | sha256sum --check
+          cp ../checks/isolatedM2.rs rust/runtime/examples/first_show.rs
+          rustc -Vv; uname -a
+          suffix=''
+          if [[ $RUNNER_OS = Windows ]];then suffix=.exe;fi
+          for label in before after; do
+            if [[ "$label" = after ]];then git apply --index ../checks/indexed.patch; git diff --cached --check; fi
+            cargo build --manifest-path rust/Cargo.toml --release --example first_show -p loom-runtime --locked --offline
+            cp "rust/target/release/examples/first_show$suffix" "../$label$suffix"
+          done
+          cd ..
+          mkdir -p report
+          python -Bu checks/slices.py "$suffix"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: load-more-open-${{ matrix.system }}
+          path: report
+          retention-days: 5
