@@ -1,0 +1,79 @@
+name: Compare typing and bridge suites on both desktop systems (empty-key-current)
+on:
+  push:
+    branches: [codex/qa28-empty-key-current]
+permissions:
+  contents: read
+env:
+  REF: 012301cfe10fa311df4b16db35276d9bb06e5931
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare stock and patch on the same runner
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo '7a8e3fb15e8c44fc291c8359b1211a319f84af69d5a4d1372d9f31071133e27c  ../checks/live-all.patch
+          133f0939f6288302b8f5d79e507fba2027d2c9f7607a679f5a1d5843b8e4d750  ../checks/live-tests.patch' | sha256sum --check
+          git apply ../checks/live-tests.patch
+          for phase in reference final; do
+            git diff --check
+            git diff |bash scripts/unsafe-diff.sh -
+            rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-bridge --no-fail-fast) > ../$phase.log 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tail -15 ../$phase.log
+            grep -q '^test result:' ../$phase.log
+            grep -E '^test .* [.][.][.] FAILED' ../$phase.log | sort > ../$phase.fail || true
+            grep -E '^test result:|^test .* [.][.][.] FAILED|left:|right:' ../$phase.log |head -40
+            if test "$phase" = reference; then
+              git apply --reverse ../checks/live-tests.patch
+              git diff --exit-code HEAD
+              git apply ../checks/live-all.patch
+            fi
+          done
+          for probe in only_backspace_in_an_empty_field_calls_its_remove_action backspace_can_refill_a_masked_field_without_exposing_its_text; do
+            grep -F "${probe} ... FAILED" ../reference.fail
+            grep -F "${probe} ... ok" ../final.log
+          done
+          echo "Unrepaired in stock: $(wc -l < ../reference.fail). After: $(wc -l < ../final.fail)."
+          test "$(( $(wc -l < ../reference.fail) - $(wc -l < ../final.fail) ))" = 2
+          test -z "$(comm -13 ../reference.fail ../final.fail)"
+      - name: Exercise all runtime tests and optimized interactions
+        if: always() && !cancelled()
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          (cd .. && git apply --reverse --check ../checks/live-all.patch)
+          cargo test --offline --locked --release --lib -p loom-bridge page::interaction::tests::
+          cargo test --offline --locked -p loom-runtime --no-fail-fast
