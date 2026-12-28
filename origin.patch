@@ -1,0 +1,105 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/FieldDragOfferTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/FieldDragOfferTests.swift
+--- a/Devkit/desktop/Tests/LoomDesktopTests/FieldDragOfferTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/FieldDragOfferTests.swift
+@@ -27,9 +27,101 @@
+             for reason in ["secure", "hidden", "disabled", "removed"] {
+                 try revoked(reason, viaInside: false)
+             }
++            try focusAnotherWindowDuringDrag(byClick: true)
++            try focusAnotherWindowDuringDrag(byClick: false)
+         }
+     }
+ 
++    private final class DragPane: TestRenderWindow {
++        var selectedPanes: [UInt32] = []
++
++        override func dragText(_ text: String) {
++            selectedPanes.append(RenderWindows.current.id)
++            super.dragText(text)
++        }
++    }
++
++    private func focusAnotherWindowDuringDrag(byClick: Bool) throws {
++        let size = CGSize(width: 300, height: 40)
++        func page(_ text: String) throws -> Screen {
++            let document = try LoomCompiler.compile("""
++            state note = "\(text)"
++            TextField("Note", text: $note).id("note").frame(width: 300, height: 40)
++            """)
++            return try Screen(document: document, title: "", size: size, state: [:])
++        }
++        let source = try page("alpha beta"), target = try page("bravo")
++        let first = DragPane(1), other = DragPane(2)
++        first.screen = source
++        other.screen = target
++        let saved = (RenderWindows.all, RenderWindows.current, GlassHost.capturing)
++        defer { (RenderWindows.all, RenderWindows.current, GlassHost.capturing) = saved }
++        RenderWindows.all = [first, other]
++        GlassHost.capturing = true
++        let start = CGPoint(x: 18, y: 20), outside = CGPoint(x: 310, y: 20)
++        var showOther = false, completed = false
++        _ = try captureData(size, frame: { scale in
++            let pane = showOther ? other : first
++            pane.perform { pane.screen?.frame(size, scale: scale, time: 0) }
++        }, step: { step in
++            switch step {
++            case 0:
++                first.perform {
++                    XCTAssertTrue(source.drawsRustPage && source.asksRust)
++                    self.checkRustBounds(source, "note", start, "two windows")
++                    source.click(start)
++                }
++            case 1:
++                first.perform { source.click(start, clicks: 2) }
++            case 2:
++                first.perform {
++                    XCTAssertTrue(Screen.rustTypist === source)
++                    XCTAssertEqual(first.field?.anchor, 0)
++                    XCTAssertEqual(first.field?.caret, 5)
++                    source.down(start, button: 0, clicks: 1, modifiers: 0)
++                    source.move(CGPoint(x: start.x + 3, y: start.y), held: true)
++                    XCTAssertEqual(first.offers, ["alpha"])
++                }
++                showOther = true
++            case 3:
++                other.perform {
++                    XCTAssertTrue(target.drawsRustPage && target.asksRust)
++                    XCTAssertTrue(RenderWindows.holding(source.top) === first)
++                    XCTAssertTrue(RenderWindows.holding(target.top) === other)
++                    XCTAssertTrue(Screen.rustTypist === source)
++                    XCTAssertEqual(first.offers, ["alpha"])
++                    if byClick { target.click(start) } else { target.wantFocus("note", selectAll: false) }
++                }
++            default:
++                other.perform {
++                    print("field-drag panes byClick=\(byClick) first=\(first.offers) selected=\(first.selectedPanes) other=\(other.offers) selected=\(other.selectedPanes) targetRust=\(Screen.rustTypist === target)")
++                    XCTAssertTrue(target.editing)
++                    if byClick { XCTAssertTrue(target.drawsRustPage && Screen.rustTypist === target) }
++                    XCTAssertTrue(Screen.rustTypist !== source)
++                    XCTAssertEqual(other.field?.text, "bravo")
++                    XCTAssertEqual(first.offers, ["alpha", ""])
++                    XCTAssertEqual(first.selectedPanes, [first.id, first.id])
++                    XCTAssertEqual(other.offers, [])
++                }
++                first.perform {
++                    source.move(outside, held: true)
++                    source.up(outside, button: 0, clicks: 1, modifiers: 0)
++                    XCTAssertEqual(first.offers, ["alpha", ""])
++                    XCTAssertEqual(source.runtime.value(of: "note")?.text, "alpha beta")
++                }
++                other.perform {
++                    XCTAssertEqual(other.offers, [])
++                    XCTAssertEqual(target.runtime.value(of: "note")?.text, "bravo")
++                    target.unfocus()
++                }
++                completed = true
++                return false
++            }
++            return true
++        })
++        XCTAssertTrue(completed)
++    }
++
+     private func checkRustBounds(_ screen: Screen, _ id: String, _ point: CGPoint, _ label: String, enabled: Bool = true) {
+         guard let bounds = screen.hostedPage?.dragOfferBounds(id, at: point) else {
+             XCTFail("Missing Rust bounds for \(id) in \(label)")
