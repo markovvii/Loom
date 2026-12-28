@@ -1,0 +1,18 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/RustHostedPageTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/RustHostedPageTests.swift
+--- a/Devkit/desktop/Tests/LoomDesktopTests/RustHostedPageTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/RustHostedPageTests.swift
+@@ -1,4 +1,5 @@
+ #if os(Linux) || os(Windows)
++import CLoomHost
+ import LoomUI
+ @testable import LoomDesktop
+ @testable import LoomRenderer
+@@ -64,7 +65,7 @@
+         let secondStable = try XCTUnwrap(page.stableArtworks(["film": second])?["film"])
+         XCTAssertEqual(firstStable, secondStable)
+         XCTAssertNotEqual(firstStable, second)
+-        XCTAssertEqual((loom_image_width(firstStable), loom_image_height(firstStable)), (2, 1))
++        XCTAssertEqual([loom_image_width(firstStable), loom_image_height(firstStable)], [2, 1])
+         var pixels = [UInt8](repeating: 0, count: 8)
+         XCTAssertTrue(loom_image_copy(firstStable, &pixels, pixels.count))
+         XCTAssertEqual(pixels, [0, 255, 0, 255, 255, 255, 0, 255])
