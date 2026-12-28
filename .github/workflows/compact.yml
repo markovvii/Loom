@@ -1,0 +1,47 @@
+name: Compare AppKit, ordinary Media and native Media in a lazy list
+on:
+  push:
+    branches: [codex/qa28-appkit-media-opacity]
+permissions:
+  contents: read
+env:
+  SOURCE: cdeb529cf2810302b5fcb9cffd4f9a7ea941c6e6
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Capture the 1x and 2x frames and compare unencoded RGBA
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(uname -m)" = arm64
+          if [ -d /Applications/Xcode_26.3.app ]; then export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer; fi
+          swift --version
+          xcodebuild -version
+          rustup default stable
+          cargo --version
+          mkdir "$RUNNER_TEMP/qa-engine"
+          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/qa-engine"
+          cd "$RUNNER_TEMP/qa-engine"
+          bash "$GITHUB_WORKSPACE/checks/compact.sh"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: list-opacity-pixels
+          path: ${{ runner.temp }}/opacity/
+          if-no-files-found: warn
+          retention-days: 4
