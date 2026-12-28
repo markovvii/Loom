@@ -1,0 +1,66 @@
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index 76f2a8386..80299764f 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -2674,6 +2674,61 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+         assert!(crate::free(id));
+     }
+ 
++    #[test]
++    fn return_submits_the_focused_text_once_after_committing_the_ime() {
++        use Input::{Int, Null, Text};
++        let id = open(r#"
++            state note = "a"
++            state sent = ""
++            VStack(spacing: 0) {
++                TextField("First").frame(height: 40).onTap { sent = "wrong" }
++                TextField("Second", text: $note).frame(height: 40).onTap { sent = sent + "[" + note + "]" }
++            }
++        "#);
++        let sent = || crate::with_page_snapshot(id, |s| s.session.values().text(s.session.state()[1]).unwrap().to_string()).unwrap();
++        type_field(id, Typed::Focus(Some(1), None));
++        type_field(id, Typed::Select([1, 1]));
++        type_field(id, Typed::Marked { text: "界", start: 1, end: 1 });
++        assert_eq!(sent(), "");
++        let enter = || asked(id, &[Int(11), Text("enter"), Null, Int(0)]);
++        let first = enter();
++        assert_eq!(first[4] & (16 | 32), 32);
++        assert_eq!(sent(), "[a界]");
++        let again = enter();
++        assert_eq!(told_things(&again), "0 5 a界");
++        assert_eq!(sent(), "[a界][a界]");
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn a_newline_and_a_busy_or_masked_field_do_not_report_a_submit() {
++        use Input::{Int, Null};
++        for (options, flags, expected) in [
++            (".lineLimit(4)", 1 << 17, ""),
++            (".lineLimit(4)", 1 << 19, ""),
++            (".lineLimit(4)", 0, "0 5 note"),
++            (".lineLimit(4)", (1 << 20) | (1 << 17), "0 5 note"),
++            (".busy(true)", 0, ""),
++            (".secure(true)", 0, ""),
++        ] {
++            let source = format!(r#"
++                state note = "note"
++                state sent = ""
++                TextField("Input", text: $note).frame(height: 80){options}.onTap {{ sent = note }}
++            "#);
++            let id = open(&source);
++            type_field(id, Typed::Focus(Some(0), None));
++            let press = asked(id, &[Int(11), Int(36), Null, Int(flags)]);
++            assert_eq!(press[4] & 16, 0, "{options}");
++            assert_eq!(told_things(&press), expected, "{options}");
++            crate::with_page_snapshot(id, |s| {
++                let sent = s.session.values().text(s.session.state()[1]).unwrap();
++                assert_eq!(sent, if expected.is_empty() { "" } else { "note" }, "{options}");
++            }).unwrap();
++            assert!(crate::free(id));
++        }
++    }
++
+     #[test]
+     fn a_code_field_tells_its_document_every_digit() {
+         let id = open(
