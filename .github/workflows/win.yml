@@ -1,0 +1,55 @@
+name: Compare desktop field selection and keyboard routing on Windows
+on:
+  push:
+    branches: [codex/qa28-windows-click]
+permissions:
+  contents: read
+env:
+  SOURCE: b55267c6624de20cd282bee1b29f4c717c5dafe1
+  LOOM_HOST_CAPTURE: '1'
+  LOOM_PORTABLE: '1'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 130
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Preserve patch bytes and long paths
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+          cache: 'false'
+      - name: Record Swift and unmodified Rust in the Windows XCTest host
+        working-directory: engine
+        run: bash ../checks/win.sh before
+      - name: Replay Swift clicks on patched Rust and compare neighboring tests
+        working-directory: engine
+        run: bash ../checks/win.sh after
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: windows-editor
+          path: ${{ runner.temp }}/proof
+          retention-days: 3
+          if-no-files-found: warn
