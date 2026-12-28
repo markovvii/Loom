@@ -1,0 +1,171 @@
+diff --git a/rust/bridge/src/mac_display/steps.rs b/rust/bridge/src/mac_display/steps.rs
+index 31a7356d8..6dc06f6c0 100644
+--- a/rust/bridge/src/mac_display/steps.rs
++++ b/rust/bridge/src/mac_display/steps.rs
+@@ -25,7 +25,7 @@ pub(super) fn chart_preview(
+ ) -> Option<Option<loom_runtime::display::Pixels>> {
+     let source = cmd.chart(page.session, page.layout).ok()??;
+     let local = Frame { x: 0., y: 0., ..frame };
+-    let Some(drawing) = StepFills::step_preview(&source, page, local).ok()? else {
++    let Some(drawing) = StepFills::raster_preview(&source, page, local).ok()? else {
+         return Some(None);
+     };
+     Some(Some(raster_chart(drawing.list(), frame, scale, remaining)?))
+diff --git a/rust/render/src/chart_steps.rs b/rust/render/src/chart_steps.rs
+index 572a5e47f..bc16e50f9 100644
+--- a/rust/render/src/chart_steps.rs
++++ b/rust/render/src/chart_steps.rs
+@@ -29,9 +29,31 @@ impl StepFills {
+         area: Frame,
+         colors: &[u32],
+         bars: Vec<(usize, Vec<loom_runtime::display::ChartRect>)>,
++        join: bool,
+     ) -> Result<(), Error> {
++        let join = join
++            && bars.iter().map(|(_, rects)| rects.len()).sum::<usize>()
++                <= MAX_COMMANDS.saturating_sub(self.verbs.len()) / 5;
+         for (index, rects) in bars {
+             if let Some(&color) = colors.get(index) {
++                if join && !rects.is_empty() {
++                    self.start_chart_path(
++                        rects.len() * 4,
++                        rects.len(),
++                        color,
++                        PathStyle::Fill { even_odd: false },
++                        None,
++                    )?;
++                    for rect in rects {
++                        let left = (area.x + rect.x) as f32;
++                        let right = (area.x + (rect.x + rect.width)) as f32;
++                        let top = (area.y + rect.y) as f32;
++                        let bottom = (area.y + (rect.y + rect.height)) as f32;
++                        self.verbs.extend([0, 1, 1, 1, 4]);
++                        self.coordinates.extend([left, top, right, top, right, bottom, left, bottom]);
++                    }
++                    continue;
++                }
+                 if rects.len() > MAX_COMMANDS.saturating_sub(self.commands.len()) {
+                     return Err(Error::Limit);
+                 }
+@@ -65,6 +87,23 @@ impl StepFills {
+         source: &ChartSource<'_>,
+         snapshot: &Snapshot<'_, '_>,
+         frame: Frame,
++    ) -> Result<Option<Self>, Error> {
++        Self::preview(source, snapshot, frame, source.kind.is_bar())
++    }
++
++    pub fn raster_preview(
++        source: &ChartSource<'_>,
++        snapshot: &Snapshot<'_, '_>,
++        frame: Frame,
++    ) -> Result<Option<Self>, Error> {
++        Self::preview(source, snapshot, frame, false)
++    }
++
++    fn preview(
++        source: &ChartSource<'_>,
++        snapshot: &Snapshot<'_, '_>,
++        frame: Frame,
++        join_bars: bool,
+     ) -> Result<Option<Self>, Error> {
+         use crate::list::{BoxShape, Shadow};
+         let area = Frame {
+@@ -94,7 +133,7 @@ impl StepFills {
+                 )?;
+             }
+         }
+-        drawing.chart_bars(area, &colors, preview.bars)?;
++        drawing.chart_bars(area, &colors, preview.bars, join_bars)?;
+         for (index, points) in preview.strokes {
+             if let Some(&color) = colors.get(index) {
+                 drawing.chart_line(
+@@ -227,17 +266,37 @@ impl StepFills {
+         if points.len() < 2 {
+             return Ok(());
+         }
+-        if points.len().saturating_add(usize::from(closed))
++        self.start_chart_path(points.len(), usize::from(closed), color, style, gradient)?;
++        for (index, (x, y)) in points.enumerate() {
++            self.verbs.push(u8::from(index != 0));
++            self.coordinates
++                .extend([(area.x + x) as f32, (area.y + y) as f32]);
++        }
++        if closed {
++            self.verbs.push(4);
++        }
++        Ok(())
++    }
++
++    fn start_chart_path(
++        &mut self,
++        points: usize,
++        closures: usize,
++        color: u32,
++        style: PathStyle,
++        gradient: Option<Gradient>,
++    ) -> Result<(), Error> {
++        if points.saturating_add(closures)
+             > MAX_COMMANDS.saturating_sub(self.verbs.len())
+         {
+             return Err(Error::Limit);
+         }
+-        let count = points.len() as u32;
++        let count = points as u32;
+         self.commands.push(Command::Path(self.paths.len() as u32));
+         self.paths.push(Path {
+             verbs: TableRange {
+                 start: self.verbs.len() as u32,
+-                count: count + u32::from(closed),
++                count: count + closures as u32,
+             },
+             coordinates: TableRange {
+                 start: self.coordinates.len() as u32,
+@@ -248,14 +307,6 @@ impl StepFills {
+             gradient,
+             style,
+         });
+-        for (index, (x, y)) in points.enumerate() {
+-            self.verbs.push(u8::from(index != 0));
+-            self.coordinates
+-                .extend([(area.x + x) as f32, (area.y + y) as f32]);
+-        }
+-        if closed {
+-            self.verbs.push(4);
+-        }
+         Ok(())
+     }
+ 
+@@ -469,7 +520,7 @@ impl StepFills {
+                 )?;
+             }
+         }
+-        drawing.chart_bars(area, &colors, chart.bars)?;
++        drawing.chart_bars(area, &colors, chart.bars, false)?;
+         for (index, points) in chart.strokes {
+             if let Some(&color) = colors.get(index) {
+                 drawing.chart_line(
+@@ -826,3 +877,23 @@ impl StepFills {
+         Ok(Some(drawing))
+     }
+ }
++
++#[test]
++fn a_preview_too_large_for_paths_keeps_every_bar() {
++    use loom_runtime::display::ChartRect;
++    let count = MAX_COMMANDS / 10 + 1;
++    let row = vec![ChartRect { x: 0., y: 1., width: 1., height: 3. }; count];
++    let mut drawing = StepFills::default();
++    drawing
++        .chart_bars(
++            Frame { x: 10., y: 20., width: 300., height: 48. },
++            &[0x3390ecff, 0x00ff00ff],
++            vec![(0, row.clone()), (1, row)],
++            true,
++        )
++        .unwrap();
++    let list = drawing.list();
++    list.validate().unwrap();
++    assert!(list.paths.is_empty());
++    assert_eq!(list.quads.len(), 2 * count);
++}

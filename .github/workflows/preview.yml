@@ -1,0 +1,115 @@
+name: Measure frozen data, range movement and changing series in a retained GPUI window
+on:
+  push:
+    branches: [codex/qa28-preview-window]
+permissions:
+  contents: read
+  actions: read
+env:
+  ENGINE: 3b7575525864af417da3b0e96c75b286d7238630
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  BASE: e05e7dc45deeb6cfd47a70c6e6c54e14f8eb9815
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            build: '52225130348'
+            head: 9b692ebe2528c42508d628b2e30d10115138b800
+          - os: macos-26-intel
+            build: '52221032580'
+            head: 5fe8112124b7c1f5f0760bc0251602e3da912ca6
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 145
+    env:
+      PLATFORM: ${{ matrix.os }}
+      BUILD: ${{ matrix.build }}
+      RUNNER_HEAD: ${{ matrix.head }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: engine
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.ENGINE }}
+          persist-credentials: false
+      - name: Fetch existing release recorders from the pinned run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$RUNNER_HEAD"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "chart-recorders-$PLATFORM" -D "$RUNNER_TEMP/archive"
+          mkdir -p "$RUNNER_TEMP/data" "$RUNNER_TEMP/results"
+          tar -xzf "$RUNNER_TEMP/archive/chart-tools.tar.gz" -C "$RUNNER_TEMP/data"
+          test "$(cat "$RUNNER_TEMP/data/base")" = "$BASE"
+          test "$(uname -m)" = x86_64
+          cp preview.py .github/workflows/preview.yml "$RUNNER_TEMP/results/"
+      - name: System build tools
+        run: |
+          set -eu
+          uname -rm
+          df -h .
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            sudo apt-get -q update
+            sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev fonts-dejavu-core xvfb xauth libvulkan1 mesa-vulkan-drivers
+            if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+          else
+            xcodebuild -version
+            xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          fi
+          rustup default stable
+          rustc --version
+      - name: Swift runtime for the prebuilt recorder
+        if: runner.os == 'Linux' && env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Build the unchanged renderer and a fresh copy with the preview change
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$ENGINE"
+          git apply --check ../live.patch
+          cp ../retained.py ../live.patch "$RUNNER_TEMP/results"
+          python3 -B ../retained.py
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          for label in mapped after; do
+            if [ "$label" = after ]; then git apply ../live.patch; git diff --check; fi
+            log="$RUNNER_TEMP/results/$label-build.log"
+            if ! python3 -B rust/runtime-proof/native/build.py "$RUNNER_TEMP/native" > "$log" 2>&1; then
+              grep -aE '^error|error:' "$log" | cut -c1-180 | head -18 || true
+              tail -19 "$log" | cut -c1-195
+              exit 1
+            fi
+            tail -4 "$log" | cut -c1-195
+            cp "$CARGO_TARGET_DIR/release/loom-proof-pixels" "$RUNNER_TEMP/data/$label"
+            df -h .
+          done
+          if cmp -s "$RUNNER_TEMP/data/mapped" "$RUNNER_TEMP/data/after"; then exit 1; fi
+          shasum -a 256 "$RUNNER_TEMP/data/"{mapped,after}
+      - name: Replay identical recorded charts with both renderers
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/data:${LD_LIBRARY_PATH:-}"
+          export DYLD_LIBRARY_PATH="$RUNNER_TEMP/data:${DYLD_LIBRARY_PATH:-}"
+          uname -rm
+          python3 --version
+          swift --version
+          python3 -Bu preview.py "$RUNNER_TEMP/data" "$RUNNER_TEMP/results"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: retained-frame-${{ matrix.os }}
+          path: ${{ runner.temp }}/results
+          retention-days: 7
+          if-no-files-found: warn
