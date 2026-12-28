@@ -1,0 +1,93 @@
+name: Compare the preview strip and Telegram statistics on Swift and Rust
+on:
+  push:
+    branches: [codex/qa28-chart-pixels-mac]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52221032580'
+  RUNNER_HEAD: 5fe8112124b7c1f5f0760bc0251602e3da912ca6
+  BASE: e05e7dc45deeb6cfd47a70c6e6c54e14f8eb9815
+  APP: bfba6325d804dd92ed0f9d292de87473b1fe7f06
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.APP }}
+          path: app
+          persist-credentials: false
+      - name: Fetch the independent recorders from this fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OS: ${{ matrix.os }}
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$RUNNER_HEAD"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "chart-recorders-$OS" -D "$RUNNER_TEMP/archive"
+      - name: Prepare the capture host
+        run: |
+          set -eu
+          test "$(git -C engine rev-parse HEAD)" = "$BASE"
+          test "$(git -C app rev-parse HEAD)" = "$APP"
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            sudo apt-get -q update
+            sudo apt-get install -y --no-install-recommends libasound2t64 libfontconfig1 libwayland-client0 libx11-xcb1 libxcb-randr0 libxcb-xfixes0 libxkbcommon0 libxkbcommon-x11-0 libpulse0 libpipewire-0.3-0 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core xvfb xauth
+            if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+          fi
+          mkdir -p "$RUNNER_TEMP/data" "$RUNNER_TEMP/results"
+          tar -xzf "$RUNNER_TEMP/archive/chart-tools.tar.gz" -C "$RUNNER_TEMP/data"
+          test "$(cat "$RUNNER_TEMP/data/base")" = "$BASE"
+          for f in enable.patch grid.patch bars.patch; do cmp "$RUNNER_TEMP/data/$f" "checks/$f"; done
+          cp checks/pages.py checks/compare.py checks/*.patch "$RUNNER_TEMP/results"
+          uname -rm
+      - name: Swift toolchain
+        if: runner.os == 'Linux' && env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Prepare the unmodified channel page and isolated previews with synthetic data
+        run: |
+          set -eu
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/data:${LD_LIBRARY_PATH:-}"
+          export DYLD_LIBRARY_PATH="$RUNNER_TEMP/data:${DYLD_LIBRARY_PATH:-}"
+          export LOOM_PROOF_LOCALE_HOST="$RUNNER_TEMP/data/loom-runtime-record"
+          swift --version
+          python3 -Bu checks/pages.py --app app --engine engine --out "$RUNNER_TEMP/corpus" --swift "$LOOM_PROOF_LOCALE_HOST"
+      - name: Compare original and fixed Rust against freshly recorded Swift pixels
+        if: always() && !cancelled()
+        run: |
+          set -eu
+          test -f "$RUNNER_TEMP/corpus/results.jsonl"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/data:${LD_LIBRARY_PATH:-}"
+          export DYLD_LIBRARY_PATH="$RUNNER_TEMP/data:${DYLD_LIBRARY_PATH:-}"
+          export LOOM_PROOF_LOCALE_HOST="$RUNNER_TEMP/data/loom-runtime-record"
+          python3 -Bu checks/compare.py engine "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/data" "$RUNNER_TEMP/results" --fractional
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: preview-comparisons-${{ matrix.os }}
+          path: ${{ runner.temp }}/results
+          retention-days: 7

@@ -1,0 +1,130 @@
+diff --git a/rust/render/src/chart_steps.rs b/rust/render/src/chart_steps.rs
+index c150213..4f62421 100644
+--- a/rust/render/src/chart_steps.rs
++++ b/rust/render/src/chart_steps.rs
+@@ -355,7 +355,7 @@ impl StepFills {
+             return Ok(None);
+         };
+         let mut drawing = Self::default();
+-        let area = chart.plot;
++        let (area, local) = (chart.plot, chart.local_plot);
+         let secondary = packed(theme.token("secondary"), 1.);
+         let colors = Self::chart_colors(snapshot, &chart.colors);
+         for sector in &chart.sectors {
+@@ -482,15 +482,15 @@ impl StepFills {
+         };
+         for &(y, _, right, _) in &chart.vertical {
+             let y = (y * scale).ceil() / scale;
+-            if !right && y < end - 2. && y >= area.y - pixel {
+-                drawing.rect(strip(y), grid, 0.);
++            if !right && y < local.y + local.height - 2. && y >= local.y - pixel {
++                drawing.rect(strip(frame.y + y), grid, 0.);
+             }
+         }
+         if chart.sectors.is_empty() {
+             drawing.rect(strip(end), baseline, 0.);
+         }
+         for (y, value, right, series) in &chart.vertical {
+-            if *y < area.y || *y > end {
++            if *y < local.y || *y > local.y + local.height {
+                 continue;
+             }
+             let label = line(value, 11., 400.)?;
+@@ -502,7 +502,7 @@ impl StepFills {
+             let width = (label.width + lead + 2.).ceil();
+             let height = (label.height + 2.).ceil();
+             let x = area.x + if *right { area.width - width } else { 0. };
+-            let top = y - 19.;
++            let top = frame.y + y - 19.;
+             if has_icon {
+                 drawing.currency_icon(&chart.currency, x + 0.5, top + (height - 8.) * 0.5, tint)?;
+             }
+diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
+index ff8989c..e8a90ad 100644
+--- a/rust/render/tests/runtime.rs
++++ b/rust/render/tests/runtime.rs
+@@ -7342,6 +7342,33 @@ fn area_chart_fades_to_the_plot_floor_before_stroking_the_series() {
+     assert!(chart.stroke_preview(bounds, 2., false).unwrap().is_some());
+ }
+ 
++#[test]
++fn chart_grid_lines_keep_their_place_in_the_chart_when_it_moves() {
++    use loom_render::step_fills::{Label, StepFills};
++    use loom_runtime::page::{Page, Surface};
++    let bytes = compiled(r#"Chart(type: .line, series: [["id": "visits", "values": [100, 250, 130, 90]]], x: [1, 2, 3, 4])"#);
++    for backing in [1., 1.25, 1.5, 2.] {
++        let surface = Surface { viewport: Size { width: 200., height: 160. }, grid: loom_runtime::display::Grid { factor: 1., backing }, ..Surface::default() };
++        let page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
++        let snap = page.snapshot().unwrap();
++        let drawing = snap.display.drawing().unwrap();
++        let chart = drawing.commands.iter().find_map(|c| c.chart(snap.session, snap.layout).unwrap()).unwrap();
++        let lines = |y| {
++            let bounds = Frame { x: 0., y, width: 200., height: 160. };
++            let label = |_: &str, _, _| Ok(Label { block: 1, width: 10., height: 12., ascent: 9. });
++            let drawing = StepFills::step_chart(&chart, &snap, bounds, label).unwrap().unwrap();
++            drawing.list().quads.iter().map(|quad| quad.shape.frame.y - y).collect::<Vec<_>>()
++        };
++        let still = lines(0.);
++        assert!(still.len() > 2);
++        for y in [0.2, 0.5, 13.3, 61.6] {
++            let moved = lines(y);
++            assert_eq!(moved.len(), still.len());
++            assert!(moved.iter().zip(&still).all(|(a, b)| (a - b).abs() < 1e-9), "{backing}x at {y}: {moved:?} {still:?}");
++        }
++    }
++}
++
+ #[test]
+ fn page_motion_arrivals_go_once_to_the_host_when_the_document_has_no_handler() {
+     use loom_runtime::{page::{Page, Surface}, session::Input};
+diff --git a/rust/runtime/src/display/chart/step.rs b/rust/runtime/src/display/chart/step.rs
+index 49c2764..2e7931c 100644
+--- a/rust/runtime/src/display/chart/step.rs
++++ b/rust/runtime/src/display/chart/step.rs
+@@ -140,6 +140,7 @@ pub struct StepChart {
+     pub title: String,
+     pub zoom: Option<(String, bool)>,
+     pub plot: Frame,
++    pub local_plot: Frame,
+     pub colors: Vec<String>,
+     pub bands: Vec<(usize, Vec<loom_charts::Point>)>,
+     pub strokes: Vec<(usize, Vec<loom_charts::Point>)>,
+@@ -434,12 +435,7 @@ impl ChartSource<'_> {
+             .filter(|r| r.is_finite() && *r > 0.);
+         let chart_options = self.chart_options(&settings, currency, rate)?;
+         let glass = self.glass()?;
+-        let local_plot = Frame {
+-            x: plot.x - bounds.x,
+-            y: plot.y - bounds.y,
+-            width: plot.width,
+-            height: plot.height,
+-        };
++        let local_plot = self.plot_frame(Frame { x: 0., y: 0., ..bounds }, selection.header);
+         if effective_kind == ChartKind::Pie {
+             let hovered_slice = self.hovered.and_then(|[hx, hy]| {
+                 let point = Point { x: hx - local_plot.x, y: hy - local_plot.y };
+@@ -478,6 +474,7 @@ impl ChartSource<'_> {
+                     None
+                 },
+                 plot,
++                local_plot,
+                 colors,
+                 bands,
+                 strokes,
+@@ -497,6 +494,7 @@ impl ChartSource<'_> {
+                 None
+             },
+             plot,
++            local_plot,
+             colors,
+             bands,
+             strokes,
+@@ -549,7 +547,7 @@ impl ChartSource<'_> {
+                         number(value, ticks.fraction_digits, ticks.groups_digits) + suffix
+                     }
+                 };
+-                let y = plot.y + plot.height - tick.normalized_y * plot.height;
++                let y = local_plot.y + plot.height - tick.normalized_y * plot.height;
+                 chart.vertical.push((
+                     y,
+                     label,
