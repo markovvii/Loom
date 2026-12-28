@@ -1,0 +1,49 @@
+name: Measure the bridge with a pointer and a held selection in Release
+on:
+  push:
+    branches: [codex/qa28-motion-current]
+permissions:
+  contents: read
+env:
+  REF: cfa36ba17cc0a444e3c1c5bdb839797af2829932
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Thirteen paired comparisons in alternate order
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo 'e040c03bc2b9378a3686cfeeb6ae7d63d45a68997d73ace6eee3139538aca411  ../checks/Motion.rs
+          d61faf9f3ca30b2542af503c788ae22d186145dedd3969afacb0032280a395fc  ../checks/bound-tests.patch
+          6446f60bc93ff47a72855b6b47c60e9090e4d8761cade7ff59fe07d83f0a895f  ../checks/portable-drag.patch' | sha256sum --check
+          bash ../checks/motion.sh
