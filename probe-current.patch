@@ -1,0 +1,82 @@
+diff --git a/Tests/LoomUITests/RustPageChangeTests.swift b/Tests/LoomUITests/RustPageChangeTests.swift
+--- a/Tests/LoomUITests/RustPageChangeTests.swift
++++ b/Tests/LoomUITests/RustPageChangeTests.swift
+@@ -796,6 +796,78 @@
+         for (index, pair) in zip(expected, pictures[0]).enumerated() { XCTAssertLessThan(try differing(pair.0, pair.1), 12, "\(index)"); XCTAssertGreaterThan(try differing(pair.0, pictures[0][(index + 1) % 3]), 100) }
+     }
+ 
++    func testQAListOpacityOwn() throws { try checkListMedia(follows: false, group: 1, levels: [1, 0.5, 0, 1]) }
++    func testQAListOpacityIndependent() throws { try checkListMedia(follows: false, group: 0.5, levels: [1, 0.5]) }
++    func testQAListOpacityParent() throws { try checkListMedia(follows: true, group: 0.5, levels: [1]) }
++    func testQAListOpacityProduct() throws { try checkListMedia(follows: true, group: 0.5, levels: [0.5]) }
++
++    private func checkListMedia(follows: Bool, group: Double, levels: [Double]) throws {
++        final class Icon: EmptyControl {
++            var received: CGFloat = -1
++            override func update(_ element: Element, theme: LoomTheme, animated: Bool) {
++                received = element.style.opacity
++                view.layer?.backgroundColor = NSColor.red.cgColor
++                view.alphaValue = received
++            }
++        }
++        let icon = #"ZStack { Media("sample").frame(width: 64, height: 24).opacity(amount).id("slot") }.frame(width: 64, height: 24).opacity(groupAlpha)"#
++        let row = "ZStack { if shown && i == 5 { \(icon) } }.frame(height: 40).fillWidth()"
++        let size = CGSize(width: 192, height: 120)
++        var plain: [Int] = []
++        for rows in [false, true] {
++            let body = rows ? "ScrollView { List(spacing: 0) { for i in range(200) key i { \(row) }.rowHeight(40) } }"
++                            : "ZStack { if shown { \(icon) } }.fillWidth().fillHeight()"
++            let source = "state shown = false\nstate amount = 1.0\nstate groupAlpha = 1.0\n" + body
++            let (page, _) = try makeHostedView(source, state: ["amount": .double(levels[0]), "groupAlpha": .double(group)], size: size, media: { _, _ in
++                Icon(layerBacked: true, followsOpacity: follows)
++            })
++            if rows { scrollAndFlush(page, try XCTUnwrap(page.firstScroll()), to: 200) }
++            func change(_ key: String, _ value: Value) {
++                page.publish(key, value)
++                page.updateNow()
++                flush(page)
++            }
++            change("shown", .bool(true))
++            for (step, amount) in (levels + [0.5]).enumerated() {
++                if step == levels.count {
++                    change("shown", .bool(false))
++                    XCTAssertTrue(page.natives.isEmpty)
++                    change("amount", .double(amount))
++                    change("shown", .bool(true))
++                } else if step != 0 {
++                    change("amount", .double(amount))
++                }
++                let expected = Float(amount * (follows ? group : 1))
++                let tag = "rows=\(rows) follow=\(follows) group=\(group) step=\(step) own=\(amount)"
++                XCTAssertTrue(page.rustPage?.isLive == true && page.rustDeferredLayout, tag)
++                if rows { XCTAssertEqual(realizedCount(in: page), 0, tag) }
++                let bytes = try LoomUITests.picture(of: XCTUnwrap(page.layer), page.bounds, scale: 1, bytesPerRow: Int(size.width) * 4)
++                var red = 0, intensity = 0
++                for i in stride(from: 0, to: bytes.count, by: 4) where bytes[i] > bytes[i + 1] {
++                    red += 1
++                    intensity += Int(bytes[i]) - Int(bytes[i + 1])
++                }
++                if !rows { plain.append(intensity) }
++                let delta = intensity - plain[step]
++                let live = page.natives.values.first as? Icon
++                let layer = live?.view.layer?.opacity ?? -1
++                let media = page.controlElements.values.first { $0.kind == .media }
++                let field = media.flatMap { page.rustPage?.inputLayer($0) }
++                print("QA-LIST \(tag) expected=\(expected) received=\(live?.received ?? -1) layer=\(layer) field=\(field?.opacity ?? -1) parent=\(media?.parent != nil) red=\(red) intensity=\(intensity) delta=\(delta)")
++                XCTAssertEqual(intensity > 0, expected > 0, tag)
++                XCTAssertEqual(delta, 0, tag)
++                if amount == 0 && live == nil { continue }
++                let item = try XCTUnwrap(live, tag)
++                XCTAssertEqual(page.rustMediaSlots, !rows, tag)
++                XCTAssertEqual(page.natives.count, 1, tag)
++                XCTAssertNotNil(item.view.window, tag)
++                XCTAssertEqual(item.view.frame.size, CGSize(width: 64, height: 24), tag)
++                if !follows { XCTAssertEqual(item.received, CGFloat(amount), tag) }
++                XCTAssertEqual(layer, expected, tag)
++            }
++        }
++    }
++
+     func testAViewOfTheAppTakesItsOwnOpacityOnceAsInSwift() throws {
+         final class Icon: EmptyControl { override func update(_ element: Element, theme: LoomTheme, animated: Bool) { view.alphaValue = element.style.opacity } }
+         let source = "state volume = 1.0\nZStack { ZStack { Media(\"on\").opacity(volume > 0 ? 1 : 0)\nMedia(\"off\").opacity(volume > 0 ? 0 : 1) }.opacity(0.5) }.frame(width: 60, height: 60)"
