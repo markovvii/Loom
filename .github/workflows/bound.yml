@@ -1,0 +1,49 @@
+name: Verify the exact load threshold and measure scrolling on a list of 1000 rows
+on:
+  push:
+    branches: [codex/qa28-paging-threshold]
+permissions:
+  contents: read
+env:
+  ENGINE: 9a376b17501cb82f82bb629779af5526c9aef97f
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '4'
+jobs:
+  engines:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 75
+    steps:
+      - name: Keep source and patch line endings consistent
+        shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - name: Record unchanged steps and the behavior of single and grouped loads
+        shell: bash
+        working-directory: engine
+        run: bash ../checks/bound.sh before
+      - name: Run runtime and bridge tests, then measure on the same machine
+        shell: bash
+        working-directory: engine
+        run: bash ../checks/bound.sh after
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: load-more-${{ matrix.system }}
+          path: report
+          retention-days: 5

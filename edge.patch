@@ -1,0 +1,62 @@
+diff --git a/rust/runtime/src/layout/load_more.rs b/rust/runtime/src/layout/load_more.rs
+index e661d982f..d8029b161 100644
+--- a/rust/runtime/src/layout/load_more.rs
++++ b/rust/runtime/src/layout/load_more.rs
+@@ -202,6 +202,8 @@ impl PageLayout {
+         let shape = Some(self.shape());
+         let refresh = self.load_more.source_shape.take() != shape;
+         let mut indices = std::mem::take(&mut self.load_more.indices);
++        let single = !refresh && indices.len() == 1;
++        let mut waiting = false;
+         let mut found = Vec::new();
+         let mut offers = Vec::new();
+         let mut visit = |index: usize| -> Result<bool> {
+@@ -210,8 +212,21 @@ impl PageLayout {
+             let Some(property) = properties.iter().rev().find(|property| property.key == LOAD_MORE) else { return Ok(false) };
+             let Some(element) = self.element(index).filter(|_| property.value != Value::Null) else { return Ok(true) };
+             let Some(scroll) = self.loading_scroll(element) else { return Ok(true) };
+-            found.push((node.identity, self.identity(scroll)));
+-            offers.push((element, scroll, Offer::read(session.values(), property.value)?));
++            let id = self.identity(scroll);
++            let offer = Offer::read(session.values(), property.value)?;
++            if single && let Some(offer) = &offer
++                && offer.id.is_none() && !offer.loading
++                && let [target] = self.load_more.targets.as_slice()
++                && target.id == node.identity && target.scroll == id && target.token == Some(offer.token)
++                && let [source] = self.load_more.scrolls.as_slice()
++                && source.id == id && source.gate.in_flight.is_none() && !source.gate.saw_loading
++                && self.remaining(scroll) > offer.threshold
++            {
++                waiting = true;
++                return Ok(true);
++            }
++            found.push((node.identity, id));
++            offers.push((element, scroll, offer));
+             Ok(true)
+         };
+         if refresh {
+@@ -228,6 +243,9 @@ impl PageLayout {
+         }
+         self.load_more.source_shape = shape;
+         self.load_more.indices = indices;
++        if waiting {
++            return Ok(());
++        }
+         let mut tracker = std::mem::take(&mut self.load_more);
+         if !found.iter().copied().eq(tracker.targets.iter().map(|target| (target.id, target.scroll))) {
+             tracker.settle(found);
+diff --git a/rust/runtime/tests/load_more.rs b/rust/runtime/tests/load_more.rs
+index 5a773f5b1..4f8bcc932 100644
+--- a/rust/runtime/tests/load_more.rs
++++ b/rust/runtime/tests/load_more.rs
+@@ -67,7 +67,9 @@ fn a_list_asks_for_more_once_near_its_end_and_again_after_rows_arrive() {
+     assert!(list.asks(&[], 0.).is_empty());
+     assert!(list.asks(&[], 540.).is_empty());
+     assert!(list.asks(&[], 0.).is_empty());
+-    assert!(list.asks(&[], 20.).is_empty());
++    assert!(list.asks(&[], 9.).is_empty());
++    assert!(list.asks(&[], 0.).is_empty());
++    assert!(list.asks(&[], 1.).is_empty());
+     assert!(list.page.snapshot().unwrap().moves_on);
+     assert_eq!(list.asks(&[], 0.), asked(40));
+     assert!(list.asks(&[], 0.).is_empty());
