@@ -1,0 +1,71 @@
+name: Replay the three double clicks with and without the obsolete cursor command
+on:
+  push:
+    branches: [codex/qa28-click-replays]
+permissions:
+  contents: read
+env:
+  REF: 11277ce629079b23ec4dea86412da4da8388248e
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Check both profiles and the recorded presses
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo 'a18a949fd4f4e186b7543210a0c4a5ccb071dba0ceacda6b17ccad0e6b0e366f  ../checks/event.patch' | sha256sum --check
+          sha256sum rust/runtime/tests/fixtures/press*.txt > ../fixtures.txt
+          for kind in debug release; do
+            flags=()
+            if test "$kind" = release;then flags+=(--release);fi
+            for phase in reference final;do
+              echo "$kind $phase"
+              rc=0
+              (cd rust && cargo test --offline --locked "${flags[@]}" --lib -p loom-bridge page::interaction::tests:: -- --nocapture) > "../$kind-$phase.log" 2>&1 || rc=$?
+              grep -E '^test result:|^test .* [.][.][.] FAILED|a row with a button in it: two clicks|a disabled text field in a row: two clicks|^  left: |^ right: ' "../$kind-$phase.log" |tail -14
+              sha256sum --check ../fixtures.txt
+              if test "$phase" = reference;then
+                test "$rc" = 101
+                grep -F 'qa_second_click_release_order_matches_swift_recording ... FAILED' "../$kind-$phase.log"
+                grep -F '1 failed;' "../$kind-$phase.log"
+                git apply ../checks/event.patch
+                git diff --check
+                git diff |bash scripts/unsafe-diff.sh -
+              else
+                test "$rc" = 0
+                grep -F 'qa_second_click_release_order_matches_swift_recording ... ok' "../$kind-$phase.log"
+                git apply --reverse ../checks/event.patch
+                git diff --exit-code HEAD
+              fi
+            done
+          done
