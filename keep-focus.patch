@@ -1,0 +1,26 @@
+diff --git a/Sources/LoomUI/Renderer/RustKeys.swift b/Sources/LoomUI/Renderer/RustKeys.swift
+index 5f2a4e5f5..f7e511ef9 100644
+--- a/Sources/LoomUI/Renderer/RustKeys.swift
++++ b/Sources/LoomUI/Renderer/RustKeys.swift
+@@ -137,7 +137,7 @@ extension Screen {
+         guard drawsRustPage, hostedPage?.takesKeys == true, painter.field == nil, painter.timeEntry == nil else { return false }
+         Self.rustTypingScreen = self
+         Self.pressesRustField = sendRust([[.int(16), .null, .double(Double(p.x)), .double(Double(p.y)), .int(clicks), .bool(modifiers & 1 != 0)]])
+-        if Self.pressesRustField { unfocus() }
++        if Self.pressesRustField { (wantedFocus, leavesRust) = (nil, false) }
+         return Self.pressesRustField
+     }
+ 
+diff --git a/Sources/LoomUI/Renderer/Screen.swift b/Sources/LoomUI/Renderer/Screen.swift
+index bba69cdc0..234b351ff 100644
+--- a/Sources/LoomUI/Renderer/Screen.swift
++++ b/Sources/LoomUI/Renderer/Screen.swift
+@@ -1822,7 +1822,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         if button == 0, !swiped { pressHostedPage() }
+         #if os(Linux) || os(Windows)
+         if runtime.hasGeometryBindings, rustWheelPoint != nil, glideOwner?.kind == .page, let list = hostedPage?.turnedList { glideOwner = GlideOwner(list.element, .scroll) }
+-        if button == 0, pressRustField(p, clicks: clicks, modifiers: modifiers) { return }
++        if button == 0, pressRustField(p, clicks: clicks, modifiers: modifiers) { return focus(nil) }
+         #endif
+         wakeHostedPage()
+         cancelTextDrag()
