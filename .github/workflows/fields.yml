@@ -1,0 +1,115 @@
+name: IME replay on the packaged Linux desktop when Tab leaves an unfinished edit
+on:
+  push:
+    branches: [codex/qa28-fields-and-replay]
+permissions:
+  contents: read
+env:
+  SOURCE: 1f845791f266d05e576278b2eb4b894b0870a07f
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  drive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 155
+    env:
+      LOOM_HOST_AVX2: 0
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LOOM_SWIFT_FLAGS: -j 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Build the release page bridge
+        working-directory: engine
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          swift --version
+          test ! -s .gitmodules || git submodule status
+          bash Scripts/build-rust.sh
+          bash Scripts/build-rust.sh --check
+          test -s rust/target/release/libloom_bridge.a
+          df -h .
+      - name: Compare release binaries with the same replay at four scales
+        working-directory: engine
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/records"
+          git apply --check ../checks/tests.patch ../checks/activeprod.patch
+          git apply ../checks/tests.patch
+          export LOOM_RUST_LIBRARY="$PWD/rust/target/release" LOOM_PHYSICS_LIBRARY="$PWD/rust/target/release"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-xdg"
+          mkdir -m700 "$XDG_RUNTIME_DIR"
+          p="$RUNNER_TEMP/records"
+          for mode in before after;do
+            if test "$mode" = after;then git apply ../checks/activeprod.patch;git diff --stat;git diff --check;fi
+            if ! bash Devkit/desktop/package.sh > "$RUNNER_TEMP/desktop-$mode.txt" 2>&1; then
+              grep -iaE 'error:|failed to|undefined reference|cannot find' "$RUNNER_TEMP/desktop-$mode.txt" |tail -24 |cut -c1-220 || true
+              tail -15 "$RUNNER_TEMP/desktop-$mode.txt"|cut -c1-201
+              exit 1
+            fi
+            (
+              cd Devkit/desktop
+              export LD_LIBRARY_PATH="$PWD/dist/LoomDesktop:${LD_LIBRARY_PATH:-}"
+              sha256sum dist/LoomDesktop/LoomDesktop dist/LoomDesktop/libloom_gpui.so | tee "$p/$mode.sha256"
+              for flag in 0 1; do
+                if test "$mode-$flag" = after-0; then continue; fi
+                export TG_RUST_ONLY=0 TG_LOOM_SWIFT_OFF=0 TG_RUST_UI="$flag" TG_RUST_KEYS="$flag" TG_RUST_UI_PAGES="$flag"
+                status=0
+                log="$p/$mode-$flag.log"
+                xvfb-run -a dbus-run-session -- python3 -Bu Tests/ime/check.py replay dist/LoomDesktop > "$log" 2>&1 || status=$?
+                echo "$status" > "$p/$mode-$flag.status"
+                sed -e '1,/^        form.write_text/d' -e '/^.*encoding="utf-8")$/,$d' Tests/ime/check.py > "$p/two.loom"
+                sed -i '1i state word = "ab"' "$p/two.loom"
+                grep -q '^state digits = "12"' "$p/two.loom"
+                trace="$p/$mode-$flag-fields.txt"
+                xvfb-run -a dbus-run-session -- dist/LoomDesktop/LoomDesktop "$p/two.loom" --verbose --size 420x560 --scale 1 --click 200,32 --key end --preedit zhong --key tab --preedit 3 --key shift-tab --key tab --shot "$p/$mode-$flag.png" > "$trace" 2>&1
+                grep 'LoomDesktop: field ' "$trace" | tail -10
+                if test "$flag" = 1; then grep -Eq 'LoomDesktop: field [0-9]{6,} "abzhong"' "$trace" || touch "$p/$mode.missing"; fi
+                grep -E 'Tab and Shift|DIFFERENT|Traceback|[Ee]rror' "$log" | tail -19 |cut -c1-365 || true
+                tail -3 "$log" |cut -c1-350
+              done
+            )
+          done
+          test "$(cut -c1-64 "$p/before.sha256" |head -1)" != "$(cut -c1-64 "$p/after.sha256"|head -1)"
+          grep '^same Tab and Shift-Tab' "$p/before-0.log"
+          grep '^DIFFERENT Tab and Shift-Tab' "$p/before-1.log"
+          grep '^same Tab and Shift-Tab' "$p/after-1.log"
+          test "$(cat "$p/after-1.status")" = 0
+          test ! -f "$p/before.missing"
+          test ! -f "$p/after.missing"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: ime-window
+          path: ${{ runner.temp }}/records/
+          if-no-files-found: warn
+          retention-days: 4
