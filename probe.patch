@@ -1,0 +1,103 @@
+diff --git a/Tests/LoomUITests/RustPageChangeTests.swift b/Tests/LoomUITests/RustPageChangeTests.swift
+--- a/Tests/LoomUITests/RustPageChangeTests.swift
++++ b/Tests/LoomUITests/RustPageChangeTests.swift
+@@ -787,7 +787,99 @@
+         for (index, pair) in zip(pictures[0], pictures[1]).enumerated() { XCTAssertLessThan(try differing(pair.0, pair.1), 12, "\(index)"); XCTAssertGreaterThan(try differing(pair.0, pictures[0][(index + 1) % 3]), 100) }
+     }
+ 
++    func testQAListOpacityOrdinaryPage() throws {
++        try compareRowOpacity(rows: false, follows: false, outer: 1, levels: [1, 0, 0.5, 1])
++        try compareRowOpacity(rows: false, follows: true, outer: 0.5, levels: [1])
++    }
++
++    func testQAListOpacityOwn() throws {
++        try compareRowOpacity(rows: true, follows: false, outer: 1, levels: [1, 0, 0.5, 1])
++    }
++
++    func testQAListOpacityParent() throws {
++        try compareRowOpacity(rows: true, follows: true, outer: 0.5, levels: [1])
++    }
++
++    func testQAListOpacityIndependent() throws {
++        try compareRowOpacity(rows: true, follows: false, outer: 0.5, levels: [1])
++    }
++
++    func testQAListOpacityProduct() throws {
++        try compareRowOpacity(rows: true, follows: true, outer: 0.5, levels: [0.5])
++    }
++
++    private func compareRowOpacity(rows: Bool, follows: Bool, outer: Double, levels: [Double]) throws {
++        final class Icon: EmptyControl {
++            var received: CGFloat = -1
++            override func update(_ element: Element, theme: LoomTheme, animated: Bool) {
++                received = element.style.opacity
++                view.alphaValue = received
++            }
++        }
++        let icon = #"ZStack { Media("sample").frame(width: 64, height: 24).opacity(amount).id("slot") }.frame(width: 64, height: 24).opacity(groupAlpha)"#
++        let row = "ZStack { if shown && i == 5 { \(icon) } }.frame(height: 40).fillWidth()"
++        let content = rows ? "ScrollView { List(spacing: 0) { for i in range(200) key i { \(row) }.rowHeight(40) } }"
++                           : "ZStack { if shown { \(icon) } }.fillWidth().fillHeight()"
++        let source = "state shown = false\nstate amount = 1.0\nstate groupAlpha = 1.0\n" + content
++        let size = CGSize(width: 192, height: 120)
++        var reference: [Data] = []
++        XCTAssertEqual(pageDisplays, [false, true])
++        try inBothDisplays(trial: true) { rust in
++            let (page, _) = try makeHostedView(source, state: ["amount": .double(levels[0]), "groupAlpha": .double(outer)], size: size, media: { _, _ in
++                let control = Icon(layerBacked: true, followsOpacity: follows)
++                control.view.layer?.backgroundColor = NSColor.red.cgColor
++                return control
++            })
++            if rows { scrollAndFlush(page, try XCTUnwrap(page.firstScroll()), to: 200) }
++            func change(_ key: String, _ value: Value) {
++                page.publish(key, value)
++                page.updateNow()
++                flush(page)
++            }
++            change("shown", .bool(true))
++            for (step, amount) in (levels + [levels[0]]).enumerated() {
++                if step == levels.count {
++                    change("shown", .bool(false))
++                    XCTAssertTrue(page.natives.isEmpty)
++                    change("amount", .double(amount))
++                    change("shown", .bool(true))
++                } else if step != 0 {
++                    change("amount", .double(amount))
++                }
++                let tag = "rust=\(rust) rows=\(rows) follow=\(follows) group=\(outer) step=\(step) own=\(amount)"
++                XCTAssertEqual(page.rustDeferredLayout, rust, tag)
++                if rust {
++                    XCTAssertEqual(page.rustMediaSlots, !rows, tag)
++                    if rows { XCTAssertEqual(realizedCount(in: page), 0, tag) }
++                }
++                let live = try XCTUnwrap(page.natives.values.first as? Icon, tag)
++                let element = try XCTUnwrap(page.controlElements.values.first { page.nativeControl(for: $0) === live }, tag)
++                let layer = try XCTUnwrap(live.view.layer, tag)
++                var plane: CALayer? = page.rustPage?.inputLayer(element)
++                var projection: [Float] = []
++                while let current = plane {
++                    projection.append(current.opacity)
++                    plane = current.superlayer
++                }
++                let bitmap = try LoomUITests.picture(of: XCTUnwrap(page.layer), CGRect(x: 0, y: 0, width: 176, height: 120), scale: 1)
++                let visible = stride(from: 0, to: bitmap.count, by: 4).filter { bitmap[$0] > bitmap[$0 + 1] }.count
++                if !rust { reference.append(bitmap) }
++                let baseline = try XCTUnwrap(reference.indices.contains(step) ? reference[step] : nil, tag)
++                XCTAssertEqual(bitmap.count, baseline.count, tag)
++                let changed = stride(from: 0, to: min(bitmap.count, baseline.count), by: 4).filter { at in
++                    (0..<4).contains { bitmap[at + $0] != baseline[at + $0] }
++                }.count
++                print("QA-LIST \(tag) received=\(live.received) layer=\(layer.opacity) parent=\(element.parent != nil) projection=\(projection) red=\(visible) changed=\(changed)")
++                XCTAssertEqual(live.view.frame.size, CGSize(width: 64, height: 24), tag)
++                if !follows { XCTAssertEqual(live.received, CGFloat(amount), tag) }
++                XCTAssertEqual(layer.opacity, Float(amount * (follows ? outer : 1)), tag)
++                XCTAssertEqual(visible > 0, amount > 0, tag)
++                XCTAssertEqual(changed, 0, tag)
++            }
++        }
++    }
++
+     func testAViewOfTheAppTakesItsOwnOpacityOnceAsInSwift() throws {
+         final class Icon: EmptyControl { override func update(_ element: Element, theme: LoomTheme, animated: Bool) { view.alphaValue = element.style.opacity } }
+         let source = "state volume = 1.0\nZStack { ZStack { Media(\"on\").opacity(volume > 0 ? 1 : 0)\nMedia(\"off\").opacity(volume > 0 ? 0 : 1) }.opacity(0.5) }.frame(width: 60, height: 60)"
+         try inBothDisplays(trial: true) { rust in
