@@ -1,0 +1,53 @@
+diff --git a/rust/runtime/src/display/chart/step.rs b/rust/runtime/src/display/chart/step.rs
+index 66e6d74..db0f589 100644
+--- a/rust/runtime/src/display/chart/step.rs
++++ b/rust/runtime/src/display/chart/step.rs
+@@ -782,7 +782,11 @@ impl ChartSource<'_> {
+         let (data, preview_kind, range) = if let Some((window, zoom_range)) = &self.pie_zoom {
+             (slice_data(&full_data, window.clone()), ChartKind::StackedBars, *zoom_range)
+         } else {
+-            let kind = if self.kind == ChartKind::Pie { ChartKind::Percent } else { self.kind };
++            let kind = match self.kind {
++                ChartKind::Bars => ChartKind::StackedBars,
++                ChartKind::Pie => ChartKind::Percent,
++                kind => kind,
++            };
+             (full_data, kind, selection.range)
+         };
+         let colors = self.series_colors(dark)?;
+diff --git a/rust/runtime/tests/scene.rs b/rust/runtime/tests/scene.rs
+index 4bfff57..fb26620 100644
+--- a/rust/runtime/tests/scene.rs
++++ b/rust/runtime/tests/scene.rs
+@@ -794,6 +794,31 @@ fn line_chart_and_preview_share_the_series_and_use_rounded_strokes() {
+     assert!(source.mitered_stroke());
+ }
+ 
++#[test]
++fn only_the_preview_stacks_the_series_of_a_grouped_bar_chart() {
++    use loom_charts::ChartKind;
++    use loom_runtime::model::Frame;
++    let bytes = hex_bytes(include_str!("fixtures/chart-selection.txt"));
++    let mut page = Page::open(&bytes);
++    page.set(0, Input::List(&[Input::Bool(true), Input::Bool(true)]));
++    let mut source =
++        page.scene.commands.iter().find_map(|c| c.chart(&page.session, &page.layout).unwrap()).unwrap();
++    let bounds = Frame { x: 0., y: 0., width: 300., height: 200. };
++    let strip = Frame { height: 40., ..bounds };
++    source.kind = ChartKind::Bars;
++    let grouped = source.stroke_chart(bounds, 2., false).unwrap().unwrap();
++    let preview = source.stroke_preview(strip, 2., false).unwrap().unwrap();
++    source.kind = ChartKind::StackedBars;
++    let stacked = source.stroke_chart(bounds, 2., false).unwrap().unwrap();
++    let expected = source.stroke_preview(strip, 2., false).unwrap().unwrap();
++    assert_ne!(grouped.bars, stacked.bars);
++    assert_eq!(preview.bars.len(), 2);
++    let lower = preview.bars[0].1[0];
++    let upper = preview.bars[1].1[0];
++    assert_eq!((lower.x, lower.y), (upper.x, upper.y + upper.height));
++    assert_eq!(preview.bars, expected.bars);
++}
++
+ #[test]
+ fn chart_legend_and_grouped_axis_ticks_match_swift_rules() {
+     use loom_runtime::model::Frame;

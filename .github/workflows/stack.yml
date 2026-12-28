@@ -1,0 +1,72 @@
+name: Grouped columns in the plot and stacked bars in its preview
+on:
+  push:
+    branches: [codex/qa28-stack-preview]
+permissions:
+  contents: read
+env:
+  REF: 5e0cca6141d5f53ce620c21d040dc01635f2484c
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  render:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Verify the new test exposes the incorrect layout
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          cargo --version
+          git apply --check ../checks/stack.patch
+          git apply --include=rust/runtime/tests/scene.rs ../checks/stack.patch
+          cd rust
+          if cargo test --locked -p loom-runtime --test scene -- only_the_preview_stacks > "$RUNNER_TEMP/parent.log" 2>&1; then
+            echo "Baseline unexpectedly passed"
+            exit 1
+          fi
+          tail -24 "$RUNNER_TEMP/parent.log"
+          grep -q 'only_the_preview_stacks_the_series_of_a_grouped_bar_chart .* FAILED' "$RUNNER_TEMP/parent.log"
+          grep -q '0 passed; 1 failed;' "$RUNNER_TEMP/parent.log"
+      - name: Apply just the layout change and check all scene and chart interactions
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          git apply --include=rust/runtime/src/display/chart/step.rs ../checks/stack.patch
+          git diff --check
+          git diff --stat
+          git diff | bash scripts/unsafe-diff.sh -
+          cd rust
+          cargo test --locked -p loom-runtime --test scene --test chart_access --test chart_input
+          cargo test --locked -p loom-runtime --lib -- chart preview
+      - name: Rendering and the bridge
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          cargo test --locked -p loom-render --test runtime -- chart preview
+          cargo test --locked -p loom-bridge --lib -- chart
