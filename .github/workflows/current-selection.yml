@@ -1,0 +1,78 @@
+name: Compare typing and bridge suites on both desktop systems (current-selection)
+on:
+  push:
+    branches: [codex/qa28-current-selection]
+permissions:
+  contents: read
+env:
+  REF: 6066e9aab0679b456f86eb1aed0392de7f5a296e
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare stock and patch on the same runner
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo '71cd2fe792e157003fffb22828d3567fff366dffbe4852e34354ebbef6c0bfcf  ../checks/bound-release.patch
+          d61faf9f3ca30b2542af503c788ae22d186145dedd3969afacb0032280a395fc  ../checks/bound-tests.patch' | sha256sum --check
+          git apply ../checks/bound-tests.patch
+          for phase in reference final; do
+            git diff --check
+            git diff |bash scripts/unsafe-diff.sh -
+            rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-bridge --no-fail-fast) > ../$phase.log 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tail -15 ../$phase.log
+            grep -q '^test result:' ../$phase.log
+            grep -E '^test .* FAILED' ../$phase.log | sort > ../$phase.fail || true
+            grep -E '^test result:|^test .* FAILED|left:|right:' ../$phase.log |head -40
+            if test "$phase" = reference; then
+              git apply --reverse ../checks/bound-tests.patch
+              git diff --exit-code HEAD
+              git apply ../checks/bound-release.patch
+            fi
+          done
+          for probe in an_outgoing_word_is_offered_once_and_withdrawn_on_cancellation a_replaced_selection_cannot_land_in_another_field; do
+            grep -F "${probe} ... FAILED" ../reference.fail
+            grep -F "${probe} ... ok" ../final.log
+          done
+          test "$(( $(wc -l < ../reference.fail) - $(wc -l < ../final.fail) ))" = 2
+          test -z "$(comm -13 ../reference.fail ../final.fail)"
+      - name: Exercise all runtime tests and optimized interactions
+        if: always() && !cancelled()
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          (cd .. && git apply --reverse --check ../checks/bound-release.patch)
+          cargo test --offline --locked --release --lib -p loom-bridge page::interaction::tests::
+          cargo test --offline --locked -p loom-runtime --no-fail-fast
