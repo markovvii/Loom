@@ -1,0 +1,109 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/DesktopStageTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/DesktopStageTests.swift
+index 41f7bc3a3..ce005feca 100644
+--- a/Devkit/desktop/Tests/LoomDesktopTests/DesktopStageTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/DesktopStageTests.swift
+@@ -5681,9 +5681,12 @@ final class DesktopStageTests: LayerWindowTestCase {
+         var kinds: [[LoomEventKind?]] = []
+         view.onEmit = { [unowned view] _, _ in kinds.append([view.activationEvent?.eventKind, view.menuEvent?.eventKind]) }
+         let frame = view.renderedFrame(try XCTUnwrap(view.element(id: "button"))), point = view.convert(CGPoint(x: frame.midX, y: frame.midY), to: nil)
++        try press("tab")
++        try press("menu")
++        XCTAssertNil(view.menuEvent)
+         press(point)
+         press(point, button: 1)
+-        XCTAssertEqual(kinds, [[.primaryUp, nil], [.secondaryDown, .secondaryDown]])
++        XCTAssertEqual(kinds, [[.secondaryDown, .secondaryDown], [.primaryUp, nil], [.secondaryDown, .secondaryDown]])
+         XCTAssertNil(view.activationEvent)
+         XCTAssertNil(view.menuEvent)
+     }
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/HostedTabGroupTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/HostedTabGroupTests.swift
+index 35a24dcb7..aee15246c 100644
+--- a/Devkit/desktop/Tests/LoomDesktopTests/HostedTabGroupTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/HostedTabGroupTests.swift
+@@ -8,8 +8,7 @@ import LoomNavigation
+ import LoomUI
+ import XCTest
+ 
+-final class HostedTabGroupTests: XCTestCase {
+-    private let size = CGSize(width: 440, height: 100)
++final class HostedTabGroupTests: LayerWindowTestCase {
+     private var saved = (LoomTabGroup.lensEnabled, LoomTabGroup.reduceMotion, LoomTabGroup.now, LoomTabGroup.eventTime)
+     private var time = 10.0
+     private var events: [String] = []
+@@ -41,7 +40,7 @@ final class HostedTabGroupTests: XCTestCase {
+     override func setUp() {
+         super.setUp()
+         saved = (LoomTabGroup.lensEnabled, LoomTabGroup.reduceMotion, LoomTabGroup.now, LoomTabGroup.eventTime)
+-        DesktopStage.install()
++        size = CGSize(width: 440, height: 100)
+         Screen.isWindowActive = { true }
+         LoomHostMotion.now = { [unowned self] in time }
+         LoomTabGroup.now = { [unowned self] in time }
+@@ -52,28 +51,21 @@ final class HostedTabGroupTests: XCTestCase {
+ 
+     override func tearDown() {
+         (LoomTabGroup.lensEnabled, LoomTabGroup.reduceMotion, LoomTabGroup.now, LoomTabGroup.eventTime) = saved
+-        Desktop.leaveStage()
+         Desktop.ahead = 0
+         Screen.isWindowActive = loom_host_active
+         super.tearDown()
+     }
+ 
+-    private struct Hosted {
+-        let stage: DesktopStage
+-        let view: LoomView
+-        let screen: Screen
+-    }
++    private typealias Hosted = (view: LoomView, screen: Screen)
+ 
+     private func open() throws -> Hosted {
+-        let window = LoomViewWindow(size: size)
+-        let view = LoomView(document: try LoomCompiler.compile(Self.bar), context: LoomUIContext(theme: .light, localize: { $0 }), frame: window.root.bounds, trust: .app)
++        let view = LoomView(document: try LoomCompiler.compile(Self.bar), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(origin: .zero, size: size), trust: .app)
+         view.onEmit = { [unowned self] name, arguments in events.append(name + arguments.map { $0.asString ?? "\($0.asInt ?? -9)" }.joined()) }
+-        window.root.addSubview(view)
+-        let hosted = Hosted(stage: try DesktopStage(window, title: "Tabs"), view: view, screen: try XCTUnwrap(view.surface as? Screen))
+-        hosted.stage.show()
+-        for clock in [hosted.screen.clock, hosted.stage.screen.clock] { clock.uptime = { 0 } }
++        try openWindow("Tabs", with: view)
++        let screen = try XCTUnwrap(view.surface as? Screen)
++        for clock in [screen.clock, stage.screen.clock] { clock.uptime = { 0 } }
+         show(after: 0)
+-        return hosted
++        return (view, screen)
+     }
+ 
+     private func show(after pause: Double) {
+@@ -85,8 +77,6 @@ final class HostedTabGroupTests: XCTestCase {
+     private func drag(_ p: CGPoint) { mouse(0, Float(p.x), Float(p.y), 1, 0, 0) }
+     private func release(_ p: CGPoint, button: UInt32 = 0) { mouse(2, Float(p.x), Float(p.y), button, 1, 0) }
+ 
+-    private func type(_ name: String) throws { key(0, UInt32(try XCTUnwrap(Screen.keys.firstIndex(of: name))), 0) }
+-
+     private func marker(_ hosted: Hosted) throws -> CGRect { try XCTUnwrap(hosted.screen.painter.tabs).marker(at: hosted.screen.clock.now).frame }
+     private func item(_ index: Int, _ shift: Int = 0) -> CGPoint { CGPoint(x: 20 + 4 + 98 * index + 49 + shift, y: 34) }
+ 
+@@ -116,7 +106,7 @@ final class HostedTabGroupTests: XCTestCase {
+         show(after: 1)
+         press(item(0))
+         drag(item(2))
+-        try type("escape")
++        try press("escape")
+         release(item(2))
+         XCTAssertEqual(takeEvents(), ["preview0", "preview2", "preview-1"])
+         show(after: 1)
+@@ -145,9 +135,11 @@ final class HostedTabGroupTests: XCTestCase {
+ 
+     func testTheKeyboardAndTheAppMoveTheMarker() throws {
+         let hosted = try open()
+-        try type("tab")
+-        try type("tab")
+-        try type("space")
++        try press("tab")
++        try press("tab")
++        try press("menu")
++        XCTAssertEqual(takeEvents(), ["menub"])
++        try press("space")
+         show(after: 0)
+         show(after: 0.1)
+         XCTAssertGreaterThan(try marker(hosted).minX, slot(0).minX)

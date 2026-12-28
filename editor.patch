@@ -1,0 +1,44 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/OpeningPressStageTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/OpeningPressStageTests.swift
+--- a/Devkit/desktop/Tests/LoomDesktopTests/OpeningPressStageTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/OpeningPressStageTests.swift
+@@ -221,6 +221,40 @@
+         XCTAssertTrue(window.makeFirstResponder(field))
+         settle()
+         return (field, editor)
++    }
++
++    func testAWindowMenuCoversTheHostedEditor() throws {
++        try menuCoversTheHostedEditor(true)
++    }
++
++    func testAPresenterMenuCoversTheHostedEditor() throws {
++        try menuCoversTheHostedEditor(false)
++    }
++
++    private func menuCoversTheHostedEditor(_ throughWindow: Bool) throws {
++        let (field, editor) = try openMenuAboveAField(throughWindow: throughWindow)
++        let first = try XCTUnwrap(menu)
++        editor.setAttributedText(NSAttributedString(string: "text", attributes: editor.typingAttributes))
++        editor.select(NSRange(location: 2, length: 0))
++        settle()
++        var opened = 0
++        field.onHostSecondaryPointer = { event, _ in
++            XCTAssertEqual(event.eventKind, .secondaryDown)
++            opened += 1
++            return true
++        }
++        XCTAssertTrue(LoomMenuPresenter.isShown)
++        try press("menu", 32)
++        XCTAssertEqual(opened, 0)
++        try press("menu")
++        XCTAssertEqual(opened, 0, "throughWindow = \(throughWindow)")
++        XCTAssertTrue(menu === first && !first.isClosed)
++        first.close()
++        settle()
++        XCTAssertTrue(window.firstResponder === field)
++        let before = opened
++        try press("menu")
++        XCTAssertEqual(opened, before + 1)
+     }
+ 
+     private func typeAndChooseAboveAField(throughWindow: Bool) throws {
