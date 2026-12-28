@@ -1,0 +1,87 @@
+name: Read two adjacent controls from the same window and use both
+on:
+  push:
+    branches: [codex/qa28-two-scroll-areas]
+permissions:
+  contents: read
+env:
+  SOURCE: 1f845791f266d05e576278b2eb4b894b0870a07f
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  drive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      LOOM_HOST_AVX2: 0
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LOOM_PORTABLE: 1
+      LOOM_HOST_CAPTURE: 1
+      CARGO_BUILD_JOBS: 4
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Same desktop test and probe on both revisions
+        working-directory: engine
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo '610607bae3b0b9c65f68fbe939de43092513d8c9e5b5444c3540a4c31dc50c4b  ../checks/page-prod.patch' | sha256sum --check
+          git apply --check ../checks/page-prod.patch
+          git apply ../checks/page-prod.patch
+          cp ../checks/Pair.swift Devkit/desktop/Tests/LoomDesktopTests/ScrollAccessTests.swift
+          cp ../checks/ScrollWindow.swift Devkit/desktop/Tests/LoomDesktopTests/
+          swift --version
+          mkdir -p "$RUNNER_TEMP/proof"
+      - name: Call increment twice and increment then setValue using one description
+        working-directory: engine
+        run: |
+          set -eu
+          rc=0
+          bash ../checks/pair.sh before || rc=$?
+          grep -F 'Executed 10 tests, with 0 failures' "$RUNNER_TEMP/proof/before-0-bars.log"
+          grep 'fast ' "$RUNNER_TEMP/proof/before-1-bars.log"
+          echo "Before while hosting under Rust: $rc"
+      - name: Run the hosted scroll action directly on the Rust page
+        working-directory: engine
+        run: |
+          set -eu
+          echo '7ec11c825514801b8140bc91aa7792197c36ad960d4215f6186298681eee48f4  ../checks/direct-prod.patch' | sha256sum --check
+          git apply --reverse ../checks/page-prod.patch
+          git apply ../checks/direct-prod.patch
+          git diff --check
+          bash ../checks/pair.sh after
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: paired-actions
+          path: ${{ runner.temp }}/proof
+          retention-days: 4
