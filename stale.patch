@@ -1,0 +1,234 @@
+diff --git a/rust/bridge/PAGE.md b/rust/bridge/PAGE.md
+index 40af2d4e0..2e5705bc8 100644
+--- a/rust/bridge/PAGE.md
++++ b/rust/bridge/PAGE.md
+@@ -71,7 +71,7 @@ A host whose wheel events have no phases sends one precise wheel event with phas
+ 
+ A focused token field answers left, right, backspace and return itself while its caret stands before the text: it chooses and removes tokens and marks the key as consumed. Send these keys without modifiers only. Presses on its tokens need the width of their titles, which hosts of this packet do not give yet.
+ 
+-Optional points are [x, y] or null. LPU1 is followed by a byte indicating an explicit Consumed change, then a counted list of (u8 kind, u32 instance) changes for focus, pressed appearance, hover color and hover content (0 through 3). The absent instance is u32::MAX. Pressed appearance names the view that is held. The page shrinks and dims it by itself, so a host draws nothing for it. The comparison host can receive one LPT1 selection record here. Any remaining bytes after the changes and optional selection are the LPF1 for this event, with its effects. Read each effect once. A purely visual control change can occur without a new LPF1.
++Optional points are [x, y] or null. LPU1 is followed by a byte indicating an explicit Consumed change, then a counted list of (u8 kind, u32 instance) changes for focus, pressed appearance, hover color and hover content (0 through 3). The absent instance is u32::MAX. Pressed appearance names the view that is held. The page shrinks and dims it by itself, so a host draws nothing for it. After the changes a field drop has byte 2 and its typing reply without the LPU1 header. A change to the outgoing text instead has byte 3 and a counted UTF-8 string: offer this selection for copying outside the window, or withdraw it if empty. A typing reply also ends the offer. While a drag is active the host can send [17, "drag"] to check that the source still allows the copy. The reply is LPU1 and one byte (1 if allowed, 0 otherwise). The comparison host can receive one LPT1 selection record here. Any remaining bytes after the changes and optional selection are the LPF1 for this event, with its effects. Read each effect once. A purely visual control change can occur without a new LPF1.
+ 
+ Only the comparison host in src/border/page_tests/selection.rs supplies glyphs on request 10. A host that declines it keeps the original LPU1 layout. Desktop windows do not consume this extension. LPT1 is present while a selection exists, including a caret. It contains a copy string, u32 instance, two u32 UTF-16 offsets (start inclusive, end exclusive), the selected string and a u32 rectangle count. Each rectangle is four binary64 values (x, y, width, height) in element-local points. Strings have a u32 UTF-8 byte count. The copy string is empty except on Control+C or Command+C. Shift, Control and Command use bits 17, 18 and 20.
+ 
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index 176285ecb..ac1cfdf49 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -115,8 +115,12 @@ fn typed(v: Input<'_>) -> Option<Typed<'_>> {
+ }
+ 
+ fn field(live: &mut super::LivePage, question: &[Input<'_>]) -> Option<Vec<u8>> {
+-    let identity = live.page.focused_identity()?;
+     let mut w = frame::Writer(b"LPU1".to_vec());
++    if let [Input::Text("drag")] = question {
++        w.byte(u8::from(live.page.offered_drag().is_some()))?;
++        return Some(w.0);
++    }
++    let identity = live.page.focused_identity()?;
+     let offset = match question {
+         &[start, _] => Some(integer(start)?),
+         _ => None,
+@@ -512,6 +516,7 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer
+             live.library.replace(library::Replies::read(replies)?)?;
+             live.page.set_loop_pause(pause);
+             live.metrics.install(updates, reset, total);
++            let dragging = live.page.typing().is_some_and(|field| field.active_drag().is_some());
+             let mut moved = None;
+             for input in &events {
+                 if let Some(edit) = follow_press(live, &input.event, surface, modifiers) {
+@@ -570,6 +575,12 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer
+             if let Some(answer) = moved {
+                 w.byte(2)?;
+                 w.put(&answer[4..])?;
++            } else {
++                let offer = live.page.offered_drag();
++                if dragging != offer.is_some() {
++                    w.byte(3)?;
++                    w.string(offer.map_or("", |drag| drag.text()))?;
++                }
+             }
+             live.select_text(&events, modifiers, &mut w)?;
+             if changed && live.metrics.hosted.is_some() {
+@@ -1597,9 +1608,82 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+         });
+     }
+ 
++    fn press_word(id: u64) {
++        use loom_runtime::controls::{caret_places::{CaretPlaces, Letter}, typing::Row};
++        type_field(id, Typed::Focus(Some(0), None));
++        type_field(id, Typed::Select([0, 5]));
++        let handle = find::<PageHandle>(id).unwrap();
++        let mut guard = handle.lock().unwrap();
++        let live = guard.as_mut().unwrap();
++        let area = Frame { x: 0., y: 0., width: 200., height: 50. };
++        let letters = [Letter { start: 0, end: 5, leading: 0., trailing: 50., rtl: false }];
++        let row = Row { units: 0..5, y: 0., height: 50., right_to_left: false, places: CaretPlaces::new(&letters, false, false) };
++        let press = Press { point: Point { x: 10., y: 25. }, clicks: 1, extends: false };
++        let field = live.page.typing().unwrap();
++        assert!(field.hold_selection(press, 1, &Rows { rows: vec![row], area }));
++    }
++
++    #[test]
++    fn an_outgoing_word_is_offered_once_and_withdrawn_on_cancellation() {
++        use Input::{Int, List};
++        let id = open(r#"
++            state word = "alpha beta"
++            TextField("Word", text: $word).frame(width: 200, height: 50)
++        "#);
++        press_word(id);
++        let send = |events: &[Input<'_>]| {
++            let surface = [200, 100, 1, 1, 1, 0, 1, 1].map(Int);
++            let packet = [List(&surface), List(&[]), List(&[Int(0); 3]), List(events)];
++            let answer = dispatch(id, Some(&[b"LPI1", &written(&packet)[..]].concat()));
++            assert_eq!(answer.state, crate::DONE);
++            let bytes = find::<Vec<u8>>(answer.id).unwrap();
++            let mut data = &bytes.strip_prefix(b"LPU1").unwrap()[1..];
++            let looks = count(&mut data);
++            data = &data[5 * looks..];
++            assert!(crate::free(answer.id));
++            data.strip_prefix(&[3]).map(|mut offer| text(&mut offer))
++        };
++        let moved = |x| [Int(6), Int(x), Int(25), Int(3)];
++        assert_eq!(send(&[List(&moved(12))]), None);
++        assert_eq!(send(&[List(&moved(13))]).as_deref(), Some("alpha"));
++        assert_eq!(send(&[List(&moved(15))]), None);
++        assert_eq!(send(&[List(&[Int(7)])]).as_deref(), Some(""));
++        press_word(id);
++        assert_eq!(send(&[List(&moved(20)), List(&[Int(7)])]), None);
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn a_replaced_selection_cannot_land_in_another_field() {
++        let id = open(r#"
++            state first = "alpha beta"
++            state second = ""
++            VStack(spacing: 0) {
++                TextField("First", text: $first).frame(width: 200, height: 50)
++                TextField("Second", text: $second).frame(width: 200, height: 50)
++            }
++        "#);
++        press_word(id);
++        let point = Point { x: 10., y: 75. };
++        {
++            let handle = find::<PageHandle>(id).unwrap();
++            let mut guard = handle.lock().unwrap();
++            let live = guard.as_mut().unwrap();
++            assert!(live.page.typing().unwrap().lift_text(point));
++        }
++        update_first_slot(id, Input::Text("another line"));
++        type_field(id, Typed::Drop { point, offset: None, flags: 0 });
++        crate::with_page_snapshot(id, |s| {
++            let values = s.session.values();
++            assert_eq!(values.text(s.session.state()[0]).unwrap(), "another line");
++            assert_eq!(values.text(s.session.state()[1]).unwrap(), "");
++        }).unwrap();
++        assert!(crate::free(id));
++    }
++
+     #[test]
+     fn dragging_a_word_to_another_field_copies_it_and_transfers_focus() {
+-        use loom_runtime::controls::{caret_places::{CaretPlaces, Letter}, keyboard::COMMAND, typing::Row};
++        use loom_runtime::controls::keyboard::COMMAND;
+         let id = open(r#"
+             state first = "alpha beta"
+             state second = ""
+@@ -1608,18 +1692,12 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+                 TextField("Second", text: $second).limit(3).frame(width: 200, height: 50)
+             }
+         "#);
+-        type_field(id, Typed::Focus(Some(0), None));
+-        type_field(id, Typed::Select([0, 5]));
++        press_word(id);
+         {
+             let handle = find::<PageHandle>(id).unwrap();
+             let mut guard = handle.lock().unwrap();
+             let live = guard.as_mut().unwrap();
+-            let area = Frame { x: 0., y: 0., width: 200., height: 50. };
+-            let letters = [Letter { start: 0, end: 5, leading: 0., trailing: 50., rtl: false }];
+-            let row = Row { units: 0..5, y: 0., height: 50., right_to_left: false, places: CaretPlaces::new(&letters, false, false) };
+-            let press = Press { point: Point { x: 10., y: 25. }, clicks: 1, extends: false };
+             let field = live.page.typing().unwrap();
+-            assert!(field.hold_selection(press, 1, &Rows { rows: vec![row], area }));
+             let point = Point { x: 10., y: 75. };
+             assert!(field.lift_text(point));
+             let release = Control::Release { point, window_local: None, cancelled: true };
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index b9cba2da3..8a8c49cae 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -422,6 +422,16 @@ impl Typing {
+         self.holds_text()
+     }
+ 
++    pub fn active_drag(&self) -> Option<&TextDrag> {
++        let HeldText::Moving(drag) = self.held_text.as_ref()? else { return None };
++        drag.is_active().then_some(drag)
++    }
++
++    pub(crate) fn cancel_text_drag(&mut self) {
++        self.drag.release();
++        self.held_text = Some(HeldText::Cancelled);
++    }
++
+     pub(crate) fn take_drag(&mut self) -> Option<Box<TextDrag>> {
+         self.drag.release();
+         let HeldText::Moving(drag) = self.held_text.take()? else { return None };
+@@ -456,11 +466,11 @@ impl Typing {
+             ..Outcome::default()
+         };
+         if self.holds_text() && !matches!(input, Typed::Drop { .. }) {
+-            self.release_press();
+             if matches!(input, Typed::Key { code, .. } if navigation(code) == Some("escape")) {
+-                self.held_text = Some(HeldText::Cancelled);
++                self.cancel_text_drag();
+                 return Ok(out);
+             }
++            self.release_press();
+         }
+         let keeps_view = match input {
+             Typed::Focus(..) | Typed::Find(..) | Typed::Drag(_) | Typed::Caret { .. } | Typed::Reach(_) => true,
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index dc62a85b6..771ffb080 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -2780,6 +2780,28 @@ impl<'doc> Page<'doc> {
+         spot(&self.layout, point, typing.drag.unit.is_some())
+     }
+ 
++    pub fn offered_drag(&mut self) -> Option<&crate::controls::text_drag::TextDrag> {
++        use crate::layout::tree::Kind;
++        let state = self.interaction.as_mut()?;
++        let field = state.typing.as_mut()?;
++        let drag = field.active_drag()?;
++        let current = state.controls.focus.is_some_and(|source| {
++            let Some(node) = self.session.instances().get(source as usize) else { return false };
++            let Some(shown) = self.layout.active_field(source) else { return false };
++            let Some(target) = state.view.targets().get(source as usize) else { return false };
++            matches!(Kind::from_code(node.kind), Some(Kind::TextField | Kind::SearchField | Kind::TokenField))
++                && !target.control.disabled && !target.control.busy && !field.secure()
++                && node.identity == field.identity && shown.identity == field.identity
++                && drag.is_current(Some((field.identity, &field.editor.edit))) && shown.edit.stands_as(&field.editor.edit)
++                && matches!(access::is_secret(&self.session, source), Ok(false))
++        });
++        if !current {
++            field.cancel_text_drag();
++            return None;
++        }
++        field.active_drag()
++    }
++
+     pub fn drop_field(
+         &mut self,
+         point: Point,
+@@ -2791,6 +2813,9 @@ impl<'doc> Page<'doc> {
+         spot: impl FnOnce(&PageLayout, Option<(InstanceId, &str)>) -> Option<usize>,
+     ) -> Result<Option<usize>> {
+         use crate::{controls::typing::Typing, layout::tree::Kind};
++        if self.typing().is_some_and(|field| field.active_drag().is_some()) && self.offered_drag().is_none() {
++            return Ok(None);
++        }
+         let Some(hit) = self.text_drop_at(point)? else { return Ok(None) };
+         let Some((source, _)) = self.layout.focused_field() else { return Ok(None) };
+         if source == hit.instance { return Ok(spot(&self.layout, None)) }
