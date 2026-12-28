@@ -1,0 +1,11 @@
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -857,6 +857,8 @@
+         assert_eq!(send(2.2, &release), (5, 9));
+         assert_eq!(send(3., &press(30., 2, false)), (0, 31));
+         assert_eq!(send(3.1, &pull(90.)), (0, 31));
++        assert_eq!(send(3.2, &release), (0, 31));
++        assert_eq!(send(4., &press(30., 3, false)), (0, 31));
+         assert!(crate::free(id));
+     }
+ 
