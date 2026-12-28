@@ -1,0 +1,364 @@
+diff --git a/Sources/LoomUI/Renderer/DesktopStage.swift b/Sources/LoomUI/Renderer/DesktopStage.swift
+index d542945bf..5df3a5f08 100644
+--- a/Sources/LoomUI/Renderer/DesktopStage.swift
++++ b/Sources/LoomUI/Renderer/DesktopStage.swift
+@@ -1558,7 +1558,7 @@ public final class DesktopStage: LoomWindowSystem {
+     func follow(active: Bool) {
+         defer { isActive = active }
+         if active, let presenter = LoomPresentedWindow.presenter, !isActive || !presenter.hasKeyWindow { presenter.becameKey(window) }
+-        if !active, isActive { screen.fieldWithKeyboard?.markedKeys.removeAll() }
++        if !active, isActive { screen.top.markedKeys.removeAll() }
+         if active, !isActive, let pane = window.focusTarget as? PlacedPane, pane.isReachable { pane.takeFocus(step: 0) }
+     }
+ 
+@@ -2484,7 +2484,7 @@ extension Screen {
+ 
+     var fieldWithKeyboard: Field? { painter.field ?? keyboardChild?.fieldWithKeyboard }
+ 
+-    public func releaseFieldKey(_ name: String) { fieldWithKeyboard?.markedKeys.remove(name) }
++    public func releaseFieldKey(_ name: String) { top.markedKeys[name] = nil }
+ 
+     func releaseKeyboard() {
+         unfocus()
+diff --git a/Sources/LoomUI/Renderer/Field.swift b/Sources/LoomUI/Renderer/Field.swift
+index 0c74005e0..0ee1f4343 100644
+--- a/Sources/LoomUI/Renderer/Field.swift
++++ b/Sources/LoomUI/Renderer/Field.swift
+@@ -101,7 +101,6 @@ public final class Field {
+     }
+     private(set) var spot: FieldSpot?
+     var token: UInt32?
+-    var markedKeys: Set<String> = []
+     private(set) var synced: String
+     var shift = 0.0
+     var scroll = 0.0
+@@ -173,12 +172,6 @@ public final class Field {
+         set { editor.edit = newValue }
+     }
+ 
+-    func keepsKey(_ name: String, modifiers: UInt32) -> Bool {
+-        if edit.marked != nil { markedKeys.insert(name) }
+-        else if modifiers & 32 == 0 { markedKeys.remove(name) }
+-        return markedKeys.contains(name)
+-    }
+-
+     private var hidesWords: Bool { element?.style.secure == true }
+ 
+     func unit(_ clicks: Int, at offset: Int) -> Range<Int> {
+diff --git a/Sources/LoomUI/Renderer/RustHostedPage.swift b/Sources/LoomUI/Renderer/RustHostedPage.swift
+index adfd8f025..c0832bcef 100644
+--- a/Sources/LoomUI/Renderer/RustHostedPage.swift
++++ b/Sources/LoomUI/Renderer/RustHostedPage.swift
+@@ -130,7 +130,7 @@ final class RustHostedPage {
+               !["key", "fieldKey", "paste"].contains(where: runtime.hasHandler) else { return false }
+         return runtime.document.nodes.allSatisfy { node in
+             switch node.kind {
+-            case .textField: return !node.props.contains { [.onChange, .onTap, .onFocus, .secretField].contains($0.key) }
++            case .textField: return !node.props.contains { [.onChange, .onFocus, .secretField].contains($0.key) || $0.key == .secure && node.props.contains { $0.key == .onTap } }
+             case .codeField where node.props.contains { $0.key == .secretField }: return false
+             case .timePicker, .keyEntry, .codeField: return runtime.document.slot(named: "$focusedField") == nil && (node.kind == .timePicker || !node.props.contains { $0.key == .onFocus })
+             case .searchField, .tokenField: return false
+diff --git a/Sources/LoomUI/Renderer/RustKeys.swift b/Sources/LoomUI/Renderer/RustKeys.swift
+index a0d5a3ac0..68a72cb32 100644
+--- a/Sources/LoomUI/Renderer/RustKeys.swift
++++ b/Sources/LoomUI/Renderer/RustKeys.swift
+@@ -155,7 +155,7 @@ extension Screen {
+     }
+ 
+     func rustKey(_ name: String, modifiers: UInt32, window: (() -> Bool)?) {
+-        if !Self.composesInRust, window?() == true { return }
++        if !top.keepsKey(name, modifiers: modifiers, session: Self.rustField.shown.session, marked: Self.composesInRust), window?() == true { return }
+         let flags = [(1, 17), (2, 18), (4, 19), (16, 20)].reduce(UInt32(0)) { modifiers & $1.0 != 0 ? $0 | 1 << $1.1 : $0 }
+         if name == "tab" {
+             if Self.typesCode, sendRust([[.int(11), .string(name), .null, .int(Int(flags))]]) { return }
+@@ -165,7 +165,7 @@ extension Screen {
+         }
+         if Self.rustField.identity != nil {
+             let before = rustSelection
+-            sendRust([[.int(11), .string(name), name.count == 1 ? .string(name) : .null, .int(Int(flags))]])
++            sendRust([[.int(11), .string(name), name.count == 1 ? .string(name) : .null, .int(Int(flags))]], submitting: name == "enter" || name == "return" ? rustFieldElement : nil)
+             return offerRustSelection(unless: before)
+         }
+         sendRust([[.int(4), .string(name), .bool(modifiers & 32 != 0)]], modifiers: flags)
+@@ -192,13 +192,13 @@ extension Screen {
+     }
+ 
+     @discardableResult
+-    private func sendRust(_ events: [[Value]], modifiers: UInt32 = 0) -> Bool {
++    private func sendRust(_ events: [[Value]], modifiers: UInt32 = 0, submitting: Element? = nil) -> Bool {
+         defer { redraw() }
+         guard let data = hostedPage?.send(events, at: .zero, modifiers: modifiers), data.count > 4, events.first?.first != .int(5) else { return false }
+-        return receiveRust(data, at: 4)
++        return receiveRust(data, at: 4, submitting: submitting)
+     }
+ 
+-    func receiveRust(_ data: [UInt8], at offset: Int) -> Bool {
++    func receiveRust(_ data: [UInt8], at offset: Int, submitting: Element? = nil) -> Bool {
+         var answer = LoomRustReader(data, start: offset)
+         guard let flags = answer.byte() else { return false }
+         rustDragWindow = nil
+@@ -213,9 +213,9 @@ extension Screen {
+                 if [.timePicker, .keyEntry, .codeField].contains(e.kind) { pickers.append(e) }
+             }
+             for _ in 0..<(answer.count() ?? 0) {
+-                guard let place = answer.count(), let kind = answer.byte(), let value = answer.value(), let field = kind == 4 ? rustFieldElement : pickers.dropFirst(place).first else { break }
++                guard let place = answer.count(), let kind = answer.byte(), let value = answer.value(), let field = kind == 5 ? submitting : kind == 4 ? rustFieldElement : pickers.dropFirst(place).first else { break }
+                 switch kind {
+-                case 1: submit(field, value.text)
++                case 1, 5: submit(field, value.text)
+                 case 2, 4: (kind == 2 ? field.style.onChange : field.style.onRemove).map { runtime.perform(action: $0, on: field, arguments: [value]) }
+                 case 3: keep(field, value.fields?["code"]?.text ?? "", kind: value.fields?["kind"]?.text ?? "")
+                 default: change(field, value)
+@@ -225,6 +225,7 @@ extension Screen {
+         }
+         if flags & 64 != 0 { Self.beep() }
+         if flags & 8 != 0 { Self.leaveRustField() } else { publishRustField() }
++        if submitting != nil, Self.rustTypist === self, Self.rustField.identity == nil { Self.leaveRustField() }
+         if let kept {
+             painter.texts[.id(kept.name)] = kept.text
+             typed?(kept.name, kept.text, Int(Self.rustField.shown.caret))
+diff --git a/Sources/LoomUI/Renderer/Screen.swift b/Sources/LoomUI/Renderer/Screen.swift
+index d9049be3a..d996f949c 100644
+--- a/Sources/LoomUI/Renderer/Screen.swift
++++ b/Sources/LoomUI/Renderer/Screen.swift
+@@ -4146,6 +4146,13 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         return routesKeys && runtime.handle("key", [.string(name), Self.modifiers(modifiers), .bool(modifiers & 32 != 0)]) && !passed
+     }
+ 
++    var markedKeys: [String: UInt32] = [:]
++    func keepsKey(_ name: String, modifiers: UInt32, session: UInt32, marked: Bool) -> Bool {
++        if marked { markedKeys[name] = session }
++        else if modifiers & 32 == 0 { markedKeys[name] = nil }
++        return markedKeys[name] == session
++    }
++
+     public func key(_ name: String, modifiers: UInt32, window: (() -> Bool)? = nil) {
+         if runtime.pageSession == nil { wakeHostedPage() }
+         hideTooltips()
+@@ -4174,7 +4181,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         }
+         if let child = keyboardChild { return child.key(name, modifiers: modifiers, window: window) }
+         func addsLine(_ e: Element?) -> Bool { name == "enter" && modifiers & 5 != 0 && !command && e.map(LoomFieldStep.takesLines) == true }
+-        if let field = painter.field, let e = field.element, !field.keepsKey(name, modifiers: modifiers) {
++        if let field = painter.field, let e = field.element, !top.keepsKey(name, modifiers: modifiers, session: field.session, marked: field.edit.marked != nil) {
+             if !addsLine(e), let key = FieldTexts.key(e), pressed?(key.name, name, field.edit.selection) == true { return }
+             if let taken = documentTakes(name, typedInto: e, modifiers: modifiers, window: window) {
+                 guard !taken, settleField(field) else { return }
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index ea2199208..e1c04e643 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -264,11 +264,12 @@ fn type_into(live: &mut super::LivePage, input: Typed<'_>, surface: Surface) ->
+                 Report::Entry(Action::Focus(_)) => 2,
+                 Report::Code(..) => 3,
+                 Report::Remove => 4,
++                Report::SubmitText(_) => 5,
+                 _ => 0,
+             })?;
+             match report {
+                 Report::Time(time) => time.with_record(|value| library::input(&mut w, value))?,
+-                Report::Submit(text) => library::input(&mut w, Input::Text(&text))?,
++                Report::Submit(text) | Report::SubmitText(text) => library::input(&mut w, Input::Text(&text))?,
+                 Report::Remove => library::input(&mut w, Input::Null)?,
+                 Report::Code(code, kind) => library::input(&mut w, Input::Record(&[("code", Input::Text(&code)), ("kind", Input::Text(kind))]))?,
+                 Report::Entry(action) => action.with_record(|value| library::input(&mut w, value)).unwrap_or_else(|| w.byte(0))?,
+@@ -2311,6 +2312,14 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+         if flags & 2 != 0 {
+             told.push(format!("copied {}", text(&mut rest)));
+         }
++        if flags & 4 != 0 {
++            let _slot = count(&mut rest);
++            let _text = text(&mut rest);
++        }
++        if flags & 128 != 0 {
++            let _name = text(&mut rest);
++            let _text = text(&mut rest);
++        }
+         if flags & 32 != 0 {
+             for _ in 0..count(&mut rest) {
+                 let (place, kind) = (count(&mut rest), *rest.split_off_first().unwrap());
+@@ -2913,6 +2922,92 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+         assert!(crate::free(id));
+     }
+ 
++    #[test]
++    fn return_submits_the_focused_text_once_after_committing_the_ime() {
++        use Input::{Int, Null, Text};
++        install_field_host();
++        let id = hosted(r#"
++            state note = "a"
++            state sent = ""
++            VStack(spacing: 0) {
++                TextField("First").frame(height: 40).onTap { sent = "wrong" }
++                TextField("Second", text: $note).limit(2).frame(height: 40).onTap { sent = sent + "[" + note + "]" }
++            }
++        "#);
++        let sent = || crate::with_page_snapshot(id, |s| s.session.values().text(s.session.state()[1]).unwrap().to_string()).unwrap();
++        let check = |expected: &str, selection: [usize; 2], marked: [usize; 2]| {
++            let response = asked(id, &[Int(17)]);
++            let mut rest = &response[12..];
++            assert_eq!(text(&mut rest), expected);
++            let [secure, anchor, caret, from, to] = [(); 5].map(|_| count(&mut rest));
++            assert_eq!((secure, [anchor, caret], [from, to]), (0, selection, marked));
++        };
++        let none = [u32::MAX as usize; 2];
++        type_field(id, Typed::Focus(Some(1), None));
++        type_field(id, Typed::Select([1, 1]));
++        let mark = type_field(id, Typed::Marked { text: "界!", start: 2, end: 2 });
++        assert_eq!(mark & (4 | 16 | 32), 0);
++        check("a界!", [3, 3], [1, 3]);
++        assert_eq!(sent(), "");
++        let enter = || asked(id, &[Int(11), Text("enter"), Null, Int(0)]);
++        let first = enter();
++        assert_eq!(first[4], 1 | 4 | 32);
++        let mut stored = &first[5..];
++        assert_eq!((count(&mut stored), text(&mut stored)), (0, "a界".to_owned()));
++        assert_eq!(told_things(&first), "0 5 a界");
++        check("a界", [2, 2], none);
++        assert_eq!(sent(), "[a界]");
++        type_field(id, Typed::Select([2, 1]));
++        let again = enter();
++        assert_eq!(again[4], 1 | 32);
++        assert_eq!(told_things(&again), "0 5 a界");
++        check("a界", [2, 1], none);
++        assert_eq!(sent(), "[a界][a界]");
++
++        let surface = [200, 100, 0, 1, 1, 0, 1, 1].map(Int);
++        let updates = [Input::List(&[Int(0), Int(0), Text("")])];
++        let packet = [Input::List(&surface), Input::List(&[]), Input::List(&updates), Input::List(&[])];
++        let bytes = [b"LPI1", &written(&packet)[..]].concat();
++        assert_eq!(crate::page::step(id, Some(&bytes), Output::Advance).state, crate::DONE);
++        check("", [0, 0], none);
++        type_field(id, Typed::Text("b"));
++        check("b", [1, 1], none);
++        assert_eq!(sent(), "[a界][a界]");
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn a_newline_and_a_busy_or_masked_field_do_not_report_a_submit() {
++        use Input::{Int, Null};
++        for (options, flags, expected) in [
++            (".lineLimit(4)", 1 << 17, ""),
++            (".lineLimit(4)", 1 << 19, ""),
++            (".lineLimit(4)", 0, "0 5 note"),
++            (".lineLimit(4)", (1 << 20) | (1 << 17), "0 5 note"),
++            (".busy(true)", 0, ""),
++            (".secure(true)", 0, ""),
++        ] {
++            let source = format!(r#"
++                state note = "note"
++                state sent = ""
++                TextField("Input", text: $note).frame(height: 80){options}.onTap {{ sent = note }}
++            "#);
++            let id = hosted(&source);
++            type_field(id, Typed::Focus(Some(0), None));
++            type_field(id, Typed::Select([4, 4]));
++            let press = asked(id, &[Int(11), Int(36), Null, Int(flags)]);
++            assert_eq!(press[4] & 16, 0, "{options}");
++            assert_eq!(told_things(&press), expected, "{options}");
++            crate::with_page_snapshot(id, |s| {
++                let note = s.session.values().text(s.session.state()[0]).unwrap();
++                assert_eq!(note, if flags != 0 && expected.is_empty() { "note\n" } else { "note" }, "{options}");
++                let sent = s.session.values().text(s.session.state()[1]).unwrap();
++                assert_eq!(sent, if expected.is_empty() { "" } else { "note" }, "{options}");
++            }).unwrap();
++            assert!(crate::free(id));
++        }
++    }
++
+     #[test]
+     fn a_code_field_tells_its_document_every_digit() {
+         let id = open(
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index 310149143..b27a03da1 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -304,6 +304,7 @@ pub enum Report<'a> {
+     Entry(Action<'a>),
+     Submit(String),
+     Remove,
++    SubmitText(String),
+     Code(String, &'static str),
+ }
+ 
+@@ -601,9 +602,10 @@ impl Typing {
+                     }
+                     Some("return") => {
+                         edit.unmark(rules)?;
+-                        out.returned = !edit.multiline;
+                         if edit.multiline && flags & (SHIFT | OPTION) != 0 && flags & COMMAND == 0 {
+                             edit.replace(rules, "\n", EditKind::Typing)?;
++                        } else {
++                            out.returned = true;
+                         }
+                         self.editing.reset_selection();
+                         return Ok(out);
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index 167d2e595..d58214dfd 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -3020,7 +3020,14 @@ impl<'doc> Page<'doc> {
+         if typing.secure() {
+             return Some(&self.layout.active_field(state.controls.focus?)?.edit);
+         }
+-        Some(&typing.editor.edit)
++        let edit = &typing.editor.edit;
++        if edit.marked().is_none()
++            && let Some(shown) = self.layout.active_field(state.controls.focus?)
++            && shown.identity == focused && !std::ptr::eq(shown.edit.text(), edit.text()) && shown.edit.text() != edit.text()
++        {
++            return Some(&shown.edit);
++        }
++        Some(edit)
+     }
+ 
+     fn field_to_focus(&mut self, place: Option<usize>, press: Option<crate::controls::typing::Press>) -> Result<(Option<u32>, bool)> {
+@@ -3185,6 +3192,12 @@ impl<'doc> Page<'doc> {
+         if !outcome.handled {
+             return Ok(outcome);
+         }
++        let submit = outcome.returned
++            && node.kind == crate::layout::tree::Kind::TextField as u8
++            && props.iter().any(|p| p.key == 35 && p.action.is_some());
++        outcome.returned &= !multiline && !submit;
++        let submit = submit && !interaction.view.targets()[instance as usize].control.busy
++            && !access::is_secret(&self.session, instance)?;
+         self.layout.field_hold = Some((identity, typing.drag.hold()));
+         let saved = if secure {
+             let current = typing.editor.edit.text();
+@@ -3195,9 +3208,9 @@ impl<'doc> Page<'doc> {
+         let saved = saved.map(str::to_owned);
+         let edit = typing.editor.edit.clone();
+         let captured = interaction.controls.capture(&mut self.session);
++        let value = [crate::session::Input::Text(saved.as_deref().unwrap_or_else(|| edit.text()))];
++        let mut events = Vec::new();
+         if let Some(typed) = saved.as_deref() {
+-            let value = [crate::session::Input::Text(typed)];
+-            let mut events = Vec::new();
+             match binding {
+                 Some(slot) => {
+                     outcome.stored = Some((Keeper::Slot(slot.0), typed.to_string()));
+@@ -3212,12 +3225,16 @@ impl<'doc> Page<'doc> {
+             if changes {
+                 events.push(Event::ActivateWith { instance, property: 36, arguments: &value });
+             }
+-            if !events.is_empty() {
+-                self.session.step_with_more(&mut self.layout, &events)?;
+-            }
+-            if let Some(element) = self.layout.live(identity) {
+-                self.layout.layout.tree.invalidate_from(element);
+-            }
++        }
++        if submit {
++            events.push(Event::ActivateWith { instance, property: 35, arguments: &value });
++            outcome.reports.push((0, crate::controls::typing::Report::SubmitText(edit.text().to_owned())));
++        }
++        if !events.is_empty() {
++            self.session.step_with_more(&mut self.layout, &events)?;
++        }
++        if saved.is_some() && let Some(element) = self.layout.live(identity) {
++            self.layout.layout.tree.invalidate_from(element);
+         }
+         let update = FieldUpdate { identity, edit: &edit, key_window: !surface.inactive };
+         self.present_with_field(surface, host, false, Some(update), Some(captured))?;
