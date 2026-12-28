@@ -1,0 +1,20 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/RustHostedPageTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/RustHostedPageTests.swift
+index 6603d6a5b..709f5dda8 100644
+--- a/Devkit/desktop/Tests/LoomDesktopTests/RustHostedPageTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/RustHostedPageTests.swift
+@@ -966,7 +966,6 @@ final class RustHostedPageTests: XCTestCase {
+     }
+ 
+     func testAPressOnAFieldOfARustPageTakesTheFocusFromAButton() throws {
+-        hold(Screen.rustKeys, true) { Screen.rustKeys = $0 }
+         let page = """
+         state log = ""
+         state draft = "Hello"
+@@ -978,6 +977,7 @@ final class RustHostedPageTests: XCTestCase {
+         }
+         """
+         let type: Act = { $0.edit(0, session: 0, range: nil, text: "x", selected: nil) }
++        try compareKeys(page, [rest, click(200, 107), { XCTAssertTrue($0.editing) }, type, rest])
+         try compareKeys(page, [rest, key("tab"), rest, key("space"), click(200, 107), rest, type, rest, type, rest])
+         try compareKeys(page, [rest, key("tab"), rest, click(180, 150), rest, rest])
+     }
