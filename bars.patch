@@ -1,0 +1,186 @@
+diff --git a/rust/render/src/chart_steps.rs b/rust/render/src/chart_steps.rs
+index 4f62421..285e0d1 100644
+--- a/rust/render/src/chart_steps.rs
++++ b/rust/render/src/chart_steps.rs
+@@ -44,6 +44,11 @@ impl StepFills {
+         else {
+             return Ok(None);
+         };
++        if source.kind.is_bar()
++            && preview.bars.iter().map(|(_, rects)| rects.len()).sum::<usize>() > MAX_COMMANDS / 5
++        {
++            return Ok(None);
++        }
+         let mut drawing = Self::default();
+         let colors = Self::chart_colors(snapshot, &preview.colors);
+         for (index, points) in preview.bands {
+@@ -59,6 +64,26 @@ impl StepFills {
+         }
+         for (index, rects) in preview.bars {
+             if let Some(&color) = colors.get(index) {
++                if source.kind.is_bar() && !rects.is_empty() {
++                    drawing.begin_chart_path(
++                        rects.len().saturating_mul(4),
++                        rects.len(),
++                        color,
++                        PathStyle::Fill { even_odd: false },
++                        None,
++                    )?;
++                    for rect in rects {
++                        let left = (area.x + rect.x) as f32;
++                        let right = (area.x + (rect.x + rect.width)) as f32;
++                        let top = (area.y + rect.y) as f32;
++                        let bottom = (area.y + (rect.y + rect.height)) as f32;
++                        drawing.verbs.extend([0, 1, 1, 1, 4]);
++                        drawing
++                            .coordinates
++                            .extend([left, top, right, top, right, bottom, left, bottom]);
++                    }
++                    continue;
++                }
+                 for rect in rects {
+                     drawing.rect(
+                         Frame {
+@@ -205,35 +230,45 @@ impl StepFills {
+         if points.len() < 2 {
+             return Ok(());
+         }
+-        if points.len().saturating_add(usize::from(closed))
+-            > MAX_COMMANDS.saturating_sub(self.verbs.len())
+-        {
++        self.begin_chart_path(points.len(), usize::from(closed), color, style, gradient)?;
++        for (index, (x, y)) in points.enumerate() {
++            self.verbs.push(u8::from(index != 0));
++            self.coordinates
++                .extend([(area.x + x) as f32, (area.y + y) as f32]);
++        }
++        if closed {
++            self.verbs.push(4);
++        }
++        Ok(())
++    }
++
++    fn begin_chart_path(
++        &mut self,
++        points: usize,
++        closes: usize,
++        color: u32,
++        style: PathStyle,
++        gradient: Option<Gradient>,
++    ) -> Result<(), Error> {
++        let verbs = points.saturating_add(closes);
++        if verbs > MAX_COMMANDS.saturating_sub(self.verbs.len()) {
+             return Err(Error::Limit);
+         }
+-        let count = points.len() as u32;
+         self.commands.push(Command::Path(self.paths.len() as u32));
+         self.paths.push(Path {
+             verbs: TableRange {
+                 start: self.verbs.len() as u32,
+-                count: count + u32::from(closed),
++                count: verbs as u32,
+             },
+             coordinates: TableRange {
+                 start: self.coordinates.len() as u32,
+-                count: count * 2,
++                count: points as u32 * 2,
+             },
+             transform: Affine::IDENTITY,
+             color,
+             gradient,
+             style,
+         });
+-        for (index, (x, y)) in points.enumerate() {
+-            self.verbs.push(u8::from(index != 0));
+-            self.coordinates
+-                .extend([(area.x + x) as f32, (area.y + y) as f32]);
+-        }
+-        if closed {
+-            self.verbs.push(4);
+-        }
+         Ok(())
+     }
+ 
+diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
+index e8a90ad..60ed990 100644
+--- a/rust/render/tests/runtime.rs
++++ b/rust/render/tests/runtime.rs
+@@ -7283,6 +7283,61 @@ VStack(alignment: .leading, spacing: 0) {
+     assert!(clip_check(true).is_empty());
+ }
+ 
++#[test]
++fn bar_previews_stack_each_series_across_the_full_axis() {
++    use loom_render::list::PathStyle;
++    use loom_render::step_fills::StepFills;
++    use loom_runtime::page::{Page, Surface};
++    let draw = |kind: &str, show_first: bool| {
++        let bytes = compiled(&format!(
++            r##"ChartPreview(type: .{kind}, x: [1, 2], range: [0.25, 0.75],
++                visible: [{show_first}, true],
++                series: [["id": "a", "values": [1, 3]],
++                         ["id": "b", "values": [3, 0], "color": "#00FF00"]])"##
++        ));
++        let surface = Surface {
++            viewport: Size { width: 232., height: 42. },
++            ..Surface::default()
++        };
++        let page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
++        let snap = page.snapshot().unwrap();
++        let source = snap
++            .display
++            .drawing()
++            .unwrap()
++            .commands
++            .iter()
++            .find_map(|c| c.chart(snap.session, snap.layout).unwrap())
++            .unwrap();
++        let frame = Frame { x: 4., y: 3., width: 232., height: 42. };
++        StepFills::step_preview(&source, &snap, frame).unwrap().expect(kind)
++    };
++    for kind in ["bars", "stackedBars"] {
++        let drawing = draw(kind, true);
++        let list = drawing.list();
++        list.validate().unwrap();
++        assert_eq!(list.paths.len(), 2);
++        let lower = list.paths[0];
++        assert!(matches!(lower.style, PathStyle::Fill { even_odd: false }));
++        assert_eq!(lower.verbs.slice(list.verbs).unwrap(), &[0, 1, 1, 1, 4, 0, 1, 1, 1, 4]);
++        let lower = lower.coordinates.slice(list.coordinates).unwrap();
++        let upper = list.paths[1].coordinates.slice(list.coordinates).unwrap();
++        assert_eq!(&lower[..8], &[20., 34., 120.3, 34., 120.3, 44., 20., 44.]);
++        assert_eq!(&lower[8..], &[120., 14., 220.3, 14., 220.3, 44., 120., 44.]);
++        assert_eq!(upper, &[20., 4., 120.3, 4., 120.3, 34., 20., 34.]);
++        let selection = list.quads.iter().find(|q| q.border > 0.).unwrap().shape.frame;
++        assert_eq!((selection.x, selection.width), (70., 100.));
++
++        let drawing = draw(kind, false);
++        let list = drawing.list();
++        list.validate().unwrap();
++        assert_eq!(list.paths.len(), 1);
++        assert_eq!(list.paths[0].color, 0x00ff00ff);
++        let remaining = list.paths[0].coordinates.slice(list.coordinates).unwrap();
++        assert_eq!(remaining, &[20., 4., 120.3, 4., 120.3, 44., 20., 44.]);
++    }
++}
++
+ #[test]
+ fn area_chart_fades_to_the_plot_floor_before_stroking_the_series() {
+     use loom_render::list::PathStyle;
+diff --git a/rust/runtime/src/display/chart/step.rs b/rust/runtime/src/display/chart/step.rs
+index 2e7931c..bf79d36 100644
+--- a/rust/runtime/src/display/chart/step.rs
++++ b/rust/runtime/src/display/chart/step.rs
+@@ -787,7 +787,11 @@ impl ChartSource<'_> {
+         let (data, preview_kind, range) = if let Some((window, zoom_range)) = &self.pie_zoom {
+             (slice_data(&full_data, window.clone()), ChartKind::StackedBars, *zoom_range)
+         } else {
+-            let kind = if self.kind == ChartKind::Pie { ChartKind::Percent } else { self.kind };
++            let kind = match self.kind {
++                ChartKind::Bars => ChartKind::StackedBars,
++                ChartKind::Pie => ChartKind::Percent,
++                kind => kind,
++            };
+             (full_data, kind, selection.range)
+         };
+         let colors = self.series_colors(dark)?;
