@@ -1,0 +1,85 @@
+diff --git a/rust/bridge/src/mac_display/mod.rs b/rust/bridge/src/mac_display/mod.rs
+--- a/rust/bridge/src/mac_display/mod.rs
++++ b/rust/bridge/src/mac_display/mod.rs
+@@ -3807,6 +3831,53 @@ fn an_outside_shimmer_has_one_square_band_and_a_separate_corner_path() {
+     assert!(crate::free(page));
+ }
+ 
++#[test]
++fn the_media_view_knows_its_own_opacity_and_what_the_display_shows() {
++    use crate::page::motion_tests::test_page;
++    for clip in ["", ".clip()"] {
++        let page = test_page(&format!(r#"
++            ScrollView {{
++                List(spacing: 0) {{
++                    for i in range(20) key i {{
++                        ZStack {{
++                            Media("badge").frame(width: 16, height: 16).opacity(0.5)
++                        }}.frame(height: 32).fillWidth(){clip}.opacity(0.25)
++                    }}.rowHeight(32)
++                }}
++            }}
++        "#));
++        let mut presenter = Presenter::default();
++        let tree = with_page_snapshot(page, |s| presenter.collect(s, 2., &mut None)).flatten().unwrap();
++        let mut media = tree.nodes.iter().map(|(_, node)| &node.style).filter(|style| style.kind == 11).peekable();
++        assert!(media.peek().is_some());
++        for style in media {
++            assert_eq!(style.args[..2], [0.5, 0.125], "{clip}");
++        }
++        assert!(crate::free(page));
++    }
++}
++
++#[test]
++fn a_fade_can_use_the_media_layer_only_when_it_is_the_only_child() {
++    use crate::page::motion_tests::test_page;
++    for sibling in ["", "Rect().fill(.accent).frame(width: 8, height: 8)"] {
++        let page = test_page(&format!(r#"
++            ZStack {{
++                Media("badge").frame(width: 16, height: 16)
++                {sibling}
++            }}.opacity(0.5)
++        "#));
++        let mut presenter = Presenter::default();
++        let tree = with_page_snapshot(page, |s| presenter.collect(s, 2., &mut None)).flatten().unwrap();
++        let styles = || tree.nodes.iter().map(|(_, node)| &node.style);
++        let media = styles().find(|style| style.kind == 11).unwrap();
++        assert_eq!(media.args[..2], [1., 0.5]);
++        assert_eq!(media.args[2], if sibling.is_empty() { 0.5 } else { 1. });
++        assert_eq!(styles().any(|style| style.kind == 5 && style.args[0] == 0.5), !sibling.is_empty());
++        assert!(crate::free(page));
++    }
++}
++
+ #[test]
+ fn animated_media_meters_draw_their_own_progress_without_a_host_control() {
+     use crate::page::{Output, host::tests::hosted_document, motion_tests, step};
+diff --git a/rust/bridge/src/mac_display/places.rs b/rust/bridge/src/mac_display/places.rs
+--- a/rust/bridge/src/mac_display/places.rs
++++ b/rust/bridge/src/mac_display/places.rs
+@@ -161,6 +166,24 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn a_media_view_keeps_its_content_when_an_ancestor_fades() {
++        let mut old = at(11, 1., 4.);
++        old.args = [0.5, 0.5, 0., 0., 0., 2.];
++        let mut next = old.clone();
++        next.args[1] = 0.25;
++        assert!(matches!(old.change(&next), Change::Place));
++        next.args[2] = 0.5;
++        assert!(matches!(old.change(&next), Change::Place));
++        next.frame[0] += 5.;
++        assert!(matches!(old.change(&next), Change::Place));
++        next.args[5] = 1.;
++        assert!(matches!(old.change(&next), Change::Look));
++        next.args[5] = 2.;
++        next.args[0] = 0.25;
++        assert!(matches!(old.change(&next), Change::Look));
++    }
++
+     #[test]
+     fn a_scrolled_list_moves_its_parent_and_not_its_rows() {
+         let old = tree(&[(0, 0, 0., &[1, 2, 3, 4, 6]), (1, 9, 10., &[]), (2, 9, 20., &[]), (3, 28, 30., &[]), (4, 5, 0., &[5]), (5, 9, 40., &[]), (6, 9, 0., &[])]);
