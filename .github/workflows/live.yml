@@ -1,0 +1,63 @@
+name: Check opacity of an app view on a regular page and in a list
+on:
+  push:
+    branches: [codex/qa28-live-list-opacity]
+permissions:
+  contents: read
+env:
+  SOURCE: 0a004fad4bde319b9f4d08d625de48dd6e6621c8
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Build the release bridge
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          swift --version
+          xcodebuild -version
+          rustup default stable
+          cargo --version
+          git apply --check ../checks/probe-current.patch ../checks/own.patch
+          bash Scripts/build-rust.sh
+          bash Scripts/build-rust.sh --check
+      - name: Read own and inherited opacity on mount and update
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/opacity"
+          mkdir -p "$out"
+          export LOOM_RUST_LIBRARY="$PWD/rust/target/release" LOOM_PHYSICS_LIBRARY="$PWD/rust/target/release"
+          unset LOOM_NO_SWIFT_ENGINE
+          git apply ../checks/probe-current.patch
+          for mode in before after;do
+            if test "$mode" = after;then git apply ../checks/own.patch;fi
+            status=0
+            log="$out/$mode.log"
+            swift test -j 4 --filter 'RustPageChangeTests.testQAListOpacity' > "$log" 2>&1 || status=$?
+            echo "$status" > "$out/$mode.status"
+            grep -Ei 'error:|QA-LIST|Test Case .* (started|passed|failed)|compilation failed' "$log" | cut -c1-260 | tail -65 || true
+            tail -8 "$log"
+            grep -Fq 'QA-LIST' "$log" || exit 1
+          done
+          grep -q 'testQAListOpacityOwn.*passed' "$out/after.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: list-opacity
+          path: ${{ runner.temp }}/opacity/
+          if-no-files-found: warn
+          retention-days: 4
