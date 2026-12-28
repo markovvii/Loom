@@ -1,0 +1,49 @@
+name: Measure the bridge with a pointer and a held selection in Release
+on:
+  push:
+    branches: [codex/qa28-held-text-pairs]
+permissions:
+  contents: read
+env:
+  REF: a7ca40a8c75435b3b7e8c34f3b9360829c30b534
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Thirteen paired comparisons in alternate order
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo '5452eebd774f9073b53279f8553de46bdca007c412cc735cdb95b097c1c3bd6b  ../checks/Dispatch.rs
+          7de56b9a9b282d014e9e5ce4e553c5e6bf30b53e5ec450df84048eb976e6bfff  ../checks/regressions.patch
+          33eaa4d0b8feddfdf091dd824bceca9d0fedd090e2798bd5753c6533e655484e  ../checks/pending.patch' | sha256sum --check
+          bash ../checks/pairs.sh
