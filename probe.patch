@@ -1,0 +1,74 @@
+--- a/Devkit/gpui/src/desktop/frame.rs
++++ b/Devkit/gpui/src/desktop/frame.rs
+@@ -448,6 +448,71 @@
+ 
+     #[cfg(feature = "capture")]
+     #[test]
++    fn count_page_paints_under_the_window_frame() {
++        use crate::desktop::{stage, surface};
++        use gpui::{Modifiers, MouseExitEvent, RequestFrameOptions};
++        extern "C" fn still(w: f32, h: f32, scale: f32, time: f64) {
++            page_under_the_bar(w, h, scale, time);
++            for i in 0..60 {
++                let x = 25. + (i % 10) as f32 * 85.;
++                let y = 55. + (i / 10) as f32 * 93.;
++                stage::loom_quad(x, y, 65., 78., 3., 3., 3., 3., 0x3390ecff, 0., 0);
++            }
++        }
++
++        let start = stage::painted_items();
++        window_with_its_frame(still, gpui::WindowBounds::Windowed(Bounds::new(Point::default(), EXTENT)), |cx, cursor_at| {
++            let close = cx.update(|_, cx| buttons(EXTENT.width, layout(cx))
++                .find(|(button, _)| *button == WindowButton::Close).unwrap().1.center());
++            let center = EXTENT.center();
++            let at = |x, y| Some(point(px(x), px(y)));
++            assert_eq!(cursor_at(Some(center), cx), "PointingHand");
++            let quads = |cx: &mut gpui::VisualTestContext| cx.update(|window, _|
++                window.painted_quads().into_iter().map(|q| (q.bounds, q.background)).collect::<Vec<_>>());
++            let plain = quads(cx);
++            assert!(plain.len() >= 60 && stage::painted_items() - start >= 60);
++            for (step, position, shape, highlight) in [
++                ("page", at(470., 310.), "PointingHand", false),
++                ("bar", at(450., 20.), "Arrow", false),
++                ("top", at(450., 2.), "ResizeUpDown", false),
++                ("same-edge", at(410., 2.), "ResizeUpDown", false),
++                ("corner", at(2., 2.), "ResizeUpLeftDownRight", false),
++                ("left", at(2., 300.), "ResizeLeftRight", false),
++                ("edge-to-page", Some(center), "PointingHand", false),
++                ("page-to-left", at(2., 300.), "ResizeLeftRight", false),
++                ("exit-edge", None, "", false),
++                ("return", Some(center), "PointingHand", false),
++                ("exit-page", None, "", false),
++                ("return", Some(center), "PointingHand", false),
++                ("button", Some(close), "Arrow", true),
++                ("button-to-bar", at(450., 20.), "Arrow", false),
++                ("button", Some(close), "Arrow", true),
++                ("exit-button", None, "", false),
++                ("return", Some(center), "PointingHand", false),
++            ] {
++                let (frames, items) = (surface::snapshot().frames, stage::painted_items());
++                match position {
++                    Some(p) => cx.simulate_mouse_move(p, None, Modifiers::default()),
++                    None => cx.simulate_event(MouseExitEvent { position: point(px(-1.), px(-1.)), ..Default::default() }),
++                }
++                cx.platform_window().simulate_frame_request(RequestFrameOptions { bypass_inactive_throttling: true, ..Default::default() });
++                cx.cx.run_until_parked();
++                let cursor = cx.cx.update(|cx| cx.debug_state()["windows"][0]["cursor_style"].as_str().unwrap_or_default().to_owned());
++                let changed = quads(cx) != plain;
++                eprintln!("frame-probe {step} frames={} items={} cursor={cursor} highlight={changed}",
++                    surface::snapshot().frames - frames, stage::painted_items() - items);
++                if position.is_some() {
++                    assert_eq!(cursor, shape, "{step}");
++                } else {
++                    assert_eq!(HOVER.get(), None, "{step}");
++                }
++                assert_eq!(changed, highlight, "{step}");
++            }
++        });
++    }
++
++    #[cfg(feature = "capture")]
++    #[test]
+     fn an_edge_that_resizes_shows_its_arrows_over_the_cursor_of_the_page() {
+         window_with_its_frame(page, gpui::WindowBounds::Windowed(Bounds::new(Point::default(), EXTENT)), |cx, cursor_at| {
+             for (x, y, edge) in EDGES {

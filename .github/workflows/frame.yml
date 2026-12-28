@@ -1,0 +1,68 @@
+name: Page paints on the resize border with a client-side frame
+on:
+  push:
+    branches: [codex/qa28-edge-window]
+permissions:
+  contents: read
+env:
+  REF: b899b84aec5e7a7f86596115908e39324abea97f
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 4
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  frame:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Linux window dependencies and version
+        working-directory: engine
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          uname -rm
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev fonts-dejavu-core xvfb xauth mesa-vulkan-drivers libvulkan1
+          git apply ../checks/probe.patch
+          git diff --stat
+      - name: Count paints on the unmodified host
+        working-directory: engine/Devkit/gpui
+        run: bash ../../../checks/check.sh before
+      - name: Count paints on the same host with the cursor patch
+        working-directory: engine
+        if: always() && !cancelled()
+        run: |
+          set -eu
+          git apply ../checks/cursor.patch
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          cd Devkit/gpui
+          bash ../../../checks/check.sh after
+      - name: All capture tests
+        working-directory: engine/Devkit/gpui
+        if: success()
+        run: bash ../../../checks/check.sh all
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: frame-probe
+          path: ${{ runner.temp }}/frame-*.log
+          retention-days: 4
