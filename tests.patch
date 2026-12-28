@@ -1,0 +1,44 @@
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index dda4d738c..1df71cebf 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -1107,7 +1107,10 @@ mod tests {
+         assert_eq!(send(2.2, &release), (5, 9));
+         assert_eq!(send(3., &press(30., 2, false)), (0, 10));
+         assert_eq!(send(3.1, &pull(90.)), (0, 10));
++        assert_eq!(send(3.12, &pull(110.)), (0, 31));
++        assert_eq!(send(3.15, &pull(90.)), (0, 10));
+         assert_eq!(send(3.2, &release), (0, 10));
++        assert_eq!(send(3.3, &pull(110.)), (0, 10));
+         assert_eq!(send(4., &press(30., 3, false)), (0, 31));
+         assert_eq!(send(4.1, &pull(50.)), (0, 31));
+         assert_eq!(send(4.2, &release), (0, 31));
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index 10f81f814..42217d044 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -472,6 +472,24 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn holding_the_second_press_extends_the_selection_by_word_in_both_directions() {
++        for system in [System::Linux, System::Windows] {
++            let mut field = Typing::new(InstanceId(1), "one two three four", false, 0, system);
++            field.drag.press(None, true, 1.);
++            let mut apply = |input| field.apply(&AsciiCharacters, &Rows::default(), system, input).unwrap();
++            apply(Typed::Caret { offset: 5, clicks: 2 });
++            let copy = Typed::Key { code: 8, letter: Some("c"), flags: COMMAND };
++            for (offset, selected) in [(5, "two"), (9, "two three"), (6, "two"), (1, "one two"), (17, "two three four")] {
++                apply(Typed::Reach(offset));
++                assert_eq!(apply(copy).copied.as_deref(), Some(selected));
++            }
++            field.drag.release();
++            field.apply(&AsciiCharacters, &Rows::default(), system, Typed::Text("X")).unwrap();
++            assert_eq!(field.editor.edit.text(), "one X");
++        }
++    }
++
+     #[test]
+     fn holding_the_third_press_extends_the_selection_by_paragraph_in_both_directions() {
+         for system in [System::Linux, System::Windows] {
