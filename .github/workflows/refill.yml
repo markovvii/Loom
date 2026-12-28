@@ -1,0 +1,76 @@
+name: Check removing on an empty field and other key reports
+on:
+  push:
+    branches: [codex/qa28-refill-after-removal]
+permissions:
+  contents: read
+env:
+  REF: 46fca1daa682f2e757f8ebd4ebcd397ac1076a2d
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Catch a lost Backspace on stock rust
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo 'efa6c6e354598007dd72fca330561aa5ad453e73a2921aea669f42b04fc80c0b  ../checks/refill-tests.patch' | sha256sum --check
+          git apply ../checks/refill-tests.patch
+          cd rust
+          rc=0
+          cargo test --offline --locked -p loom-bridge --lib -- only_backspace_in_an_empty_field_calls_its_remove_action > ../old.log 2>&1 || rc=$?
+          tail -32 ../old.log
+          test "$rc" = 101
+          grep -F 'right: "0 4 none"' ../old.log
+          grep -F 'failed' ../old.log
+      - name: Check the bridge and typed key reports
+        working-directory: engine
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          echo '7af2d56a45de3640624bd6bb6e2f1852622d1a3db60aec2dd185a2ddb90a0483  ../checks/refill-all.patch' | sha256sum --check
+          git apply --reverse ../checks/refill-tests.patch
+          git diff --exit-code HEAD
+          echo '52d05666f9fe025ff3c8b2d9ef3bf84e28c3255ecdc33938fbef67d76022c816  ../checks/masked-all.patch' | sha256sum --check
+          git apply ../checks/masked-all.patch
+          (cd rust; cargo test --offline --locked -p loom-bridge --lib -- backspace_can_refill_a_masked_field_without_exposing_its_text) > mask.log 2>&1 || tail -24 mask.log
+          grep -F 'test result:' mask.log
+          git apply --reverse ../checks/masked-all.patch
+          git diff --exit-code HEAD
+          git apply ../checks/refill-all.patch
+          git diff --check
+          git diff |bash scripts/unsafe-diff.sh -
+          cd rust
+          cargo test --locked --offline -p loom-bridge --lib page::interaction::tests::
+          cargo test --locked --offline -p loom-runtime --lib controls::typing
+          cargo test --locked --offline -p loom-runtime --test time_fields
+          cargo test --locked --offline -p loom-bridge --release --lib page::interaction::tests::

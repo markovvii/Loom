@@ -1,0 +1,221 @@
+diff --git a/Sources/LoomUI/Renderer/RustKeys.swift b/Sources/LoomUI/Renderer/RustKeys.swift
+index f7e511ef9..39e7384d7 100644
+--- a/Sources/LoomUI/Renderer/RustKeys.swift
++++ b/Sources/LoomUI/Renderer/RustKeys.swift
+@@ -207,16 +207,16 @@ extension Screen {
+         if flags & 32 != 0 {
+             wakeHostedPage()
+             var pickers: [Element] = []
+-            runtime.root.forEachInSubtree { e in
+-                if [.timePicker, .keyEntry, .codeField].contains(e.kind) { pickers.append(e) }
+-            }
++            runtime.root.forEachInSubtree { if [.timePicker, .keyEntry, .codeField].contains($0.kind) { pickers.append($0) } }
+             for _ in 0..<(answer.count() ?? 0) {
+-                guard let place = answer.count(), let kind = answer.byte(), let value = answer.value(), pickers.indices.contains(place) else { break }
++                guard let place = answer.count(), let kind = answer.byte(), let value = answer.value() else { break }
++                let picker = pickers.indices.contains(place) ? pickers[place] : nil
++                guard let field = kind == 4 ? rustFieldElement : picker else { continue }
+                 switch kind {
+-                case 1: submit(pickers[place], value.text)
+-                case 2: pickers[place].style.onChange.map { runtime.perform(action: $0, on: pickers[place], arguments: [value], directInput: false) }
+-                case 3: keep(pickers[place], value.fields?["code"]?.text ?? "", kind: value.fields?["kind"]?.text ?? "")
+-                default: change(pickers[place], value)
++                case 1: submit(field, value.text)
++                case 2, 4: (kind == 2 ? field.style.onChange : field.style.onRemove).map { runtime.perform(action: $0, on: field, arguments: [value]) }
++                case 3: keep(field, value.fields?["code"]?.text ?? "", kind: value.fields?["kind"]?.text ?? "")
++                default: change(field, value)
+                 }
+             }
+             hostedPage?.follow(runtime)
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index aa0dd7c89..7d0669e22 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -253,11 +253,13 @@ fn type_into(live: &mut super::LivePage, input: Typed<'_>, surface: Surface) ->
+                 Report::Submit(_) => 1,
+                 Report::Entry(Action::Focus(_)) => 2,
+                 Report::Code(..) => 3,
++                Report::Remove => 4,
+                 _ => 0,
+             })?;
+             match report {
+                 Report::Time(time) => time.with_record(|value| library::input(&mut w, value))?,
+                 Report::Submit(text) => library::input(&mut w, Input::Text(&text))?,
++                Report::Remove => library::input(&mut w, Input::Null)?,
+                 Report::Code(code, kind) => library::input(&mut w, Input::Record(&[("code", Input::Text(&code)), ("kind", Input::Text(kind))]))?,
+                 Report::Entry(action) => action.with_record(|value| library::input(&mut w, value)).unwrap_or_else(|| w.byte(0))?,
+             }
+@@ -1894,6 +1896,52 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+         told.join(", ")
+     }
+ 
++    #[test]
++    fn backspace_can_refill_a_masked_field_without_exposing_its_text() {
++        let id = open(r#"state pin = ""
++            TextField("Password", text: $pin).secure().onRemove { pin = "R" }"#);
++        type_field(id, Typed::Focus(Some(0), None));
++        let answer = asked(id, &[Input::Int(11), Input::Text("backspace"), Input::Null, Input::Int(0)]);
++        assert_eq!(told_things(&answer), "0 4 none");
++        type_field(id, Typed::Text("z"));
++        crate::with_page_snapshot(id, |s| {
++            assert_eq!(s.session.values().text(s.session.state()[0]).unwrap(), "Rz");
++            assert_eq!(s.layout.active_field(0).unwrap().edit.text(), "••");
++        }).unwrap();
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn only_backspace_in_an_empty_field_calls_its_remove_action() {
++        use Input::{Int, Null, Text};
++        let id = open(r#"
++            state note = "x"
++            VStack(spacing: 0) {
++                TextField("First").frame(height: 40).onRemove { note = "wrong" }
++                TextField("Second", text: $note).frame(height: 40).onRemove { if id == nil { note = "removed" } }
++            }
++        "#);
++        let key = |name| told_things(&asked(id, &[Int(11), Text(name), Null, Int(0)]));
++        let current = || {
++            let handle = find::<PageHandle>(id).unwrap();
++            let live = handle.lock().unwrap();
++            live.as_ref().unwrap().page.field_edit().unwrap().text().to_owned()
++        };
++        type_field(id, Typed::Focus(Some(1), None));
++        type_field(id, Typed::Select([0, 0]));
++        assert_eq!(key("backspace"), "");
++        assert_eq!(current(), "x");
++        type_field(id, Typed::Select([1, 1]));
++        assert_eq!(key("backspace"), "");
++        assert_eq!(current(), "");
++        assert_eq!(key("delete"), "");
++        assert_eq!(key("backspace"), "0 4 none");
++        assert_eq!(current(), "removed");
++        type_field(id, Typed::Text("!"));
++        assert_eq!(current(), "removed!");
++        assert!(crate::free(id));
++    }
++
+     #[test]
+     fn the_window_reads_the_swift_selection_and_clipboard_during_composition() {
+         replay_composition(include_str!("../../../runtime/tests/fixtures/composition-clipboard.txt"), 25);
+diff --git a/rust/runtime/src/controls/token_input.rs b/rust/runtime/src/controls/token_input.rs
+index 668f1478c..ea38eaa16 100644
+--- a/rust/runtime/src/controls/token_input.rs
++++ b/rust/runtime/src/controls/token_input.rs
+@@ -21,7 +21,7 @@ use crate::{
+ use std::collections::{HashMap, HashSet};
+ 
+ const STEPS: u16 = 65;
+-const ON_REMOVE: u16 = 167;
++pub(crate) const ON_REMOVE: u16 = 167;
+ const ON_CHANGE: u16 = 36;
+ const BINDING: u16 = 37;
+ 
+@@ -81,7 +81,7 @@ pub(crate) fn token_keys(session: &Session<'_>, instance: u32) -> Result<Vec<Tok
+         .collect()
+ }
+ 
+-fn takes_removal(session: &Session<'_>, instance: u32) -> bool {
++pub(crate) fn takes_removal(session: &Session<'_>, instance: u32) -> bool {
+     let node = &session.instances()[instance as usize];
+     let props = node.properties.slice(session.properties()).unwrap_or_default();
+     property(props, ON_REMOVE).is_some_and(|p| p.action.is_some())
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index b9cba2da3..7c0173c4a 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -285,6 +285,7 @@ pub enum Report<'a> {
+     Time(TimeValue),
+     Entry(Action<'a>),
+     Submit(String),
++    Remove,
+     Code(String, &'static str),
+ }
+ 
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index b27fb08bc..b2af9e9bb 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -2878,10 +2878,14 @@ impl<'doc> Page<'doc> {
+         let state = self.interaction.as_ref()?;
+         let focused = state.controls.focused(self.session.instances())?;
+         let typing = state.typing.as_ref().filter(|typing| typing.identity == focused)?;
+-        if typing.secure() {
+-            return Some(&self.layout.active_field(state.controls.focus?)?.edit);
++        let edit = &typing.editor.edit;
++        if typing.secure() || edit.text().is_empty() && edit.marked().is_none() {
++            let shown = self.layout.active_field(state.controls.focus?).filter(|field| field.identity == focused);
++            if typing.secure() || shown.is_some_and(|field| !field.edit.text().is_empty()) {
++                return Some(&shown?.edit);
++            }
+         }
+-        Some(&typing.editor.edit)
++        Some(edit)
+     }
+ 
+     fn field_to_focus(&mut self, place: Option<usize>, press: Option<crate::controls::typing::Press>) -> Result<(Option<u32>, bool)> {
+@@ -2940,7 +2944,7 @@ impl<'doc> Page<'doc> {
+         surface: Surface,
+         host: &mut (impl TextHost + AccessHost),
+     ) -> Result<crate::controls::typing::Outcome<'t>> {
+-        use crate::controls::{field_display::FieldUpdate, typing::{Keeper, Outcome, Typed, Typing}};
++        use crate::controls::{field_display::FieldUpdate, input_keys::navigation, token_input, typing::{Keeper, Outcome, Report, Typed, Typing}};
+         self.catch_up(surface, host)?;
+         self.sync_controls()?;
+         self.interaction
+@@ -3022,6 +3026,15 @@ impl<'doc> Page<'doc> {
+         typing.editor.edit.multiline = multiline;
+         typing.editor.edit.limit = limit;
+         interaction.view.sync_field_allow(identity, &mut typing.editor.edit);
++        if matches!(input, Typed::Key { code, .. } if navigation(code) == Some("delete"))
++            && node.kind == crate::layout::tree::Kind::TextField as u8
++            && typing.editor.edit.text().is_empty() && typing.editor.edit.marked().is_none()
++            && token_input::takes_removal(&self.session, instance)
++        {
++            let reports = vec![(0, Report::Remove)];
++            self.run_field(instance, &[(token_input::ON_REMOVE, crate::session::Input::Null)], None, surface, host)?;
++            return Ok(Outcome { handled: true, reports, ..Outcome::default() });
++        }
+         let mut outcome = typing
+             .apply(rules, rows, system, input)
+             .map_err(|_| Error::InvalidReference)?;
+diff --git a/rust/runtime/src/page/code_input.rs b/rust/runtime/src/page/code_input.rs
+index fd3c919e7..ff70ee642 100644
+--- a/rust/runtime/src/page/code_input.rs
++++ b/rust/runtime/src/page/code_input.rs
+@@ -204,7 +204,7 @@ impl Page<'_> {
+         }
+         let code = entry.code();
+         outcome.reports.push((self.field_place(instance), Report::Submit(code.clone())));
+-        self.run_code(instance, &[(ON_TAP, Input::Text(&code))], None, surface, host).map(|_| ())
++        self.run_field(instance, &[(ON_TAP, Input::Text(&code))], None, surface, host).map(|_| ())
+     }
+ 
+     fn tell_code(
+@@ -225,14 +225,14 @@ impl Page<'_> {
+         }
+         outcome.reports.push((self.field_place(instance), Report::Code(code.clone(), kind)));
+         let change = Input::Record(&[("code", Input::Text(&code)), ("kind", Input::Text(kind))]);
+-        self.run_code(instance, &[(ON_CHANGE, change)], Some(&code), surface, host)
++        self.run_field(instance, &[(ON_CHANGE, change)], Some(&code), surface, host)
+     }
+ 
+-    fn run_code(
++    pub(super) fn run_field(
+         &mut self,
+         instance: u32,
+         actions: &[(u16, Input<'_>)],
+-        code: Option<&str>,
++        text: Option<&str>,
+         surface: Surface,
+         host: &mut (impl TextHost + AccessHost),
+     ) -> Result<bool> {
+@@ -241,7 +241,7 @@ impl Page<'_> {
+         let props = node.properties.slice(self.session.properties()).ok_or(Error::InvalidReference)?;
+         let identity = node.identity;
+         let binding = props.iter().find(|p| p.key == BINDING).and_then(|p| p.binding);
+-        let set = binding.zip(code).map(|(slot, code)| Event::Set(slot, Input::Text(code)));
++        let set = binding.zip(text).map(|(slot, text)| Event::Set(slot, Input::Text(text)));
+         let acts = |property| props.iter().any(|p| p.key == property && p.action.is_some());
+         let actions = actions.iter().filter(|action| acts(action.0));
+         let actions = actions.map(|(property, value)| Event::ActivateWith { instance, property: *property, arguments: std::slice::from_ref(value) });
