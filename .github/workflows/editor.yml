@@ -1,0 +1,79 @@
+name: Up and Down in a single-line composition
+on:
+  push:
+    branches: [codex/qa28-editor-arrows]
+permissions:
+  contents: read
+env:
+  REF: a6a79f7b34d84b6917389d811af570c34eb7f6f0
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Replay without the fix
+        working-directory: engine
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          cargo --version
+          git apply ../checks/input.patch
+          git diff --check
+          git add rust/runtime/src/controls/typing.rs rust/runtime/tests/fixtures/composition-arrows.txt
+          git diff --cached --stat
+          git diff --cached | bash scripts/unsafe-diff.sh -
+          python - <<'PY'
+          from pathlib import Path
+          f = Path("rust/runtime/src/controls/typing.rs")
+          original = f.read_bytes()
+          needle = b'                    edit.unmark(rules)?;\n                    let to = if command == "moveUp:" {'
+          assert original.count(needle) == 1
+          f.write_bytes(original.replace(needle, needle.split(b'\n')[1]))
+          PY
+          cd rust
+          if cargo test --locked --offline -p loom-runtime --lib single_line_vertical_arrows > ../before.log 2>&1; then
+            echo "Baseline unexpectedly passed"; exit 1
+          fi
+          tail -32 ../before.log
+          grep -q 'test result: FAILED. 0 passed; 1 failed;' ../before.log
+          grep -F 'single_line_vertical_arrows_during_composition_follow_the_swift_recording' ../before.log | head -2
+      - name: All runtime unit tests including the new recording
+        if: always() && !cancelled()
+        working-directory: engine
+        run: |
+          set -eu
+          git restore --worktree rust/runtime/src/controls/typing.rs
+          git diff --cached --stat
+          git diff --cached --check
+          cd rust
+          cargo test --locked --offline -p loom-runtime --lib --quiet
+      - name: Existing typing recordings
+        if: always() && !cancelled()
+        working-directory: engine/rust
+        run: cargo test --locked --offline -p loom-tools --test typing
