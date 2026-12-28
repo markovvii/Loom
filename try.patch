@@ -1,0 +1,23 @@
+--- a/Sources/LoomUI/Renderer/RustKeys.swift
++++ b/Sources/LoomUI/Renderer/RustKeys.swift
+@@ -13,11 +13,10 @@
+     func publishRustField() {
+         guard Self.rustTypist === self else { return }
+         guard var answer = askRustField([]) else { Self.rustField.identity = []; return RenderWindows.current.publish(RenderedField(session: 0)) }
+-        let hidesText = [12, 44, 48].contains(answer.data.count)
+         (Self.typesEntry, Self.typesCode) = (answer.data.count == 44, answer.data.count == 48)
+         let identity = answer.bytes(8), isSame = identity == Self.rustField.identity
+         let session = isSame ? Self.rustField.shown.session : Self.rustField.shown.session - 1
+-        if hidesText {
++        if Self.typesEntry || Self.typesCode || answer.data.count == 12 {
+             let frame = answer.data.count > 12 ? placement.bounds(answer.frame()) : .zero, caret = Self.typesCode ? UInt32(answer.number()) : 0
+             Self.rustField = (identity, RenderedField(session: session, isSecret: true, anchor: caret, caret: caret, frame: frame))
+             return RenderWindows.current.publish(Self.rustField.shown)
+@@ -92,6 +91,7 @@
+         let flags = [(1, 17), (2, 18), (4, 19), (16, 20)].reduce(UInt32(0)) { modifiers & $1.0 != 0 ? $0 | 1 << $1.1 : $0 }
+         if name == "tab" {
+             if Self.typesCode, sendRust([[.int(11), .string(name), .null, .int(Int(flags))]]) { return }
++            if Self.composesInRust { sendRust([[.int(15)]]) }
+             sendRust([[.int(5), .bool(modifiers & 1 == 0)], [.int(19)]])
+             return _ = sendRust([[.int(15)]])
+         }
