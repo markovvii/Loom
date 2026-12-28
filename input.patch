@@ -1,0 +1,93 @@
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index 382ce8a..80af8cc 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -273,6 +273,7 @@ impl Typing {
+                     return Ok(out);
+                 }
+                 if matches!(command, "copy:" | "cut:") {
++                    edit.unmark(rules)?;
+                     if flags & COMMAND != 0 && !edit.selection().is_empty() {
+                         out.copied = Some(edit.selected().to_owned());
+                         if command == "cut:" {
+@@ -322,6 +323,46 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn copy_and_cut_during_composition_follow_the_swift_recording() {
++        use crate::controls::{field::tests::FixtureCharacters, keyboard::{CONTROL, SHIFT}};
++
++        let swift = include_str!("../../tests/fixtures/composition-clipboard.txt");
++        assert_eq!(swift.lines().filter(|line| !line.is_empty()).count(), 25);
++        let rows = Rows::default();
++        for system in [System::Linux, System::Windows, System::Mac] {
++            let flags = if system == System::Mac { COMMAND } else { COMMAND | CONTROL };
++            for sequence in swift.trim_end().split("\n\n") {
++                let mut field = Typing::new(InstanceId(1), "", false, 0, system);
++                for line in sequence.lines() {
++                    let (step, expected) = line.split_once(" | ").unwrap();
++                    let input = match step.split_whitespace().collect::<Vec<_>>().as_slice() {
++                        ["mark", text, start, end] => Typed::Marked {
++                            text,
++                            start: start.parse().unwrap(),
++                            end: end.parse().unwrap(),
++                        },
++                        ["copy"] => Typed::Key { code: 8, letter: Some("c"), flags },
++                        ["cut"] => Typed::Key { code: 7, letter: Some("x"), flags },
++                        ["type", text] => Typed::Text(text),
++                        ["undo"] => Typed::Key { code: 6, letter: Some("z"), flags },
++                        ["redo"] => Typed::Key { code: 6, letter: Some("z"), flags: flags | SHIFT },
++                        _ => panic!("{step}"),
++                    };
++                    let result = field.apply(&FixtureCharacters, &rows, system, input).unwrap();
++                    assert!(result.handled, "{system:?} {line}");
++                    let edit = &field.editor.edit;
++                    let copied = result.copied.as_deref().unwrap_or("-");
++                    let text = if edit.text().is_empty() { "-" } else { edit.text() };
++                    let mark = edit.marked().map_or_else(|| "-".into(), |r| format!("{r:?}"));
++                    let actual = format!("{copied} | {text} | {}..{} | {mark} | {} | {}",
++                        edit.anchor(), edit.caret(), edit.undo_depth(), edit.can_redo());
++                    assert_eq!(actual, expected, "{system:?} {step}");
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn caret_at_uses_the_nearest_prepared_place() {
+         let letters = [Letter { start: 0, end: 1, leading: 0., trailing: 10., rtl: false }];
+diff --git a/rust/runtime/tests/fixtures/composition-clipboard.txt b/rust/runtime/tests/fixtures/composition-clipboard.txt
+new file mode 100644
+index 0000000..d09b064
+--- /dev/null
++++ b/rust/runtime/tests/fixtures/composition-clipboard.txt
+@@ -0,0 +1,28 @@
++mark 日本 1 2 | - | 日本 | 1..2 | 0..2 | 0 | false
++copy | 本 | 日本 | 1..2 | - | 1 | false
++type X | - | 日X | 2..2 | - | 2 | false
++undo | - | 日本 | 1..2 | - | 1 | true
++undo | - | - | 0..0 | - | 0 | true
++redo | - | 日本 | 1..2 | - | 1 | true
++
++mark 日本 1 2 | - | 日本 | 1..2 | 0..2 | 0 | false
++cut | 本 | 日 | 1..1 | - | 2 | false
++type X | - | 日X | 2..2 | - | 3 | false
++undo | - | 日 | 1..1 | - | 2 | true
++undo | - | 日本 | 1..2 | - | 1 | true
++undo | - | - | 0..0 | - | 0 | true
++redo | - | 日本 | 1..2 | - | 1 | true
++
++mark 日本 2 2 | - | 日本 | 2..2 | 0..2 | 0 | false
++copy | - | 日本 | 2..2 | - | 1 | false
++type X | - | 日本X | 3..3 | - | 2 | false
++undo | - | 日本 | 2..2 | - | 1 | true
++undo | - | - | 0..0 | - | 0 | true
++redo | - | 日本 | 2..2 | - | 1 | true
++
++mark 日本 2 2 | - | 日本 | 2..2 | 0..2 | 0 | false
++cut | - | 日本 | 2..2 | - | 1 | false
++type X | - | 日本X | 3..3 | - | 2 | false
++undo | - | 日本 | 2..2 | - | 1 | true
++undo | - | - | 0..0 | - | 0 | true
++redo | - | 日本 | 2..2 | - | 1 | true
