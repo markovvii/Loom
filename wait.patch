@@ -1,0 +1,85 @@
+diff --git a/rust/bridge/src/page/state_tests.rs b/rust/bridge/src/page/state_tests.rs
+index a4946fd08..d11809570 100644
+--- a/rust/bridge/src/page/state_tests.rs
++++ b/rust/bridge/src/page/state_tests.rs
+@@ -557,6 +557,33 @@ fn a_list_with_host_actions_offers_each_load_token_once() {
+     }
+ }
+ 
++#[test]
++fn a_second_target_with_the_same_token_does_not_repeat_a_list_request() {
++    let page = PointerPage::open(r#"
++        state second = false
++        state first = 10
++        ScrollView {
++            Rect().frame(height: 10).loadMore(token: first)
++            Rect().frame(height: 10).loadMore(enabled: second, token: 10)
++            Rect().frame(height: 10).loadMore(id: "feed", token: 20)
++        }
++    "#);
++    let more = || super::queries::query(page.0, &[super::Input::Text("loadMore")]).unwrap();
++    let update = |slot, value| {
++        ask(page.0, &[text("send"), int(1), list(&[int(0), int(slot), value])]).unwrap();
++        ask(page.0, &[text("render"), list(&[100, 80, 1, 1, 1, 0, 0, 0].map(int)), list(&[])]).unwrap();
++    };
++    assert_eq!(more(), b"\x04\x00\x00\x00list\x04\x00\x00\x00feed");
++    for second in [true, false] {
++        update(0, vec![1 + u8::from(second)]);
++        assert!(more().is_empty());
++    }
++    update(1, int(11));
++    assert_eq!(more(), b"\x04\x00\x00\x00list");
++    update(0, vec![2]);
++    assert_eq!(more(), b"\x04\x00\x00\x00list");
++}
++
+ #[test]
+ fn a_hosted_list_requests_more_when_loading_ends_without_a_scroll() {
+     let page = PointerPage::open(r#"
+diff --git a/rust/runtime/src/layout/load_more.rs b/rust/runtime/src/layout/load_more.rs
+index e661d982f..d8029b161 100644
+--- a/rust/runtime/src/layout/load_more.rs
++++ b/rust/runtime/src/layout/load_more.rs
+@@ -202,6 +202,8 @@ impl PageLayout {
+         let shape = Some(self.shape());
+         let refresh = self.load_more.source_shape.take() != shape;
+         let mut indices = std::mem::take(&mut self.load_more.indices);
++        let single = !refresh && indices.len() == 1;
++        let mut waiting = false;
+         let mut found = Vec::new();
+         let mut offers = Vec::new();
+         let mut visit = |index: usize| -> Result<bool> {
+@@ -210,8 +212,21 @@ impl PageLayout {
+             let Some(property) = properties.iter().rev().find(|property| property.key == LOAD_MORE) else { return Ok(false) };
+             let Some(element) = self.element(index).filter(|_| property.value != Value::Null) else { return Ok(true) };
+             let Some(scroll) = self.loading_scroll(element) else { return Ok(true) };
+-            found.push((node.identity, self.identity(scroll)));
+-            offers.push((element, scroll, Offer::read(session.values(), property.value)?));
++            let id = self.identity(scroll);
++            let offer = Offer::read(session.values(), property.value)?;
++            if single && let Some(offer) = &offer
++                && offer.id.is_none() && !offer.loading
++                && let [target] = self.load_more.targets.as_slice()
++                && target.id == node.identity && target.scroll == id && target.token == Some(offer.token)
++                && let [source] = self.load_more.scrolls.as_slice()
++                && source.id == id && source.gate.in_flight.is_none() && !source.gate.saw_loading
++                && self.remaining(scroll) > offer.threshold
++            {
++                waiting = true;
++                return Ok(true);
++            }
++            found.push((node.identity, id));
++            offers.push((element, scroll, offer));
+             Ok(true)
+         };
+         if refresh {
+@@ -228,6 +243,9 @@ impl PageLayout {
+         }
+         self.load_more.source_shape = shape;
+         self.load_more.indices = indices;
++        if waiting {
++            return Ok(());
++        }
+         let mut tracker = std::mem::take(&mut self.load_more);
+         if !found.iter().copied().eq(tracker.targets.iter().map(|target| (target.id, target.scroll))) {
+             tracker.settle(found);
