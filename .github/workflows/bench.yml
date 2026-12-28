@@ -1,0 +1,108 @@
+name: Check kept clips on Windows and Linux and measure the chat list on macOS
+on:
+  push:
+    branches: [codex/qa28-scroll-cost]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52221032580'
+  BUILD_HEAD: 5fe8112124b7c1f5f0760bc0251602e3da912ca6
+  ARTIFACT: '18024029108'
+  RECORDER_BASE: e05e7dc45deeb6cfd47a70c6e6c54e14f8eb9815
+  ENGINE: 4b67911f1546aa7c3bd998a2b8d66b918e9ede10
+  TZ: UTC
+  LC_ALL: C
+  PYTHONUTF8: '1'
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+jobs:
+  list:
+    runs-on: macos-26-intel
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - name: Pin the recorder artifact and compare the scenario and recorder source trees
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(uname -m)" = x86_64
+          test "$(git -C engine rev-parse HEAD)" = "$ENGINE"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT" > "$RUNNER_TEMP/archive.json"
+          jq -e --arg b "$BUILD" --arg h "$BUILD_HEAD" '
+            ((.workflow_run.id | tostring) == $b) and .workflow_run.head_sha == $h
+            and .name == "chart-recorders-macos-26-intel" and (.expired == false)
+            and .digest == "sha256:0edaf2cd9d1329fa1764c0d4d12a40b28a528d67aedf343692465062e5b6dccd"
+          ' "$RUNNER_TEMP/archive.json"
+          gh api "repos/TelegramMessenger/Loom/git/trees/$RECORDER_BASE?recursive=1" > "$RUNNER_TEMP/old.json"
+          for path in Benchmarks/LoomLayoutBench/Scenes rust/runtime-proof/swift; do
+            old=$(jq -er --arg path "$path" '.tree[] | select(.path == $path) | .sha' "$RUNNER_TEMP/old.json")
+            test "$old" = "$(git -C engine rev-parse "HEAD:$path")"
+            echo "$old  $path"
+          done
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n chart-recorders-macos-26-intel -D "$RUNNER_TEMP/archive"
+      - name: Measure the same chat list using the whole-frame benchmark
+        run: bash checks/run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: list-measurements
+          path: ${{ runner.temp }}/report
+          retention-days: 7
+          if-no-files-found: warn
+  engines:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - name: Verify the full runtime suite and the nested clip case in Release
+        shell: bash
+        working-directory: engine
+        run: |
+          set -eu
+          git apply --index ../checks/change.patch
+          git diff --cached --check
+          rustc -Vv
+          cd rust
+          code=0
+          cargo test --offline --locked --no-fail-fast -j 4 -p loom-runtime > ../../unit.log 2>&1 || code=$?
+          grep -E 'error:|FAILED|panicked at|kept_rows_use_each_parents_clip|failed to|^failures:' ../../unit.log | cut -c1-245 | tail -15 || true
+          awk '/^test result:/ {ok+=$4;bad+=$6;skip+=$8} END{print "passed",ok,"failed",bad,"ignored",skip}' ../../unit.log
+          cargo test -j 4 --offline --locked --release -p loom-runtime --test display_keeps > ../../release.log 2>&1 || { tail -16 ../../release.log; exit 1; }
+          grep -E 'kept_rows_use_each_parents_clip|^test result:' ../../release.log
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: grid-${{ matrix.system }}
+          path: |
+            unit.log
+            release.log
+          retention-days: 7
+          if-no-files-found: warn
