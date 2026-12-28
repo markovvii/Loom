@@ -1,0 +1,89 @@
+diff --git a/Sources/LoomUI/Renderer/RustHostedPage.swift b/Sources/LoomUI/Renderer/RustHostedPage.swift
+index c89fa4b74..80e0b5833 100644
+--- a/Sources/LoomUI/Renderer/RustHostedPage.swift
++++ b/Sources/LoomUI/Renderer/RustHostedPage.swift
+@@ -738,16 +738,15 @@ extension Screen {
+         let runtime = self.runtime
+         #if !LOOM_NO_SWIFT_ENGINE
+         if hostedPage == nil, document.uses(.physics), document.uses(.body, .joint, .game) { return "host physics bodies" }
+-        if painter.isStage { return "stage" }
+         if painter.holdsContent { return "a view lies under the page" }
+         if reorder != nil, hostedPage?.hasRow != true || painter.art != nil && document.nodes.contains(where: { $0.kind == .image }) { return "rows are dragged" }
+         if painter.swipes.tracks, hostedPage?.shows(runtime, theme) != true { return "scrolling" }
+         if frameRoot?.flights?.isIdle == false, frameRoot === self || document.hasFlightTargets || document.uses(.flightSource) { return "a view flies" }
+         if !scrollActions.isIdle && !runtime.hasGeometryBindings || wheelRoll != nil || hostedPage == nil && (elasticEdge != nil || painter.scrolled.map { indicator($0.element) > 0 } == true) { return "scrolling" }
+         if !pageSwipes.isEmpty || !slides.isEmpty || hostedPage == nil && painter.strips.contains(where: { $0.element?.revealAnimationFrom.isNaN == false }) { return "pages turn" }
+-        if !nested.isEmpty { return "child page" }
++        if !painter.isStage && !nested.isEmpty { return "child page" }
+         if runtime.pageResourceLists == nil { return "prepared rows" }
+-        if embedded != nil || !inLayers.isEmpty || painter.art != nil, document.nodes.contains(where: { $0.kind == .media }) { return "embedded media" }
++        if !painter.isStage && embedded != nil || !inLayers.isEmpty || painter.art != nil, document.nodes.contains(where: { $0.kind == .media }) { return "embedded media" }
+         painter.artworks = [:]
+         for case let (element?, parts) in painter.layers.values {
+             guard let id = LayerPart.picture(of: parts, filling: element.frame.size), painter.artworks.updateValue(id, forKey: Painter.source(element)) ?? id == id else { return "layers of the app" }
+@@ -799,7 +798,8 @@ extension Screen {
+             while let id = more.text() { _ = runtime.handle("loadMore", [.string(id)]) }
+         }
+         #if !LOOM_NO_SWIFT_ENGINE
+-        if probe != nil || runtime.dropTargets || scenes != nil || physicsSimulation != nil, var frames = held.observe([.string("openingFrames")]) { _ = runtime.root.adoptPageFrames(&frames) }
++        if painter.isStage { runtime.restoreDeferredFlush(); _ = runtime.flush() }
++        if painter.isStage || probe != nil || runtime.dropTargets || scenes != nil || physicsSimulation != nil, var frames = held.observe([.string("openingFrames")]) { _ = runtime.root.adoptPageFrames(&frames) }
+         physicsSimulation?.sync()
+         #endif
+         if !painter.swipes.isEmpty || held.isSwiping {
+diff --git a/Sources/LoomUI/Renderer/Screen.swift b/Sources/LoomUI/Renderer/Screen.swift
+index 043e39a08..2dc293416 100644
+--- a/Sources/LoomUI/Renderer/Screen.swift
++++ b/Sources/LoomUI/Renderer/Screen.swift
+@@ -62,9 +62,8 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+             do { page = try prepare(self, size, scale, time) }
+             catch { return decline("host could not prepare page") }
+         } else {
+-            if let reason = updateHostedPage(size, scale: scale, time: time) { return decline(reason) }
+-            guard let handle = hostedPage?.handle else { return decline("hosted page lost") }
+-            page = (handle, [])
++            guard let ready = prepareRustPage(size, scale, time) else { return false }
++            page = ready
+         }
+         #endif
+         rustPageTime = (time, clock.uptime())
+@@ -122,11 +121,11 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         return true
+     }
+ 
+-    #if LOOM_NO_SWIFT_ENGINE
+     private func prepareRustPage(_ size: CGSize, _ scale: Double, _ time: Double) -> DisplayPage? {
+         if let reason = updateHostedPage(size, scale: scale, time: time) { _ = decline(reason); return nil }
+-        guard let handle = hostedPage?.handle else { return nil }
++        guard let handle = hostedPage?.handle else { _ = decline("hosted page lost"); return nil }
+         rustPageTime = (time, clock.uptime())
++        #if LOOM_NO_SWIFT_ENGINE
+         if let next = takeFocusReveal() { hostedPage?.revealFocus(next) }
+         _ = runtime.pageSession?.adoptFrames(runtime)
+         if painter.flights?.update(self) == true {
+@@ -134,6 +133,9 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+             _ = runtime.pageSession?.adoptFrames(runtime)
+         }
+         physicsSimulation?.sync()
++        #else
++        if !painter.isStage { return (handle, []) }
++        #endif
+         var children: [(String, UInt64)] = []
+         if embedded != nil || !inLayers.isEmpty || !nested.isEmpty {
+             (nestedBefore, nested) = (nested, [:])
+@@ -150,6 +152,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+                 child.placement = Affine.translation(inner.minX, inner.minY).then(place).then(placement)
+                 child.beginFrame(inner.size, scale: scale, time: time, rootScreen: frameRoot ?? self, number: frameNumber)
+                 defer { child.drawing = false }
++                child.drawsRustPage = false
+                 guard let result = child.prepareRustPage(child.size, scale, time) else { return }
+                 nested[name] = child
+                 child.drawsRustPage = true
+@@ -161,7 +164,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         finishPointer(at: time, places: (runtime.changeCount, 0, nil, moving), drawsAgainSoon: moving)
+         return (handle, children)
+     }
+-    #endif
+ 
+     @discardableResult
+     func hostedPointer(_ events: [[Value]], at p: CGPoint, modifiers: UInt32) -> Bool {
