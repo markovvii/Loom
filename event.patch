@@ -1,0 +1,38 @@
+diff --git a/Sources/LoomUI/Renderer/DesktopStage.swift b/Sources/LoomUI/Renderer/DesktopStage.swift
+index 8c067af88..7ecf8258e 100644
+--- a/Sources/LoomUI/Renderer/DesktopStage.swift
++++ b/Sources/LoomUI/Renderer/DesktopStage.swift
+@@ -1215,7 +1215,7 @@ public final class DesktopStage: LoomWindowSystem {
+     }
+ 
+     public func openFocusedMenu() -> Bool {
+-        guard takesTyping, let (view, input) = editing, let opens = view.onHostSecondaryPointer else { return false }
++        guard takesTyping, !screen.isUnderMenu, let (view, input) = editing, let opens = view.onHostSecondaryPointer else { return false }
+         let selection = input.selection, last = selection.length > 0 ? NSRange(location: NSMaxRange(selection) - 1, length: 1) : selection
+         guard let rect = input.rect(for: last)?.rect else { return false }
+         let ends = [rect.minX, rect.maxX].map { CGPoint(x: $0, y: rect.midY) }, shown = view.visibleRect
+diff --git a/Sources/LoomUI/Renderer/Screen.swift b/Sources/LoomUI/Renderer/Screen.swift
+index 2013a7560..0187c1268 100644
+--- a/Sources/LoomUI/Renderer/Screen.swift
++++ b/Sources/LoomUI/Renderer/Screen.swift
+@@ -2517,7 +2517,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+ 
+     public func openFocusedMenu() {
+         hideTooltips()
+-        guard painter.menu == nil else { return }
++        guard painter.menu == nil, !isUnderMenu else { return }
+         if let child = keyboardChild { return child.openFocusedMenu() }
+         guard let e = painter.field?.element ?? painter.timeEntry?.element ?? focused, !isBusy(e) else { return }
+         if let field = painter.field, !KeyEntry.holds(e), !e.style.disabled, !e.opensMenu {
+@@ -2527,6 +2527,11 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         let p = layer(e).apply(CGPoint(x: e.layerFrame.width / 2, y: e.layerFrame.height / 2))
+         guard let owner = e.menuOwner, let action = owner.style.onMenu, !isBusy(owner), !yields(owner, at: p),
+               let local = inside(p, of: owner) else { return }
++        #if LOOM_PORTABLE
++        if let stage = RenderWindows.holding(top).stage {
++            return stage.handling(1, placement.apply(p), button: 1, clicks: 1, modifiers: 0) { showMenu(owner, action, local, p) }
++        }
++        #endif
+         showMenu(owner, action, local, p)
+     }
+ 
