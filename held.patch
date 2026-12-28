@@ -1,0 +1,316 @@
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index aa8a68a5e..e084406ed 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -87,8 +87,8 @@ fn typed(v: Input<'_>) -> Option<Typed<'_>> {
+         &[Input::Int(18), start, end] => Typed::Select([integer(start)?, integer(end)?]),
+         &[Input::Int(15)] => Typed::Unmark,
+         &[Input::Int(16), place] => Typed::Focus(integer(place), None),
+-        &[Input::Int(16), place, x, y, Input::Int(clicks), Input::Bool(extends)] => {
+-            Typed::Focus(integer(place), Some(Press { point: point(x, y)?, word: clicks == 2, extends }))
++        &[Input::Int(16), place, x, y, clicks, Input::Bool(extends)] => {
++            Typed::Focus(integer(place), Some(Press { point: point(x, y)?, clicks: integer(clicks)?, extends }))
+         }
+         _ => return None,
+     })
+@@ -145,10 +145,11 @@ fn type_into(live: &mut super::LivePage, input: Typed<'_>, surface: Surface) ->
+     if live.metrics.missing {
+         return None;
+     }
+-    if let Some(Press { point, word, extends }) = press.filter(|_| outcome.handled) {
+-        live.page.press_field(room, focused, !word, surface.now);
+-        if let Some(offset) = host.and_then(|host| (host.spot)(live.page.snapshot().ok()?.layout, point, word)) {
+-            let input = if extends && !word { Typed::Reach(offset) } else { Typed::Caret { offset, word } };
++    if let Some(Press { point, clicks, extends }) = press.filter(|_| outcome.handled) {
++        let single = clicks <= 1;
++        live.page.press_field(room, focused, clicks != 2, surface.now);
++        if let Some(offset) = host.and_then(|host| (host.spot)(live.page.snapshot().ok()?.layout, point, !single)) {
++            let input = if extends && single { Typed::Reach(offset) } else { Typed::Caret { offset, clicks } };
+             live.page
+                 .type_into(input, &rules, &rows, system, surface, &mut live.metrics)
+                 .ok()?;
+@@ -541,11 +542,11 @@ mod tests {
+ 
+     #[test]
+     fn focus_input_can_carry_a_click_point() {
+-        for clicks in [1, 2] {
++        for clicks in [1, 2, 3] {
+             for extends in [false, true] {
+                 let point = [Input::Int(16), Input::Int(2), Input::Double(12.), Input::Double(8.)];
+-                let input = [&point[..], &[Input::Int(clicks), Input::Bool(extends)]].concat();
+-                let press = Press { point: Point { x: 12., y: 8. }, word: clicks == 2, extends };
++                let input = [&point[..], &[Input::Int(i64::from(clicks)), Input::Bool(extends)]].concat();
++                let press = Press { point: Point { x: 12., y: 8. }, clicks, extends };
+                 assert!(matches!(typed(Input::List(&input)), Some(Typed::Focus(Some(2), Some(found))) if found == press));
+             }
+         }
+@@ -812,7 +813,7 @@ mod tests {
+                 Some(FieldRoom { view, asked: Some(view), placement })
+             },
+         });
+-        let id = open("state name = \"0123456789012345678901234567890\"\nTextField(\"Name\", text: $name).frame(width: 100)");
++        let id = open("state name = \"0123456789 12345678901234567890\"\nTextField(\"Name\", text: $name).frame(width: 100)");
+         let settings = |now| {
+             let [width, height, one, zero] = [200, 100, 1, 0].map(Input::Int);
+             [width, height, Input::Double(now), one, one, zero, one, one]
+@@ -855,8 +856,13 @@ mod tests {
+         assert_eq!(send(2., &press(30., 1, true)), (5, 3));
+         assert_eq!(send(2.1, &pull(90.)), (5, 9));
+         assert_eq!(send(2.2, &release), (5, 9));
+-        assert_eq!(send(3., &press(30., 2, false)), (0, 31));
+-        assert_eq!(send(3.1, &pull(90.)), (0, 31));
++        assert_eq!(send(3., &press(30., 2, false)), (0, 10));
++        assert_eq!(send(3.1, &pull(90.)), (0, 10));
++        assert_eq!(send(3.2, &release), (0, 10));
++        assert_eq!(send(4., &press(30., 3, false)), (0, 31));
++        assert_eq!(send(4.1, &pull(50.)), (0, 31));
++        assert_eq!(send(4.2, &release), (0, 31));
++        assert_eq!(send(5., &press(30., 4, true)), (0, 31));
+         assert!(crate::free(id));
+     }
+ 
+diff --git a/rust/render/page_tests.rs b/rust/render/page_tests.rs
+index 47f9f14b2..91233fc23 100644
+--- a/rust/render/page_tests.rs
++++ b/rust/render/page_tests.rs
+@@ -4162,12 +4162,12 @@ fn the_mouse_selects_in_a_field_as_in_swift() {
+                 "down" => {
+                     let (focused, room) = (page.focused_identity(), laid_room(page.snapshot().unwrap().layout));
+                     let place = usize::from(name == "two" && numbers[1] > 60.);
+-                    let press = Press { point: point(0), word: false, extends: numbers[3] == 1. };
++                    let press = Press { point: point(0), clicks: 1, extends: numbers[3] == 1. };
+                     let focus = Typed::Focus(Some(place), Some(press));
+                     page.type_into(focus, &Segmented(clusters), &Rows::default(), System::Linux, surface, &mut measure).unwrap();
+                     page.press_field(room, focused, true, surface.now);
+                     let offset = laid_spot(page.snapshot().unwrap().layout, press.point, false).unwrap();
+-                    told.push(if press.extends { Typed::Reach(offset) } else { Typed::Caret { offset, word: false } });
++                    told.push(if press.extends { Typed::Reach(offset) } else { Typed::Caret { offset, clicks: 1 } });
+                 }
+                 _ => panic!("{line}"),
+             }
+diff --git a/rust/runtime/src/controls/editing.rs b/rust/runtime/src/controls/editing.rs
+index cd672595a..768ef6465 100644
+--- a/rust/runtime/src/controls/editing.rs
++++ b/rust/runtime/src/controls/editing.rs
+@@ -145,8 +145,19 @@ fn lines_per_page(metrics: PageMetrics) -> i64 {
+ }
+ 
+ impl Editing {
+-    pub(super) fn click(&mut self, edit: &mut TextEdit, rules: &impl Characters, offset: usize, word: bool) -> Result<(), FieldError> {
+-        if word {
++    pub(super) fn paragraph_range(&self, edit: &TextEdit, offset: usize) -> Range<usize> {
++        if self.secure || !edit.multiline {
++            return 0..edit.length();
++        }
++        let (start, _, end) = paragraph(edit.text(), offset);
++        start..end
++    }
++
++    pub(super) fn click(&mut self, edit: &mut TextEdit, rules: &impl Characters, offset: usize, clicks: u32) -> Result<(), FieldError> {
++        if clicks > 2 {
++            let range = self.paragraph_range(edit, offset);
++            edit.select(range.start, range.end);
++        } else if clicks == 2 {
+             self.words.update_dictionary(rules, edit.text())?;
+             let range = self.words.dictionary_word(offset);
+             edit.select(range.start, range.end);
+diff --git a/rust/runtime/src/controls/field_drag.rs b/rust/runtime/src/controls/field_drag.rs
+index 0a8ade5e3..dc2df7d5a 100644
+--- a/rust/runtime/src/controls/field_drag.rs
++++ b/rust/runtime/src/controls/field_drag.rs
+@@ -17,6 +17,7 @@ pub struct FieldRoom {
+ pub struct FieldDrag {
+     hold: FieldHold,
+     is_held: bool,
++    pub(crate) paragraph: Option<std::ops::Range<usize>>,
+     pointer: Option<Point>,
+     scrolls_at: Option<f64>,
+ }
+@@ -27,6 +28,7 @@ impl FieldDrag {
+     }
+ 
+     pub fn release(&mut self) {
++        self.paragraph = None;
+         (self.is_held, self.scrolls_at) = (false, None);
+     }
+ 
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index 419970134..7184ee560 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -175,7 +175,7 @@ impl TextGeometry for Rows {
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct Press {
+     pub point: Point,
+-    pub word: bool,
++    pub clicks: u32,
+     pub extends: bool,
+ }
+ 
+@@ -201,7 +201,7 @@ pub enum Typed<'a> {
+     Select([usize; 2]),
+     Unmark,
+     Focus(Option<usize>, Option<Press>),
+-    Caret { offset: usize, word: bool },
++    Caret { offset: usize, clicks: u32 },
+     Reach(usize),
+ }
+ 
+@@ -333,12 +333,23 @@ impl Typing {
+                 self.drag.release();
+                 self.editor.edit.unmark(rules)?;
+             }
+-            Typed::Caret { offset, word } => {
+-                self.editing.click(&mut self.editor.edit, rules, offset, word)?;
++            Typed::Caret { offset, clicks } => {
++                let edit = &mut self.editor.edit;
++                self.editing.click(edit, rules, offset, clicks)?;
++                self.drag.paragraph = (clicks > 2 && self.drag.is_held()).then(|| edit.selection());
+             }
+             Typed::Reach(offset) => {
+                 let edit = &mut self.editor.edit;
+-                edit.select(edit.anchor(), offset);
++                if let Some(pressed) = &self.drag.paragraph {
++                    let target = self.editing.paragraph_range(edit, offset);
++                    if target.start < pressed.start {
++                        edit.select(pressed.end, target.start);
++                    } else {
++                        edit.select(pressed.start, target.end);
++                    }
++                } else {
++                    edit.select(edit.anchor(), offset);
++                }
+                 self.editing.reset_selection();
+             }
+             Typed::Key {
+@@ -423,6 +434,43 @@ mod tests {
+     use crate::model::Frame;
+     use std::ops::Range;
+ 
++    #[test]
++    fn a_triple_click_selects_the_whole_field_or_the_paragraph_with_its_line_break() {
++        for system in [System::Linux, System::Windows] {
++            for (text, multiline, offset, selected) in [
++                ("one two, three", false, 5, "one two, three"),
++                ("one two\nthree four\nfive six", true, 10, "three four\n"),
++                ("one\r\ntwo\r\nthree", true, 8, "two\r\n"),
++                ("one\ntwo three", true, 6, "two three"),
++            ] {
++                let mut field = Typing::new(InstanceId(1), text, multiline, 0, system);
++                let mut apply = |input| field.apply(&AsciiCharacters, &Rows::default(), system, input).unwrap();
++                apply(Typed::Caret { offset, clicks: 3 });
++                let copy = Typed::Key { code: 8, letter: Some("c"), flags: COMMAND };
++                assert_eq!(apply(copy).copied.as_deref(), Some(selected));
++            }
++        }
++    }
++
++    #[test]
++    fn holding_the_third_press_extends_the_selection_by_paragraph_in_both_directions() {
++        for system in [System::Linux, System::Windows] {
++            let mut field = Typing::new(InstanceId(1), "one two\nthree four\nfive six", true, 0, system);
++            field.drag.press(None, true, 1.);
++            let mut apply = |input| {
++                field.apply(&AsciiCharacters, &Rows::default(), system, input).unwrap();
++                (field.editor.edit.anchor(), field.editor.edit.caret())
++            };
++            assert_eq!(apply(Typed::Caret { offset: 10, clicks: 3 }), (8, 19));
++            assert_eq!(apply(Typed::Reach(21)), (8, 27));
++            assert_eq!(apply(Typed::Reach(2)), (19, 0));
++            assert_eq!(apply(Typed::Reach(15)), (8, 19));
++            field.drag.release();
++            field.apply(&AsciiCharacters, &Rows::default(), system, Typed::Reach(15)).unwrap();
++            assert_eq!(field.editor.edit.selection(), 8..15);
++        }
++    }
++
+     #[test]
+     fn a_double_click_copies_the_word_and_a_single_click_clears_it() {
+         for system in [System::Linux, System::Windows] {
+@@ -431,9 +479,9 @@ mod tests {
+             let mut apply = |input| field.apply(&AsciiCharacters, &rows, system, input).unwrap();
+             let copy = Typed::Key { code: 8, letter: Some("c"), flags: COMMAND };
+             for (offset, expected) in [(2, "one"), (3, " "), (6, "two"), (7, ","), (9, "three")] {
+-                apply(Typed::Caret { offset, word: true });
++                apply(Typed::Caret { offset, clicks: 2 });
+                 assert_eq!(apply(copy).copied.as_deref(), Some(expected));
+-                apply(Typed::Caret { offset, word: false });
++                apply(Typed::Caret { offset, clicks: 1 });
+                 assert_eq!(apply(copy).copied, None);
+             }
+         }
+@@ -522,7 +570,7 @@ mod tests {
+                 let edit = &field.editor.edit;
+                 ((edit.anchor(), edit.caret()), copied, field.drag.hold(), field.drag.is_held())
+             };
+-            assert_eq!(apply(Typed::Caret { offset: 4, word: false }), ((4, 4), None, held, true));
++            assert_eq!(apply(Typed::Caret { offset: 4, clicks: 1 }), ((4, 4), None, held, true));
+             for offset in [9, 14, 1, 4, 7] {
+                 assert_eq!(apply(Typed::Reach(offset)), ((4, offset), None, held, true));
+             }
+@@ -554,7 +602,7 @@ mod tests {
+         let rows = Rows { rows, area };
+         for system in [System::Linux, System::Windows] {
+             let mut field = Typing::new(InstanceId(1), &"abcd ".repeat(8), true, 0, system);
+-            field.apply(&AsciiCharacters, &rows, system, Typed::Caret { offset: 37, word: false }).unwrap();
++            field.apply(&AsciiCharacters, &rows, system, Typed::Caret { offset: 37, clicks: 1 }).unwrap();
+             for (input, caret, place) in [
+                 (end, 40, [50., 205.]),
+                 (home, 35, [0., 205.]),
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index ef204fa82..d3e1d8ec9 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -2590,7 +2590,7 @@ impl<'doc> Page<'doc> {
+         let identity = self.layout.focused_field()?.1.identity;
+         let typing = self.interaction.as_mut()?.typing.as_mut().filter(|typing| typing.identity == identity && typing.drag.is_held())?;
+         let point = typing.drag.pull(room(&self.layout), typing.editor.edit.multiline, point, now);
+-        spot(&self.layout, point, false)
++        spot(&self.layout, point, typing.drag.paragraph.is_some())
+     }
+ 
+     pub fn field_edit(&self) -> Option<&crate::controls::field::TextEdit> {
+diff --git a/rust/runtime/tests/page.rs b/rust/runtime/tests/page.rs
+index 290ebb15f..70bb1ee4a 100644
+--- a/rust/runtime/tests/page.rs
++++ b/rust/runtime/tests/page.rs
+@@ -1510,7 +1510,7 @@ fn a_press_starts_the_blinking_again_and_a_window_behind_shows_no_caret() {
+     };
+     let end = look(&mut page, Typed::Focus(Some(0), None), at(1., false)).3.end;
+     let identity = page.focused_identity();
+-    let click = Typed::Caret { offset: 0, word: false };
++    let click = Typed::Caret { offset: 0, clicks: 1 };
+     let held = |now| FieldHold { view: Some([24., 0.]), pressed: Some(now) };
+     page.press_field(room, None, true, 2.);
+     assert_eq!(look(&mut page, click, at(2., false)), (true, true, FieldHold { view: None, ..held(2.) }, 0..0));
+@@ -1558,7 +1558,7 @@ fn tab_and_backtab_select_the_text_to_replace_even_in_a_single_field() {
+             if hex == single {
+                 type_into(&mut page, &mut host, Typed::Text("Ada"));
+             }
+-            type_into(&mut page, &mut host, Typed::Caret { offset: 1, word: false });
++            type_into(&mut page, &mut host, Typed::Caret { offset: 1, clicks: 1 });
+             let steps = [(true, next, ["B", "y"], "By"), (false, previous, ["E", "l"], "El")];
+             for (forward, expected, letters, result) in steps {
+                 let tab = TimedInput { time: 0., event: Input::Traverse { forward } };
+diff --git a/rust/tools/tests/typing/held.rs b/rust/tools/tests/typing/held.rs
+index 2d5282845..50bfe3a80 100644
+--- a/rust/tools/tests/typing/held.rs
++++ b/rust/tools/tests/typing/held.rs
+@@ -105,7 +105,7 @@ impl Held {
+             "unmark" => self.send(Typed::Unmark),
+             "select" => {
+                 let [from, to] = ["from", "to"].map(|end| event.number(end).unwrap() as usize);
+-                self.send(Typed::Caret { offset: from, word: false });
++                self.send(Typed::Caret { offset: from, clicks: 1 });
+                 let arrow = code(if to < from { "left" } else { "right" }).unwrap();
+                 while self.screen.page.field_edit().is_some_and(|edit| edit.caret() != to) {
+                     self.send(Typed::Key { code: arrow, letter: None, flags: flags(self.system, &["shift"]) });
+@@ -113,7 +113,7 @@ impl Held {
+             }
+             "down" => {
+                 self.screen.input(PageInput::ClickPress { point: point(), clicks: 1 });
+-                let press = Press { point: point(), word: false, extends: event.has("modifiers", "shift") };
++                let press = Press { point: point(), clicks: 1, extends: event.has("modifiers", "shift") };
+                 self.send(Typed::Focus(None, Some(press)));
+             }
+             "up" => {
