@@ -1,0 +1,78 @@
+name: Replay the complete Loom and Telegram corpus before and after the grid patch
+on:
+  push:
+    branches: [codex/qa28-grid-replay]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52221032580'
+  BUILD_HEAD: 5fe8112124b7c1f5f0760bc0251602e3da912ca6
+  ARTIFACT: '18024029108'
+  RECORDER_BASE: e05e7dc45deeb6cfd47a70c6e6c54e14f8eb9815
+  ENGINE: 4b67911f1546aa7c3bd998a2b8d66b918e9ede10
+  CLIENT: 4504cc09b539c6c6f4e672dc28774f4ed6a311b6
+  TZ: UTC
+  LC_ALL: C
+  PYTHONUTF8: '1'
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+jobs:
+  replay:
+    runs-on: macos-26-intel
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.CLIENT }}
+          path: app
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Telegram-Mac/en.lproj/Localizable.strings
+            /packages/LoomTelegram/Sources/LoomTelegram/Resources/
+            /packages/*/Sources/Loom/
+            /packages/*/Sources/*/Loom/
+          persist-credentials: false
+      - name: Pin the recorder artifact and compare the scenario and recorder source trees
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(uname -m)" = x86_64
+          test "$(git -C engine rev-parse HEAD)" = "$ENGINE"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT" > "$RUNNER_TEMP/archive.json"
+          jq -e --arg b "$BUILD" --arg h "$BUILD_HEAD" '
+            ((.workflow_run.id | tostring) == $b) and .workflow_run.head_sha == $h
+            and .name == "chart-recorders-macos-26-intel" and (.expired == false)
+            and .digest == "sha256:0edaf2cd9d1329fa1764c0d4d12a40b28a528d67aedf343692465062e5b6dccd"
+          ' "$RUNNER_TEMP/archive.json"
+          gh api "repos/TelegramMessenger/Loom/git/trees/$RECORDER_BASE?recursive=1" > "$RUNNER_TEMP/old.json"
+          for path in Benchmarks/LoomLayoutBench/Scenes rust/runtime-proof/swift; do
+            old=$(jq -er --arg path "$path" '.tree[] | select(.path == $path) | .sha' "$RUNNER_TEMP/old.json")
+            test "$old" = "$(git -C engine rev-parse "HEAD:$path")"
+            echo "$old  $path"
+          done
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n chart-recorders-macos-26-intel -D "$RUNNER_TEMP/archive"
+      - name: Record once, replay both runtimes and run the complete patched runtime tests
+        run: bash checks/run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: grid-replay
+          path: ${{ runner.temp }}/report
+          retention-days: 7
+          if-no-files-found: warn
