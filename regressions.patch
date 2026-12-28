@@ -1,0 +1,108 @@
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index aa0dd7c89..de5757660 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -1708,9 +1708,82 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+         });
+     }
+ 
++    fn press_word(id: u64) {
++        use loom_runtime::controls::{caret_places::{CaretPlaces, Letter}, typing::Row};
++        type_field(id, Typed::Focus(Some(0), None));
++        type_field(id, Typed::Select([0, 5]));
++        let handle = find::<PageHandle>(id).unwrap();
++        let mut guard = handle.lock().unwrap();
++        let live = guard.as_mut().unwrap();
++        let area = Frame { x: 0., y: 0., width: 200., height: 50. };
++        let letters = [Letter { start: 0, end: 5, leading: 0., trailing: 50., rtl: false }];
++        let row = Row { units: 0..5, y: 0., height: 50., right_to_left: false, places: CaretPlaces::new(&letters, false, false) };
++        let press = Press { point: Point { x: 10., y: 25. }, clicks: 1, extends: false };
++        let field = live.page.typing().unwrap();
++        assert!(field.hold_selection(press, 1, &Rows { rows: vec![row], area }));
++    }
++
++    #[test]
++    fn an_outgoing_word_is_offered_once_and_withdrawn_on_cancellation() {
++        use Input::{Int, List};
++        let id = open(r#"
++            state word = "alpha beta"
++            TextField("Word", text: $word).frame(width: 200, height: 50)
++        "#);
++        press_word(id);
++        let send = |events: &[Input<'_>]| {
++            let surface = [200, 100, 1, 1, 1, 0, 1, 1].map(Int);
++            let packet = [List(&surface), List(&[]), List(&[Int(0); 3]), List(events)];
++            let answer = dispatch(id, Some(&[b"LPI1", &written(&packet)[..]].concat()));
++            assert_eq!(answer.state, crate::DONE);
++            let bytes = find::<Vec<u8>>(answer.id).unwrap();
++            let mut data = &bytes.strip_prefix(b"LPU1").unwrap()[1..];
++            let looks = count(&mut data);
++            data = &data[5 * looks..];
++            assert!(crate::free(answer.id));
++            data.strip_prefix(&[3]).map(|mut offer| text(&mut offer))
++        };
++        let moved = |x| [Int(6), Int(x), Int(25), Int(3)];
++        assert_eq!(send(&[List(&moved(12))]), None);
++        assert_eq!(send(&[List(&moved(13))]).as_deref(), Some("alpha"));
++        assert_eq!(send(&[List(&moved(15))]), None);
++        assert_eq!(send(&[List(&[Int(7)])]).as_deref(), Some(""));
++        press_word(id);
++        assert_eq!(send(&[List(&moved(20)), List(&[Int(7)])]), None);
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn a_replaced_selection_cannot_land_in_another_field() {
++        let id = open(r#"
++            state first = "alpha beta"
++            state second = ""
++            VStack(spacing: 0) {
++                TextField("First", text: $first).frame(width: 200, height: 50)
++                TextField("Second", text: $second).frame(width: 200, height: 50)
++            }
++        "#);
++        press_word(id);
++        let point = Point { x: 10., y: 75. };
++        {
++            let handle = find::<PageHandle>(id).unwrap();
++            let mut guard = handle.lock().unwrap();
++            let live = guard.as_mut().unwrap();
++            assert!(live.page.typing().unwrap().lift_text(point));
++        }
++        update_first_slot(id, Input::Text("another line"));
++        type_field(id, Typed::Drop { point, offset: None, flags: 0 });
++        crate::with_page_snapshot(id, |s| {
++            let values = s.session.values();
++            assert_eq!(values.text(s.session.state()[0]).unwrap(), "another line");
++            assert_eq!(values.text(s.session.state()[1]).unwrap(), "");
++        }).unwrap();
++        assert!(crate::free(id));
++    }
++
+     #[test]
+     fn dragging_a_word_to_another_field_copies_it_and_transfers_focus() {
+-        use loom_runtime::controls::{caret_places::{CaretPlaces, Letter}, keyboard::COMMAND, typing::Row};
++        use loom_runtime::controls::keyboard::COMMAND;
+         let id = open(r#"
+             state first = "alpha beta"
+             state second = ""
+@@ -1719,18 +1792,12 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+                 TextField("Second", text: $second).limit(3).frame(width: 200, height: 50)
+             }
+         "#);
+-        type_field(id, Typed::Focus(Some(0), None));
+-        type_field(id, Typed::Select([0, 5]));
++        press_word(id);
+         {
+             let handle = find::<PageHandle>(id).unwrap();
+             let mut guard = handle.lock().unwrap();
+             let live = guard.as_mut().unwrap();
+-            let area = Frame { x: 0., y: 0., width: 200., height: 50. };
+-            let letters = [Letter { start: 0, end: 5, leading: 0., trailing: 50., rtl: false }];
+-            let row = Row { units: 0..5, y: 0., height: 50., right_to_left: false, places: CaretPlaces::new(&letters, false, false) };
+-            let press = Press { point: Point { x: 10., y: 25. }, clicks: 1, extends: false };
+             let field = live.page.typing().unwrap();
+-            assert!(field.hold_selection(press, 1, &Rows { rows: vec![row], area }));
+             let point = Point { x: 10., y: 75. };
+             assert!(field.lift_text(point));
+             let release = Control::Release { point, window_local: None, cancelled: true };
