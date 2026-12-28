@@ -1,0 +1,206 @@
+diff --git a/rust/bridge/src/page/state_tests.rs b/rust/bridge/src/page/state_tests.rs
+index a4946fd08..d11809570 100644
+--- a/rust/bridge/src/page/state_tests.rs
++++ b/rust/bridge/src/page/state_tests.rs
+@@ -557,6 +557,33 @@ fn a_list_with_host_actions_offers_each_load_token_once() {
+     }
+ }
+ 
++#[test]
++fn a_second_target_with_the_same_token_does_not_repeat_a_list_request() {
++    let page = PointerPage::open(r#"
++        state second = false
++        state first = 10
++        ScrollView {
++            Rect().frame(height: 10).loadMore(token: first)
++            Rect().frame(height: 10).loadMore(enabled: second, token: 10)
++            Rect().frame(height: 10).loadMore(id: "feed", token: 20)
++        }
++    "#);
++    let more = || super::queries::query(page.0, &[super::Input::Text("loadMore")]).unwrap();
++    let update = |slot, value| {
++        ask(page.0, &[text("send"), int(1), list(&[int(0), int(slot), value])]).unwrap();
++        ask(page.0, &[text("render"), list(&[100, 80, 1, 1, 1, 0, 0, 0].map(int)), list(&[])]).unwrap();
++    };
++    assert_eq!(more(), b"\x04\x00\x00\x00list\x04\x00\x00\x00feed");
++    for second in [true, false] {
++        update(0, vec![1 + u8::from(second)]);
++        assert!(more().is_empty());
++    }
++    update(1, int(11));
++    assert_eq!(more(), b"\x04\x00\x00\x00list");
++    update(0, vec![2]);
++    assert_eq!(more(), b"\x04\x00\x00\x00list");
++}
++
+ #[test]
+ fn a_hosted_list_requests_more_when_loading_ends_without_a_scroll() {
+     let page = PointerPage::open(r#"
+diff --git a/rust/runtime/src/layout/load_more.rs b/rust/runtime/src/layout/load_more.rs
+index e661d982f..7e45df7f9 100644
+--- a/rust/runtime/src/layout/load_more.rs
++++ b/rust/runtime/src/layout/load_more.rs
+@@ -27,12 +27,47 @@ struct Offer {
+     token: u64,
+ }
+ 
++enum Batch<T> {
++    First(Option<T>),
++    Many(Vec<T>),
++}
++
++impl<T> Batch<T> {
++    fn push(&mut self, item: T) {
++        match self {
++            Self::First(first) => match first.take() {
++                None => *first = Some(item),
++                Some(previous) => {
++                    let mut items = Vec::new();
++                    items.extend([previous, item]);
++                    *self = Self::Many(items);
++                }
++            },
++            Self::Many(items) => items.push(item),
++        }
++    }
++
++    fn items(&self) -> &[T] {
++        match self {
++            Self::First(first) => first.as_slice(),
++            Self::Many(items) => items,
++        }
++    }
++
++    fn items_mut(&mut self) -> &mut [T] {
++        match self {
++            Self::First(first) => first.as_mut_slice(),
++            Self::Many(items) => items,
++        }
++    }
++}
++
+ struct Group {
+     id: Option<String>,
+     threshold: f64,
+     has_more: bool,
+     loading: bool,
+-    tokens: Vec<u64>,
++    tokens: Batch<u64>,
+     changed: bool,
+ }
+ 
+@@ -71,14 +106,15 @@ fn distinct(tokens: &[u64]) -> Vec<u64> {
+ 
+ impl Gate {
+     fn fires(&mut self, group: &Group, remaining: f64) -> bool {
++        let tokens = group.tokens.items();
+         if group.changed {
+             self.in_flight = None;
+         } else if !group.loading && !self.saw_loading && let Some(before) = &mut self.in_flight {
+-            if *before == group.tokens {
++            if before == tokens {
+                 return false;
+             }
+-            if distinct(before) == distinct(&group.tokens) {
+-                before.clone_from(&group.tokens);
++            if distinct(before) == distinct(tokens) {
++                tokens.clone_into(before);
+                 return false;
+             }
+         }
+@@ -86,13 +122,13 @@ impl Gate {
+             self.saw_loading = true;
+             return false;
+         }
+-        if std::mem::take(&mut self.saw_loading) || self.in_flight.as_ref() != Some(&group.tokens) {
++        if std::mem::take(&mut self.saw_loading) || self.in_flight.as_deref() != Some(tokens) {
+             self.in_flight = None;
+         }
+         if self.in_flight.is_some() || !group.has_more || remaining > group.threshold {
+             return false;
+         }
+-        self.in_flight = Some(group.tokens.clone());
++        self.in_flight = Some(tokens.to_vec());
+         true
+     }
+ }
+@@ -122,10 +158,10 @@ impl Offer {
+ }
+ 
+ impl LoadMore {
+-    fn settle(&mut self, found: Vec<(InstanceId, InstanceId)>) {
++    fn settle(&mut self, found: &[(InstanceId, InstanceId)]) {
+         let mut previous: Vec<Option<Scroll>> = std::mem::take(&mut self.scrolls).into_iter().map(Some).collect();
+         let mut used: Vec<InstanceId> = Vec::new();
+-        for (_, scroll) in &found {
++        for (_, scroll) in found {
+             if !used.contains(scroll) {
+                 used.push(*scroll);
+             }
+@@ -138,7 +174,7 @@ impl LoadMore {
+             self.scrolls.push(Scroll { id, gate });
+         }
+         let known = std::mem::take(&mut self.targets);
+-        self.targets.extend(found.into_iter().map(|(id, scroll)| {
++        self.targets.extend(found.iter().copied().map(|(id, scroll)| {
+             let token = known.iter().find(|old| old.id == id && old.scroll == scroll).and_then(|old| old.token);
+             Target { id, scroll, token }
+         }));
+@@ -202,8 +238,8 @@ impl PageLayout {
+         let shape = Some(self.shape());
+         let refresh = self.load_more.source_shape.take() != shape;
+         let mut indices = std::mem::take(&mut self.load_more.indices);
+-        let mut found = Vec::new();
+-        let mut offers = Vec::new();
++        let mut found = Batch::First(None);
++        let mut offers = Batch::First(None);
+         let mut visit = |index: usize| -> Result<bool> {
+             let node = &session.instances()[index];
+             let properties = node.properties.slice(session.properties()).unwrap_or_default();
+@@ -229,13 +265,14 @@ impl PageLayout {
+         self.load_more.source_shape = shape;
+         self.load_more.indices = indices;
+         let mut tracker = std::mem::take(&mut self.load_more);
++        let found = found.items();
+         if !found.iter().copied().eq(tracker.targets.iter().map(|target| (target.id, target.scroll))) {
+             tracker.settle(found);
+         }
+         for scroll in &mut tracker.scrolls {
+-            let mut groups: Vec<Group> = Vec::new();
++            let mut groups = Batch::<Group>::First(None);
+             let mut remaining = None;
+-            for (target, (element, place, offer)) in tracker.targets.iter_mut().zip(&mut offers) {
++            for (target, (element, place, offer)) in tracker.targets.iter_mut().zip(offers.items_mut()) {
+                 if target.scroll != scroll.id {
+                     continue;
+                 }
+@@ -250,7 +287,7 @@ impl PageLayout {
+                 let token = known.unwrap_or(offer.token);
+                 let changed = target.token.is_some_and(|old| old != token);
+                 target.token = Some(token);
+-                if let Some(group) = groups.iter_mut().find(|group| group.id == offer.id) {
++                if let Some(group) = groups.items_mut().iter_mut().find(|group| group.id == offer.id) {
+                     let threshold = if group.has_more { group.threshold } else { 0. };
+                     group.threshold = threshold.max(if has_more { offer.threshold } else { 0. });
+                     group.has_more |= has_more;
+@@ -259,16 +296,16 @@ impl PageLayout {
+                     group.tokens.push(token);
+                 } else {
+                     let (id, threshold, loading) = (offer.id, offer.threshold, offer.loading);
+-                    groups.push(Group { id, threshold, has_more, loading, tokens: vec![token], changed });
++                    groups.push(Group { id, threshold, has_more, loading, tokens: Batch::First(Some(token)), changed });
+                 }
+             }
+-            for group in groups {
++            for group in groups.items_mut() {
+                 let gate = match &group.id {
+                     Some(id) => tracker.gates.entry(id.clone()).or_default(),
+                     None => &mut scroll.gate,
+                 };
+-                if gate.fires(&group, remaining.unwrap_or_default()) {
+-                    tracker.asked.push(group.id.unwrap_or_else(|| "list".to_owned()));
++                if gate.fires(group, remaining.unwrap_or_default()) {
++                    tracker.asked.push(group.id.take().unwrap_or_else(|| "list".to_owned()));
+                 }
+             }
+         }
