@@ -1,0 +1,54 @@
+diff --git a/Sources/LoomUI/Renderer/RustKeys.swift b/Sources/LoomUI/Renderer/RustKeys.swift
+index 612c8dc15..5759550c4 100644
+--- a/Sources/LoomUI/Renderer/RustKeys.swift
++++ b/Sources/LoomUI/Renderer/RustKeys.swift
+@@ -12,12 +12,11 @@ extension Screen {
+ 
+     func publishRustField() {
+         guard Self.rustTypist === self else { return }
+-        guard let data = askRustField([]) else { Self.rustField.identity = nil; return RenderWindows.current.publish(RenderedField(session: 0)) }
+-        var answer = LoomRustReader(data, start: 4)
++        guard case (var answer, let size)? = askRustField([]) else { Self.rustField.identity = nil; return RenderWindows.current.publish(RenderedField(session: 0)) }
+         guard let identity = answer.integer(8) else { return }
+-        (Self.typesEntry, Self.typesCode) = (data.count == 44, data.count == 48)
++        (Self.typesEntry, Self.typesCode) = (size == 44, size == 48)
+         let session = identity == Self.rustField.identity ? Self.rustField.shown.session : Self.rustField.shown.session - 1
+-        if data.count == 12 || Self.typesEntry || Self.typesCode {
++        if size == 12 || Self.typesEntry || Self.typesCode {
+             let frame = answer.rect().map(placement.bounds) ?? .zero, caret = Self.typesCode ? UInt32(answer.count() ?? 0) : 0
+             Self.rustField = (identity, RenderedField(session: session, isSecret: true, anchor: caret, caret: caret, frame: frame))
+             return RenderWindows.current.publish(Self.rustField.shown)
+@@ -31,21 +30,19 @@ extension Screen {
+         trace(field, undo: undo)
+     }
+ 
+-    private func askRustField(_ question: [Value]) -> [UInt8]? {
+-        hostedPage?.send([[.int(17)] + question], at: .zero, modifiers: 0)
++    private func askRustField(_ question: [Value]) -> (reader: LoomRustReader, size: Int)? {
++        hostedPage?.send([[.int(17)] + question], at: .zero, modifiers: 0).map { (LoomRustReader($0, start: 4), $0.count) }
+     }
+ 
+     static func rustCaret(_ session: UInt32, _ range: Range<Int>) -> CGRect? {
+-        guard let typist = rustTypist, session == rustField.shown.session, let data = typist.askRustField([.int(range.lowerBound), .int(range.upperBound)]) else { return nil }
+-        var answer = LoomRustReader(data, start: 4)
++        guard let typist = rustTypist, session == rustField.shown.session, var answer = typist.askRustField([.int(range.lowerBound), .int(range.upperBound)])?.reader else { return nil }
+         return answer.rect().map(typist.placement.bounds)
+     }
+ 
+     static func rustIndex(_ session: UInt32, _ p: CGPoint) -> Int? {
+         guard let typist = rustTypist, session == rustField.shown.session else { return nil }
+         let p = typist.placement.inverse?.apply(p) ?? p
+-        guard let data = typist.askRustField([.double(Double(p.x)), .double(Double(p.y)), .null]) else { return nil }
+-        var answer = LoomRustReader(data, start: 4)
++        guard var answer = typist.askRustField([.double(Double(p.x)), .double(Double(p.y)), .null])?.reader else { return nil }
+         return answer.count()
+     }
+ 
+@@ -94,6 +91,7 @@ extension Screen {
+         let flags = [(1, 17), (2, 18), (4, 19), (16, 20)].reduce(UInt32(0)) { modifiers & $1.0 != 0 ? $0 | 1 << $1.1 : $0 }
+         if name == "tab" {
+             if Self.typesCode, sendRust([[.int(11), .string(name), .null, .int(Int(flags))]]) { return }
++            if Self.composesInRust { sendRust([[.int(15)]]) }
+             sendRust([[.int(5), .bool(modifiers & 1 == 0)], [.int(19)]])
+             return _ = sendRust([[.int(15)]])
+         }
