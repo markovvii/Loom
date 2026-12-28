@@ -1,0 +1,329 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/ScrollAccessTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/ScrollAccessTests.swift
+index 670227d37..128d7b38b 100644
+--- a/Devkit/desktop/Tests/LoomDesktopTests/ScrollAccessTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/ScrollAccessTests.swift
+@@ -11,32 +11,41 @@ final class ScrollAccessTests: DesktopTextTestCase {
+     private let tall = """
+     ScrollView { VStack(spacing: 0) { Text("First").frame(width: 100, height: 40); Rect().frame(width: 100, height: 600) } }.frame(width: 200, height: 100)
+     """
++    private let wide = "ScrollView(.horizontal) { HStack(spacing: 0) { Rect().frame(width: 600, height: 50) } }.frame(width: 200, height: 100)"
++
++    private func area(_ height: Int, _ modifier: String = "") -> String {
++        "ScrollView { Rect().frame(width: 100, height: \(height)) }\(modifier).frame(width: 200, height: 100)"
++    }
+ 
+     private func bars(_ screen: Screen) -> [Access.Node] { screen.accessNodes().filter { $0.role == .scrollBar } }
+ 
+-    private func offset(_ screen: Screen, horizontal: Bool = false) -> CGFloat {
+-        var found: CGFloat = -1
+-        screen.change(0) { runtime in
+-            runtime.root.forEachDescendant { if $0.kind.isScroll { found = horizontal ? $0.scrollOffset.x : $0.scrollOffset.y } }
+-            if runtime.root.kind.isScroll { found = horizontal ? runtime.root.scrollOffset.x : runtime.root.scrollOffset.y }
+-        }
+-        return found
++    private func offset(_ screen: Screen) -> CGFloat {
++        screen.wakeForReading()
++        return LoomFocusTraversal.firstScroll(in: screen.runtime.root, matches: { $0.kind.isScroll })?.scrollPosition ?? -1
+     }
+ 
+-    private func perform(_ screen: Screen, _ action: Access.Action, value: Double = .nan) throws {
++    private func perform(_ screen: Screen, _ action: Access.Action, value: Double = .nan, afterTurn: Bool = false, expect: CGFloat, line: UInt = #line) throws {
+         let bar = try XCTUnwrap(bars(screen).first)
++        if afterTurn {
++            screen.perform(bar, .increment, value: .nan, text: "")
++            screen.frame(size, scale: 1, time: time + 0.016)
++        }
+         screen.perform(bar, action, value: value, text: "")
+-        var time = 0.0
+         for _ in 0..<4 {
+             time += 1
+             screen.frame(size, scale: 1, time: time)
+         }
++        XCTAssertEqual(offset(screen), expect, line: line)
+     }
+ 
+     func testAScrollAreaIsANodeWithItsPlaceItsPositionAndItsPage() throws {
+         let screen = try open(tall)
+         let nodes = screen.accessNodes()
+         XCTAssertEqual(nodes.map(\.role), [.scrollBar, .text])
++        #if os(Linux) || os(Windows)
++        XCTAssertEqual(nodes.allSatisfy { $0.owner is RustHostedPage }, RustHostedPage.isOn)
++        XCTAssertEqual(screen.hostedPage?.holdsLists == true, RustHostedPage.isOn)
++        #endif
+         let bar = try XCTUnwrap(nodes.first)
+         XCTAssertEqual(bar.frame, CGRect(x: 0, y: 0, width: 200, height: 100))
+         XCTAssertEqual(bar.range?.value, 0)
+@@ -52,15 +61,14 @@ final class ScrollAccessTests: DesktopTextTestCase {
+         let screen = try open(tall)
+         screen.scroll(CGPoint(x: 60, y: 50), dx: 0, dy: -150, precise: true)
+         screen.frame(size, scale: 1, time: 1)
++        let value = bars(screen).first?.range?.value
+         let moved = offset(screen)
+         XCTAssertGreaterThan(moved, 0)
+-        XCTAssertEqual(bars(screen).first?.range?.value, Double(moved / 540 * 100).rounded())
++        XCTAssertEqual(value, Double(moved / 540 * 100).rounded())
+     }
+ 
+     func testAStripAnnouncesItsAxis() throws {
+-        let screen = try open("""
+-        ScrollView(.horizontal) { HStack(spacing: 0) { Rect().frame(width: 600, height: 50) } }.frame(width: 200, height: 100)
+-        """)
++        let screen = try open(wide)
+         let bar = try XCTUnwrap(bars(screen).first)
+         XCTAssertTrue(bar.horizontal)
+         XCTAssertEqual(bar.jump, 176.0 / 400 * 100, accuracy: 0.0001)
+@@ -68,68 +76,49 @@ final class ScrollAccessTests: DesktopTextTestCase {
+     }
+ 
+     func testAreasThatCannotScrollAreNotListed() throws {
+-        let short = try open("""
+-        ScrollView { Rect().frame(width: 100, height: 40) }.frame(width: 200, height: 100)
+-        """)
+-        XCTAssertTrue(bars(short).isEmpty)
+-        let plain = try open("Text(\"Only\")")
+-        XCTAssertTrue(bars(plain).isEmpty)
+-        let grouped = try open("""
+-        ScrollView { Rect().frame(width: 100, height: 600) }.accessibility(role: "group").frame(width: 200, height: 100)
+-        """)
+-        XCTAssertTrue(bars(grouped).isEmpty)
++        for source in [area(40), "Text(\"Only\")", area(600, ".accessibility(role: \"group\")")] {
++            XCTAssertTrue(try bars(open(source)).isEmpty, source)
++        }
+     }
+ 
+     func testAPageActionTurnsOneVisiblePageLikeTheKeyboard() throws {
+         let screen = try open(tall)
+-        try perform(screen, .increment)
+-        XCTAssertEqual(offset(screen), 76)
++        try perform(screen, .increment, expect: 76)
+         XCTAssertEqual(bars(screen).first?.range?.value, 14)
+-        try perform(screen, .increment)
+-        XCTAssertEqual(offset(screen), 152)
+-        try perform(screen, .decrement)
+-        XCTAssertEqual(offset(screen), 76)
+-        try perform(screen, .decrement)
+-        try perform(screen, .decrement)
+-        XCTAssertEqual(offset(screen), 0)
++        for (action, offset): (Access.Action, CGFloat) in [(.increment, 152), (.decrement, 76), (.decrement, 0), (.decrement, 0)] {
++            try perform(screen, action, expect: offset)
++        }
++    }
++
++    func testOneDescriptionAcceptsTwoFastPageTurns() throws {
++        try perform(open(tall), .increment, afterTurn: true, expect: 152)
++        hold(LoomStandardLibrary.reduceMotionOverride, true) { LoomStandardLibrary.reduceMotionOverride = $0 }
++        try perform(open(tall), .edit, value: 50, afterTurn: true, expect: 270)
+     }
+ 
+     func testTheLastPageStopsAtTheEnd() throws {
+         let screen = try open(tall)
+-        for _ in 0..<10 { try perform(screen, .increment) }
+-        XCTAssertEqual(offset(screen), 540)
++        for step in 1...10 { try perform(screen, .increment, expect: min(76 * CGFloat(step), 540)) }
+         XCTAssertEqual(bars(screen).first?.range?.value, 100)
+     }
+ 
+     func testASetValueScrollsToThatPartOfTheArea() throws {
+         let screen = try open(tall)
+-        try perform(screen, .edit, value: 50)
+-        XCTAssertEqual(offset(screen), 270)
+-        try perform(screen, .edit, value: 250)
+-        XCTAssertEqual(offset(screen), 540)
+-        try perform(screen, .edit, value: -3)
+-        XCTAssertEqual(offset(screen), 0)
+-        try perform(screen, .edit, value: .nan)
+-        XCTAssertEqual(offset(screen), 0)
++        for (percent, offset): (Double, CGFloat) in [(50, 270), (250, 540), (-3, 0), (.nan, 0)] {
++            try perform(screen, .edit, value: percent, expect: offset)
++        }
+     }
+ 
+     func testAStripTurnsSideways() throws {
+-        let screen = try open("""
+-        ScrollView(.horizontal) { HStack(spacing: 0) { Rect().frame(width: 600, height: 50) } }.frame(width: 200, height: 100)
+-        """)
+-        try perform(screen, .increment)
+-        XCTAssertEqual(offset(screen, horizontal: true), 176)
+-        try perform(screen, .decrement)
+-        XCTAssertEqual(offset(screen, horizontal: true), 0)
++        let screen = try open(wide)
++        try perform(screen, .increment, expect: 176)
++        try perform(screen, .decrement, expect: 0)
+     }
+ 
+     func testADisabledAreaDoesNotMove() throws {
+-        let screen = try open("""
+-        ScrollView { Rect().frame(width: 100, height: 600) }.disabled(true).frame(width: 200, height: 100)
+-        """)
++        let screen = try open(area(600, ".disabled(true)"))
+         let bar = try XCTUnwrap(bars(screen).first)
+         XCTAssertFalse(bar.enabled)
+-        try perform(screen, .increment)
+-        XCTAssertEqual(offset(screen), 0)
++        try perform(screen, .increment, expect: 0)
+     }
+ }
+diff --git a/Sources/LoomUI/Renderer/RustAccess.swift b/Sources/LoomUI/Renderer/RustAccess.swift
+index 407190c73..0ee591f98 100644
+--- a/Sources/LoomUI/Renderer/RustAccess.swift
++++ b/Sources/LoomUI/Renderer/RustAccess.swift
+@@ -45,18 +45,29 @@ extension Screen {
+ 
+     private func rustNode(_ row: [Value], _ owner: RustHostedPage, _ page: UInt64) -> Access.Node? {
+         let whole = row.map { UInt64(bitPattern: Int64($0.asInt ?? 0)) }, numbers = row.map { $0.asDouble ?? 0 }, texts = row.map { $0.asString ?? "" }, flags = row.map { if case let .bool(on) = $0 { on } else { Bool?.none } }
+-        guard (16...17).contains(row.count), let role = Access.Role(rawValue: UInt32(whole[2])), let range = row[11].asList?.compactMap(\.asDouble), let names = row[15].asList?.compactMap(\.asString) else { return nil }
++        guard (16...18).contains(row.count), let role = Access.Role(rawValue: UInt32(whole[2])), let range = row[11].asList?.compactMap(\.asDouble), let names = row[15].asList?.compactMap(\.asString) else { return nil }
+         var node = Access.Node(element: runtime.root, screen: self, part: UInt32(whole[1]), role: role, frame: placement.bounds(CGRect(x: numbers[7], y: numbers[8], width: numbers[9], height: numbers[10])),
+                                label: texts[12], value: texts[13], help: texts[14], enabled: flags[4] == true, on: flags[5], selected: flags[6], range: range.count == 3 ? (range[0], range[1], range[2]) : nil,
+                                allowed: .init(rawValue: UInt32(whole[3])), actions: .init(hostedNames: names), link: row.count == 17 ? row[16].asString : nil, owner: owner, hostedID: 1 << 61 | (page & 0xffff) << 40 | whole[0])
+-        node.act = { [weak self, part = node.part] action, value in
+-            guard let self, hostedPage?.handle == page else { return }
++        if row.count == 18 { (node.jump, node.horizontal) = (numbers[16], flags[17] == true) }
++        var turning: ElementLink?
++        node.act = { [weak self, weak root = frameRoot, part = node.part] action, value in
++            guard let self, owner.handle == page else { return }
++            let turns = role == .scrollBar && part == Access.scrollPart && (action == .increment || action == .decrement || action == .edit && value.isFinite)
++            if hostedPage == nil, turns, let e = turning?.element {
++                guard !drawsRustPage, owner.shows(runtime, theme), isReadable(true), let root, isDrawn(with: root),
++                      let bar = root.accessNodes().first(where: { $0.element === e && $0.part == part && $0.role == role }), bar.screen === self, bar.owner == nil, bar.enabled else { return }
++                return perform(bar, action, value: value, text: "")
++            }
++            guard hostedPage === owner else { return }
+             let place = loom_page_told_place(page, whole[0])
+             wakeHostedPage()
+             guard place != .max, let e = element(Int32(truncatingIfNeeded: place >> 32), UInt32(truncatingIfNeeded: place)),
+                   var now = access(nil, readsSensitive: true).nodes(runtime.root, in: placement.bounds(CGRect(origin: .zero, size: size))).first(where: { $0.element === e && $0.part == part }), now.role == role, now.names == names else { return }
+             now.enabled = now.enabled && flags[4] == true
++            guard !turns || now.enabled else { return }
+             perform(now, action, value: value, text: "")
++            if turns, scrollActions.destination(of: e) != nil { turning = e.link }
+             guard let index = action == .named ? UInt32(exactly: value) : action == .reveal ? part : nil, loom_page_follow_told(page, whole[0], action == .named, index) else { return }
+             _ = owner.readMotion()
+             redraw()
+diff --git a/rust/bridge/src/page/frame.rs b/rust/bridge/src/page/frame.rs
+index d5702382e..73a626117 100644
+--- a/rust/bridge/src/page/frame.rs
++++ b/rust/bridge/src/page/frame.rs
+@@ -328,7 +328,7 @@ pub(super) fn told(rows: &[loom_runtime::access::Told], instances: &[loom_runtim
+             numbers(&mut w, &frame)?;
+             continue;
+         }
+-        w.count(16 + usize::from(row.link.is_some()))?;
++        w.count(if row.scroll.is_some() { 18 } else { 16 + usize::from(row.link.is_some()) })?;
+         let identity = instances.get(row.instance as usize)?.identity.0 as i64;
+         for number in [identity, row.part.into(), row.role as i64, row.allowed.0.into()] {
+             w.byte(3)?;
+@@ -351,7 +351,10 @@ pub(super) fn told(rows: &[loom_runtime::access::Told], instances: &[loom_runtim
+             w.byte(5)?;
+             w.string(name)?;
+         }
+-        if let Some(link) = &row.link {
++        if let Some((jump, horizontal)) = row.scroll {
++            numbers(&mut w, &[jump])?;
++            w.byte(1 + u8::from(horizontal))?;
++        } else if let Some(link) = &row.link {
+             w.byte(5)?;
+             w.string(link)?;
+         }
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index 53fbc0d44..ace2d6692 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -1104,6 +1104,10 @@ mod tests {
+             end.push(1);
+             assert!(bytes.ends_with(&end), "{:?}", &bytes[bytes.len() - end.len()..]);
+             assert!(crate::free(answer.id));
++            let rows = told(id, false).unwrap();
++            assert_eq!(rows.len(), 1);
++            assert_eq!(rows[0][11], format!("{:?}", Input::List(&[Input::Double(percent), Input::Double(0.), Input::Double(100.)])));
++            assert_eq!(rows[0][16..], ["44", "Bool(true)"]);
+             crate::with_page_snapshot(id, |s| {
+                 assert_eq!(s.access.len(), 1);
+                 let position = s.access[0].scroll_bar(s.layout).unwrap();
+@@ -1238,13 +1242,23 @@ mod tests {
+             assert_eq!([false, true].map(|reads| told(id, reads).unwrap().len()), [plain, sensitive], "{source}");
+             assert!(crate::free(id));
+         }
+-        for source in ["state name = \"\"\nTextField(\"Name\", text: $name)", "ScrollView { Rect().frame(width: 200, height: 1000) }.fillWidth().fillHeight()"] {
++        for source in ["state name = \"\"\nTextField(\"Name\", text: $name)", "state name = \"\"\nScrollView { TextField(\"Name\", text: $name).frame(height: 1000) }.fillWidth().fillHeight()"] {
+             let id = hosted(source);
+             assert_eq!(told(id, false), None, "{source}");
+             assert!(crate::free(id));
+         }
+     }
+ 
++    #[test]
++    fn a_hosted_scroll_area_has_its_own_reader_part_and_page_step() {
++        let id = hosted("ScrollView { Rect().frame(width: 200, height: 1000) }.fillWidth().fillHeight()");
++        let rows = told(id, false).unwrap();
++        assert_eq!(rows.len(), 1);
++        assert_eq!(rows[0][1..3], ["Int(4294967295)", "Int(20)"]);
++        assert_eq!(rows[0][16..], ["87.69", "Bool(false)"]);
++        assert!(crate::free(id));
++    }
++
+     #[test]
+     fn hosted_presses_on_layers_and_fields_match_the_swift_recordings() {
+         let document = include_str!("../../../runtime/tests/fixtures/press-layers.txt");
+diff --git a/rust/runtime/src/access/told.rs b/rust/runtime/src/access/told.rs
+index 7a2867817..ca6199bc2 100644
+--- a/rust/runtime/src/access/told.rs
++++ b/rust/runtime/src/access/told.rs
+@@ -40,6 +40,7 @@ pub enum ToldRole {
+     MenuItem,
+     TabGroup,
+     Toggle = 19,
++    ScrollBar,
+ }
+ 
+ #[derive(Clone, Debug, Default, PartialEq)]
+@@ -57,6 +58,7 @@ pub struct Told {
+     pub on: Option<bool>,
+     pub is_selected: Option<bool>,
+     pub range: Option<[f64; 3]>,
++    pub scroll: Option<(f64, bool)>,
+     pub allowed: Allowed,
+     pub actions: Vec<String>,
+ }
+@@ -170,8 +172,9 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
+             Role::MenuItem => ToldRole::MenuItem,
+             Role::TabGroup => ToldRole::TabGroup,
+             Role::RadioGroup => ToldRole::RadioGroup,
++            Role::ScrollBar => ToldRole::ScrollBar,
+             Role::TextField if kind == Kind::KeyEntry => ToldRole::Field,
+-            Role::TextField | Role::ScrollBar | Role::CodeField | Role::TimePicker | Role::Tokens => return Ok(None),
++            Role::TextField | Role::CodeField | Role::TimePicker | Role::Tokens => return Ok(None),
+         }))
+     }
+ 
+@@ -233,7 +236,6 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
+                 return Ok(true);
+             }
+         }
+-        let selected = self.value(instance, key::SELECTED)?;
+         let mut row = Told {
+             instance,
+             role,
+@@ -244,12 +246,19 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
+             link: node.link.clone(),
+             is_enabled: node.enabled,
+             on: node.on,
+-            is_selected: if selected == Value::Null { None } else { Some(self.session.values().truth(selected)?) },
+-            range: self.range(node, kind)?,
+             allowed: allowed(self.session, node)?,
+-            actions: offered_actions(self.session, self.layout, instance)?.into_iter().map(|action| action.name).collect(),
+             ..Told::default()
+         };
++        if let Some(position) = node.scroll_bar(self.layout) {
++            row.part = u32::MAX;
++            row.range = node.number.map(|value| [value, 0., 100.]);
++            row.scroll = Some((position.page_percent(), position.horizontal));
++        } else {
++            let selected = self.value(instance, key::SELECTED)?;
++            row.is_selected = if selected == Value::Null { None } else { Some(self.session.values().truth(selected)?) };
++            row.range = self.range(node, kind)?;
++            row.actions = offered_actions(self.session, self.layout, instance)?.into_iter().map(|action| action.name).collect();
++        }
+         if role == ToldRole::Text && !row.value.is_empty() {
+             let value = std::mem::take(&mut row.value);
+             if row.label.is_empty() {
