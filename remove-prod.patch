@@ -1,0 +1,167 @@
+diff --git a/Sources/LoomUI/Renderer/RustKeys.swift b/Sources/LoomUI/Renderer/RustKeys.swift
+index f7e511ef9..418cc03a6 100644
+--- a/Sources/LoomUI/Renderer/RustKeys.swift
++++ b/Sources/LoomUI/Renderer/RustKeys.swift
+@@ -206,17 +206,17 @@ extension Screen {
+         if flags & 128 != 0, let name = answer.text(), let text = answer.text() { kept = (name, text) }
+         if flags & 32 != 0 {
+             wakeHostedPage()
+-            var pickers: [Element] = []
+-            runtime.root.forEachInSubtree { e in
+-                if [.timePicker, .keyEntry, .codeField].contains(e.kind) { pickers.append(e) }
+-            }
++            var fields: [Element] = []
++            runtime.root.forEachInSubtree { if [.textField, .timePicker, .keyEntry, .codeField].contains($0.kind) { fields.append($0) } }
+             for _ in 0..<(answer.count() ?? 0) {
+-                guard let place = answer.count(), let kind = answer.byte(), let value = answer.value(), pickers.indices.contains(place) else { break }
++                guard let place = answer.count(), let kind = answer.byte(), let value = answer.value(), fields.indices.contains(place) else { break }
++                let field = fields[place]
+                 switch kind {
+-                case 1: submit(pickers[place], value.text)
+-                case 2: pickers[place].style.onChange.map { runtime.perform(action: $0, on: pickers[place], arguments: [value], directInput: false) }
+-                case 3: keep(pickers[place], value.fields?["code"]?.text ?? "", kind: value.fields?["kind"]?.text ?? "")
+-                default: change(pickers[place], value)
++                case 1: submit(field, value.text)
++                case 2: field.style.onChange.map { runtime.perform(action: $0, on: field, arguments: [value], directInput: false) }
++                case 3: keep(field, value.fields?["code"]?.text ?? "", kind: value.fields?["kind"]?.text ?? "")
++                case 4: field.style.onRemove.map { runtime.perform(action: $0, on: field, arguments: [value]) }
++                default: change(field, value)
+                 }
+             }
+             hostedPage?.follow(runtime)
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index aa0dd7c89..9a97e0f8d 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -253,11 +253,13 @@ fn type_into(live: &mut super::LivePage, input: Typed<'_>, surface: Surface) ->
+                 Report::Submit(_) => 1,
+                 Report::Entry(Action::Focus(_)) => 2,
+                 Report::Code(..) => 3,
++                Report::Remove => 4,
+                 _ => 0,
+             })?;
+             match report {
+                 Report::Time(time) => time.with_record(|value| library::input(&mut w, value))?,
+                 Report::Submit(text) => library::input(&mut w, Input::Text(&text))?,
++                Report::Remove => library::input(&mut w, Input::Null)?,
+                 Report::Code(code, kind) => library::input(&mut w, Input::Record(&[("code", Input::Text(&code)), ("kind", Input::Text(kind))]))?,
+                 Report::Entry(action) => action.with_record(|value| library::input(&mut w, value)).unwrap_or_else(|| w.byte(0))?,
+             }
+diff --git a/rust/runtime/src/controls/token_input.rs b/rust/runtime/src/controls/token_input.rs
+index 668f1478c..ea38eaa16 100644
+--- a/rust/runtime/src/controls/token_input.rs
++++ b/rust/runtime/src/controls/token_input.rs
+@@ -21,7 +21,7 @@ use crate::{
+ use std::collections::{HashMap, HashSet};
+ 
+ const STEPS: u16 = 65;
+-const ON_REMOVE: u16 = 167;
++pub(crate) const ON_REMOVE: u16 = 167;
+ const ON_CHANGE: u16 = 36;
+ const BINDING: u16 = 37;
+ 
+@@ -81,7 +81,7 @@ pub(crate) fn token_keys(session: &Session<'_>, instance: u32) -> Result<Vec<Tok
+         .collect()
+ }
+ 
+-fn takes_removal(session: &Session<'_>, instance: u32) -> bool {
++pub(crate) fn takes_removal(session: &Session<'_>, instance: u32) -> bool {
+     let node = &session.instances()[instance as usize];
+     let props = node.properties.slice(session.properties()).unwrap_or_default();
+     property(props, ON_REMOVE).is_some_and(|p| p.action.is_some())
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index b9cba2da3..7c0173c4a 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -285,6 +285,7 @@ pub enum Report<'a> {
+     Time(TimeValue),
+     Entry(Action<'a>),
+     Submit(String),
++    Remove,
+     Code(String, &'static str),
+ }
+ 
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index b27fb08bc..cc998b93b 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -2940,7 +2940,7 @@ impl<'doc> Page<'doc> {
+         surface: Surface,
+         host: &mut (impl TextHost + AccessHost),
+     ) -> Result<crate::controls::typing::Outcome<'t>> {
+-        use crate::controls::{field_display::FieldUpdate, typing::{Keeper, Outcome, Typed, Typing}};
++        use crate::controls::{field_display::FieldUpdate, input_keys::navigation, token_input, typing::{Keeper, Outcome, Report, Typed, Typing}};
+         self.catch_up(surface, host)?;
+         self.sync_controls()?;
+         self.interaction
+@@ -3022,6 +3022,15 @@ impl<'doc> Page<'doc> {
+         typing.editor.edit.multiline = multiline;
+         typing.editor.edit.limit = limit;
+         interaction.view.sync_field_allow(identity, &mut typing.editor.edit);
++        if matches!(input, Typed::Key { code, .. } if navigation(code) == Some("delete"))
++            && node.kind == crate::layout::tree::Kind::TextField as u8
++            && typing.editor.edit.text().is_empty() && typing.editor.edit.marked().is_none()
++            && token_input::takes_removal(&self.session, instance)
++        {
++            let reports = vec![(self.field_place(instance), Report::Remove)];
++            self.run_field(instance, &[(token_input::ON_REMOVE, crate::session::Input::Null)], None, surface, host)?;
++            return Ok(Outcome { handled: true, reports, ..Outcome::default() });
++        }
+         let mut outcome = typing
+             .apply(rules, rows, system, input)
+             .map_err(|_| Error::InvalidReference)?;
+diff --git a/rust/runtime/src/page/code_input.rs b/rust/runtime/src/page/code_input.rs
+index fd3c919e7..ff70ee642 100644
+--- a/rust/runtime/src/page/code_input.rs
++++ b/rust/runtime/src/page/code_input.rs
+@@ -204,7 +204,7 @@ impl Page<'_> {
+         }
+         let code = entry.code();
+         outcome.reports.push((self.field_place(instance), Report::Submit(code.clone())));
+-        self.run_code(instance, &[(ON_TAP, Input::Text(&code))], None, surface, host).map(|_| ())
++        self.run_field(instance, &[(ON_TAP, Input::Text(&code))], None, surface, host).map(|_| ())
+     }
+ 
+     fn tell_code(
+@@ -225,14 +225,14 @@ impl Page<'_> {
+         }
+         outcome.reports.push((self.field_place(instance), Report::Code(code.clone(), kind)));
+         let change = Input::Record(&[("code", Input::Text(&code)), ("kind", Input::Text(kind))]);
+-        self.run_code(instance, &[(ON_CHANGE, change)], Some(&code), surface, host)
++        self.run_field(instance, &[(ON_CHANGE, change)], Some(&code), surface, host)
+     }
+ 
+-    fn run_code(
++    pub(super) fn run_field(
+         &mut self,
+         instance: u32,
+         actions: &[(u16, Input<'_>)],
+-        code: Option<&str>,
++        text: Option<&str>,
+         surface: Surface,
+         host: &mut (impl TextHost + AccessHost),
+     ) -> Result<bool> {
+@@ -241,7 +241,7 @@ impl Page<'_> {
+         let props = node.properties.slice(self.session.properties()).ok_or(Error::InvalidReference)?;
+         let identity = node.identity;
+         let binding = props.iter().find(|p| p.key == BINDING).and_then(|p| p.binding);
+-        let set = binding.zip(code).map(|(slot, code)| Event::Set(slot, Input::Text(code)));
++        let set = binding.zip(text).map(|(slot, text)| Event::Set(slot, Input::Text(text)));
+         let acts = |property| props.iter().any(|p| p.key == property && p.action.is_some());
+         let actions = actions.iter().filter(|action| acts(action.0));
+         let actions = actions.map(|(property, value)| Event::ActivateWith { instance, property: *property, arguments: std::slice::from_ref(value) });
+diff --git a/rust/runtime/src/page/entry_input.rs b/rust/runtime/src/page/entry_input.rs
+index eb406ad76..fcce2c0bc 100644
+--- a/rust/runtime/src/page/entry_input.rs
++++ b/rust/runtime/src/page/entry_input.rs
+@@ -32,8 +32,8 @@ impl Page<'_> {
+     }
+ 
+     pub(super) fn field_place(&self, instance: u32) -> usize {
+-        let is_picker = |node: &&Instance| [Kind::TimePicker as u8, Kind::KeyEntry as u8, Kind::CodeField as u8].contains(&node.kind);
+-        self.session.instances()[..instance as usize].iter().filter(is_picker).count()
++        let is_field = |node: &&Instance| [Kind::TextField as u8, Kind::TimePicker as u8, Kind::KeyEntry as u8, Kind::CodeField as u8].contains(&node.kind);
++        self.session.instances()[..instance as usize].iter().filter(is_field).count()
+     }
+ 
+     pub fn turn_entry(&mut self) -> Vec<(usize, Report<'static>)> {
