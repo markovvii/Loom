@@ -1,0 +1,84 @@
+name: Compare the base and proposed Rust field change on Intel Mac
+on:
+  push:
+    branches: [codex/qa28-editor-intel]
+permissions:
+  contents: read
+env:
+  REF: 4ef858fb72e75db34748e4e77bad00bcfda21978
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  compare:
+    runs-on: macos-26-intel
+    timeout-minutes: 130
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare exactly the same motion test on the parent and with the patch
+        working-directory: engine
+        run: |
+          set -eu
+          sw_vers; uname -m; swift --version; rustup default stable; rustc --version
+          test "$(git rev-parse HEAD)" = "$REF"
+          test -z "$(git status --porcelain)"
+          mkdir -p "$RUNNER_TEMP/results"
+          for variant in base patched; do
+            if [ "$variant" = patched ]; then
+              git apply ../checks/input.patch
+              git add rust/runtime
+              git diff --cached --stat
+              git diff --cached --check
+            fi
+            output="$RUNNER_TEMP/results/$variant.log"
+            echo "Running $variant"
+            status=0
+            (cd rust && cargo test --locked --offline -p loom-runtime --lib builtins::proof::motion_curves_answer_as_in_swift -- --exact --nocapture) > "$output" 2>&1 || status=$?
+            test "$status" = 0 || test "$status" = 101
+            echo "cargo exit status $status"
+            grep -aE 'running 1 test|left:|right:|test result:|^test builtin|panicked at' "$output" | tail -10
+            grep -q '^running 1 test' "$output"
+            grep -E '^ *left:|^ *right:|^test result:' "$output" | sed -E 's/; [0-9]+ filtered out.*//' > "$output.summary"
+            test -s "$output.summary"
+          done
+          diff -u "$RUNNER_TEMP/results/base.log.summary" "$RUNNER_TEMP/results/patched.log.summary"
+      - name: All typing controls on the patch
+        if: always() && !cancelled()
+        working-directory: engine/rust
+        run: |
+          set -eu
+          cargo test --locked --offline -p loom-runtime --lib controls::typing:: | tee "$RUNNER_TEMP/results/typing.txt"
+          grep 'copy_and_cut_during_composition_follow_the_swift_recording ... ok' "$RUNNER_TEMP/results/typing.txt"
+      - name: Build the required bridge and run swift test
+        if: always() && !cancelled()
+        working-directory: engine
+        run: |
+          set -eu
+          grep -q copy_and_cut_during_composition_follow_the_swift_recording rust/runtime/src/controls/typing.rs
+          df -h .
+          bash Scripts/build-rust.sh
+          log="$RUNNER_TEMP/results/swift.log"
+          if ! swift test -j 3 -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > "$log" 2>&1; then
+            grep -aE 'error:|failed|fatal error' "$log" |cut -c1-245 |head -35 || true
+            tail -15 "$log" |cut -c1-190
+            exit 1
+          fi
+          tail -12 "$log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: intel-comparison-and-swift
+          path: ${{ runner.temp }}/results
+          retention-days: 3
