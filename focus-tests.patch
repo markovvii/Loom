@@ -1,0 +1,42 @@
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -1894,6 +1896,38 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+         told.join(", ")
+     }
+ 
++    #[test]
++    fn only_backspace_in_an_empty_field_calls_its_remove_action() {
++        use Input::{Int, Null, Text};
++        let id = open(r#"
++            state note = "x"
++            VStack(spacing: 0) {
++                TextField("First").frame(height: 40).onRemove { note = "wrong" }
++                TextField("Second", text: $note).frame(height: 40).onRemove { if id == nil { note = "removed" } }
++            }
++        "#);
++        let key = |name| told_things(&asked(id, &[Int(11), Text(name), Null, Int(0)]));
++        let current = || {
++            let handle = find::<PageHandle>(id).unwrap();
++            let live = handle.lock().unwrap();
++            live.as_ref().unwrap().page.field_edit().unwrap().text().to_owned()
++        };
++        type_field(id, Typed::Focus(Some(1), None));
++        type_field(id, Typed::Select([0, 0]));
++        assert_eq!(key("backspace"), "");
++        assert_eq!(current(), "x");
++        type_field(id, Typed::Select([1, 1]));
++        assert_eq!(key("backspace"), "");
++        assert_eq!(current(), "");
++        assert_eq!(key("delete"), "");
++        assert_eq!(key("backspace"), "0 4 none");
++        assert_eq!(current(), "removed");
++        type_field(id, Typed::Select([7, 7]));
++        type_field(id, Typed::Text("!"));
++        assert_eq!(current(), "removed!");
++        assert!(crate::free(id));
++    }
++
+     #[test]
+     fn the_window_reads_the_swift_selection_and_clipboard_during_composition() {
+         replay_composition(include_str!("../../../runtime/tests/fixtures/composition-clipboard.txt"), 25);
