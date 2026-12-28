@@ -1,0 +1,115 @@
+name: Check typing after repeated clicks in one Windows desktop field
+on:
+  push:
+    branches: [codex/qa28-windows-click-field]
+permissions:
+  contents: read
+env:
+  SOURCE: ab0d4b1761a55e1472a9af8b24ba171db0ea1164
+  GIT_CONFIG_COUNT: '2'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  GIT_CONFIG_KEY_1: core.longpaths
+  GIT_CONFIG_VALUE_1: 'true'
+  LOOM_HOST_CAPTURE: '1'
+  LOOM_PORTABLE: '1'
+  LOOM_SWIFT_FLAGS: -j 2 --product LoomDesktop -Xswiftc -gnone
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  desktop:
+    if: github.repository == 'markovvii/Loom' && github.event.created && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+          cache: 'false'
+      - name: Check the unmodified source and build the release bridge
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = Windows
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          p="$(cygpath -u "$RUNNER_TEMP")/records"
+          mkdir -p "$p"
+          echo '0cb96af79780be19edaf03f39c0fdc5af47a66ce84f35315ca6c9860c1a1059e  ../checks/click-test.patch
+          07c531c640e4ad1e48538dd55f0be8231c93bb657fce319e61fbccdd7cefe17e  ../checks/click-prod.patch' | sha256sum -c
+          git apply --check ../checks/click-test.patch ../checks/click-prod.patch
+          git apply ../checks/click-test.patch
+          git diff --check
+          {
+            git rev-parse HEAD
+            swift --version
+            python --version
+            where.exe swiftCore.dll
+            rustc -Vv
+            cargo --version
+            (cd Devkit/gpui && rustc -Vv)
+            df -h .
+          } 2>&1 | tee "$p/versions.log"
+          export LOOM_RUST_LIBRARY="$(pwd -W)/rust/target/release"
+          pwsh -NoProfile -File Scripts/build-rust.ps1 2>&1 | tee "$p/bridge.log"
+          pwsh -NoProfile -File Scripts/build-rust.ps1 -Check 2>&1 | tee -a "$p/bridge.log"
+          sha256sum "$LOOM_RUST_LIBRARY/loom_bridge.lib" | tee "$p/bridge.sha256"
+      - name: Package LoomDesktop.exe and compare Swift and Rust with the same CLI replay
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          p="$(cygpath -u "$RUNNER_TEMP")/records"
+          export LOOM_RUST_LIBRARY="$(pwd -W)/rust/target/release"
+          export LOOM_PHYSICS_LIBRARY="$LOOM_RUST_LIBRARY"
+          if ! python3 -c 'import sys; assert sys.platform == "win32"' 2>/dev/null; then
+            python3() { python "$@"; }
+            export -f python3
+          fi
+          for mode in before after; do
+            if test "$mode" = after; then
+              git apply ../checks/click-prod.patch
+              git diff --check
+              git diff --stat
+            fi
+            log="$p/package-$mode.log"
+            if ! bash Devkit/desktop/package.sh > "$log" 2>&1; then
+              echo "::error::Failed to package $mode. See package-$mode.log in the windows-click-field artifact."
+              grep -iaE 'error:|failed to|fatal |LNK[0-9]+|cannot |not found|No such file' "$log" | tail -25 | cut -c1-350 || true
+              tail -18 "$log" | cut -c1-350
+              df -h .
+              exit 1
+            fi
+            tail -4 "$log" | cut -c1-300
+            sha256sum -c "$p/bridge.sha256"
+            (
+              cd Devkit/desktop
+              sha256sum dist/LoomDesktop/{LoomDesktop.exe,loom_gpui.dll} | tee "$p/$mode.sha256"
+              ls -l dist/LoomDesktop > "$p/$mode-files.txt"
+              python -Bu ../../../checks/wincheck.py "$mode"
+            )
+          done
+          python -Bu ../checks/wincheck.py compare
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: windows-click-field
+          path: ${{ runner.temp }}/records/
+          if-no-files-found: warn
+          retention-days: 4
