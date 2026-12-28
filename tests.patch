@@ -1,0 +1,38 @@
+diff --git a/rust/bridge/src/page/state_tests.rs b/rust/bridge/src/page/state_tests.rs
+index a4946fd08..d11809570 100644
+--- a/rust/bridge/src/page/state_tests.rs
++++ b/rust/bridge/src/page/state_tests.rs
+@@ -557,6 +557,33 @@ fn a_list_with_host_actions_offers_each_load_token_once() {
+     }
+ }
+ 
++#[test]
++fn a_second_target_with_the_same_token_does_not_repeat_a_list_request() {
++    let page = PointerPage::open(r#"
++        state second = false
++        state first = 10
++        ScrollView {
++            Rect().frame(height: 10).loadMore(token: first)
++            Rect().frame(height: 10).loadMore(enabled: second, token: 10)
++            Rect().frame(height: 10).loadMore(id: "feed", token: 20)
++        }
++    "#);
++    let more = || super::queries::query(page.0, &[super::Input::Text("loadMore")]).unwrap();
++    let update = |slot, value| {
++        ask(page.0, &[text("send"), int(1), list(&[int(0), int(slot), value])]).unwrap();
++        ask(page.0, &[text("render"), list(&[100, 80, 1, 1, 1, 0, 0, 0].map(int)), list(&[])]).unwrap();
++    };
++    assert_eq!(more(), b"\x04\x00\x00\x00list\x04\x00\x00\x00feed");
++    for second in [true, false] {
++        update(0, vec![1 + u8::from(second)]);
++        assert!(more().is_empty());
++    }
++    update(1, int(11));
++    assert_eq!(more(), b"\x04\x00\x00\x00list");
++    update(0, vec![2]);
++    assert_eq!(more(), b"\x04\x00\x00\x00list");
++}
++
+ #[test]
+ fn a_hosted_list_requests_more_when_loading_ends_without_a_scroll() {
+     let page = PointerPage::open(r#"

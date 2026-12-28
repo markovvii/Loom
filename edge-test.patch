@@ -1,0 +1,15 @@
+diff --git a/rust/runtime/tests/load_more.rs b/rust/runtime/tests/load_more.rs
+index 5a773f5b1..4f8bcc932 100644
+--- a/rust/runtime/tests/load_more.rs
++++ b/rust/runtime/tests/load_more.rs
+@@ -67,7 +67,9 @@ fn a_list_asks_for_more_once_near_its_end_and_again_after_rows_arrive() {
+     assert!(list.asks(&[], 0.).is_empty());
+     assert!(list.asks(&[], 540.).is_empty());
+     assert!(list.asks(&[], 0.).is_empty());
+-    assert!(list.asks(&[], 20.).is_empty());
++    assert!(list.asks(&[], 9.).is_empty());
++    assert!(list.asks(&[], 0.).is_empty());
++    assert!(list.asks(&[], 1.).is_empty());
+     assert!(list.page.snapshot().unwrap().moves_on);
+     assert_eq!(list.asks(&[], 0.), asked(40));
+     assert!(list.asks(&[], 0.).is_empty());
