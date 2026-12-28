@@ -1,0 +1,237 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/FieldDragOfferTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/FieldDragOfferTests.swift
+new file mode 100644
+--- /dev/null
++++ b/Devkit/desktop/Tests/LoomDesktopTests/FieldDragOfferTests.swift
+@@ -0,0 +1,232 @@
++#if os(Linux) || os(Windows)
++@testable import LoomDesktop
++@testable import LoomRenderer
++import Foundation
++import LoomCompiler
++import LoomCore
++import XCTest
++
++final class FieldDragOfferTests: XCTestCase {
++    func testNativeTextOffer() throws {
++        let rust = try XCTUnwrap(Bool(ProcessInfo.processInfo.environment["LOOM_EXPECT_RUST"] ?? ""))
++        XCTAssertEqual(RustHostedPage.isOn, rust)
++        XCTAssertEqual(Screen.rustKeys, rust)
++        hold(Screen.copy, { _ in XCTFail("Dragging must not replace the clipboard"); return false }) { Screen.copy = $0 }
++        for end in ["release", "cancel", "escape", "take", "change"] {
++            try drag(rust, options: "", end: end)
++        }
++        for options in [".secure()", ".disabled(true)"] {
++            try drag(rust, options: options, end: "release")
++        }
++        if rust {
++            for event in ["control", "outside", "release", "lift"] {
++                try preframe(event)
++            }
++        }
++    }
++
++    private func preframe(_ event: String) throws {
++        let size = CGSize(width: 300, height: 80)
++        let document = try LoomCompiler.compile("""
++        state first = "alpha beta"
++        state second = ""
++        VStack(spacing: 0) {
++            TextField("First", text: $first).id("source").frame(width: 300, height: 40)
++            TextField("Second", text: $second).id("destination").frame(width: 300, height: 40)
++        }
++        """)
++        let screen = try Screen(document: document, title: "", size: size, state: [:])
++        let window = TestRenderWindow()
++        window.screen = screen
++        let start = CGPoint(x: 18, y: 20), target = CGPoint(x: 18, y: 60)
++        let outside = CGPoint(x: 310, y: 20), lift = CGPoint(x: start.x + 3, y: start.y)
++        let control = event == "control", lateLift = event == "lift"
++        let first = control ? "alpha beta" : "four five six", second = control ? "alpha" : ""
++        let finished: [String] = lateLift ? [] : ["alpha", ""]
++        let label = "rust=true preframe=\(event)"
++        let capturing = GlassHost.capturing
++        GlassHost.capturing = true
++        defer { GlassHost.capturing = capturing }
++        var frames = 0, completed = false
++        _ = try captureData(size, frame: { scale in
++            frames += 1
++            window.perform { screen.frame(size, scale: scale, time: 0) }
++        }, step: { step in
++            window.perform {
++                XCTAssertTrue(screen.drawsRustPage, label)
++                XCTAssertNotNil(screen.hostedPage?.handle, label)
++                XCTAssertEqual(screen.hostedPage?.surface.map { $0.flags & 64 }, 0, label)
++                switch step {
++                case 0:
++                    guard let a = find(screen, "source"), let b = find(screen, "destination") else {
++                        XCTFail("Missing fields for \(label)")
++                        return false
++                    }
++                    XCTAssertTrue(screen.absoluteFrame(a).contains(start), label)
++                    XCTAssertTrue(screen.absoluteFrame(b).contains(target), label)
++                    screen.click(start)
++                case 1:
++                    screen.click(start, clicks: 2)
++                case 2:
++                    XCTAssertEqual(window.field?.text, "alpha beta", label)
++                    XCTAssertEqual(window.field?.anchor, 0, label)
++                    XCTAssertEqual(window.field?.caret, 5, label)
++                    XCTAssertEqual(screen.runtime.value(of: "second")?.text, "", label)
++                    screen.down(start, button: 0, clicks: 1, modifiers: 0)
++                    XCTAssertTrue(Screen.rustTypist === screen && Screen.pressesRustField, label)
++                    screen.move(CGPoint(x: start.x + 2, y: start.y), held: true)
++                    XCTAssertEqual(window.offers, [], label)
++                case 3:
++                    XCTAssertTrue(Screen.rustTypist === screen && Screen.pressesRustField, label)
++                    if !lateLift {
++                        screen.move(lift, held: true)
++                        if event != "outside" { screen.move(target, held: true) }
++                        XCTAssertEqual(window.offers, ["alpha"], label)
++                    }
++                    let before = frames
++                    if !control { screen.change(0) { $0.set("first", .string(first)) } }
++                    if event == "outside" || lateLift {
++                        screen.move(lateLift ? lift : outside, held: true)
++                        print("field-drag move \(label) frames=\(before)->\(frames) offers=\(window.offers)")
++                        XCTAssertEqual(window.offers, finished, label)
++                    }
++                    screen.up(event == "outside" ? outside : target, button: 0, clicks: 1, modifiers: 0)
++                    XCTAssertEqual(frames, before, label)
++                    XCTAssertEqual(window.offers, finished, label)
++                    let a = screen.runtime.value(of: "first")?.text, b = screen.runtime.value(of: "second")?.text
++                    print("field-drag up \(label) frames=\(before)->\(frames) offers=\(window.offers) first=\(a ?? "<nil>") second=\(b ?? "<nil>")")
++                    XCTAssertEqual(a, first, label)
++                    XCTAssertEqual(b, second, label)
++                default:
++                    XCTAssertEqual(window.offers, finished, label)
++                    XCTAssertEqual(screen.runtime.value(of: "first")?.text, first, label)
++                    XCTAssertEqual(screen.runtime.value(of: "second")?.text, second, label)
++                    screen.key("a", modifiers: 16)
++                    XCTAssertTrue(Screen.rustTypist === screen, label)
++                    XCTAssertEqual(window.field?.text, control ? second : first, label)
++                    XCTAssertEqual(window.field?.anchor, 0, label)
++                    XCTAssertEqual(window.field?.caret, UInt32((control ? second : first).utf16.count), label)
++                    print("field-drag complete \(label) offers=\(window.offers) field=\(window.field?.text ?? "<nil>")")
++                    completed = true
++                    return false
++                }
++                return true
++            }
++        })
++        XCTAssertTrue(completed, label)
++    }
++
++    private func drag(_ rust: Bool, options: String, end: String) throws {
++        let size = CGSize(width: 300, height: 40)
++        let document = try LoomCompiler.compile("""
++        state note = "alpha beta"
++        TextField("Note", text: $note)\(options).id("note").frame(width: 300, height: 40)
++        """)
++        let screen = try Screen(document: document, title: "", size: size, state: [:])
++        let window = TestRenderWindow()
++        window.screen = screen
++        let start = CGPoint(x: 18, y: 20), outside = CGPoint(x: size.width + 10, y: 20)
++        let inside = CGPoint(x: 160, y: 20), replacement = "four five six"
++        let enabled = options != ".disabled(true)"
++        let offered = options.isEmpty ? ["alpha"] : []
++        let finished = options.isEmpty ? ["alpha", ""] : []
++        let label = "rust=\(rust) field=\(options.isEmpty ? "plain" : options) end=\(end)"
++        let capturing = GlassHost.capturing
++        GlassHost.capturing = true
++        defer { GlassHost.capturing = capturing }
++        var session: UInt32?
++        var completed = false
++        func checkPress(_ clicks: Int) {
++            let typing = Screen.rustTypist === screen
++            print("field-drag click=\(clicks) \(label) pressed=\(Screen.pressesRustField) typist=\(typing) session=\(window.field?.session ?? 0)")
++            XCTAssertEqual(Screen.pressesRustField, rust && enabled, label)
++            XCTAssertEqual(typing, rust && enabled, label)
++            XCTAssertEqual(screen.editing, enabled, label)
++            guard enabled else { return }
++            XCTAssertNotNil(window.field, label)
++            XCTAssertNotEqual(window.field?.session, 0, label)
++            if let session { XCTAssertEqual(window.field?.session, session, label) }
++            else { session = window.field?.session }
++        }
++        _ = try captureData(size, frame: { scale in
++            window.perform { screen.frame(size, scale: scale, time: 0) }
++        }, step: { step in
++            window.perform {
++                XCTAssertTrue(screen.painter.glass.keyWindow(), label)
++                if rust { XCTAssertEqual(screen.hostedPage?.surface.map { $0.flags & 64 }, 0, label) }
++                XCTAssertEqual(screen.drawsRustPage, rust, label)
++                XCTAssertEqual(screen.hostedPage?.handle != nil, rust, label)
++                let changed = end == "change" && step >= 4
++                XCTAssertEqual(screen.runtime.value(of: "note")?.text, changed ? replacement : "alpha beta", label)
++                switch step {
++                case 0:
++                    screen.click(start)
++                    checkPress(1)
++                    guard let note = find(screen, "note") else {
++                        XCTFail("Missing field")
++                        return false
++                    }
++                    XCTAssertTrue(screen.absoluteFrame(note).contains(start), label)
++                case 1:
++                    screen.click(start, clicks: 2)
++                    checkPress(2)
++                case 2:
++                    if enabled {
++                        XCTAssertEqual(Screen.rustTypist === screen, rust, label)
++                        XCTAssertEqual(window.field?.isSecret, !options.isEmpty, label)
++                    }
++                    if options.isEmpty {
++                        XCTAssertEqual(window.field?.anchor, 0, label)
++                        XCTAssertEqual(window.field?.caret, 5, label)
++                    }
++                    screen.down(start, button: 0, clicks: 1, modifiers: 0)
++                    checkPress(1)
++                    print("field-drag start \(label) hosted=\(screen.drawsRustPage) typist=\(Screen.rustTypist === screen) pressed=\(Screen.pressesRustField)")
++                    screen.move(CGPoint(x: start.x + 2, y: start.y), held: true)
++                    XCTAssertEqual(window.offers, [], label)
++                case 3:
++                    screen.move(CGPoint(x: start.x + 3, y: start.y), held: true)
++                    XCTAssertEqual(window.offers, offered, label)
++                    screen.move(inside, held: true)
++                    if end == "change" {
++                        XCTAssertEqual(window.offers, offered, label)
++                        screen.change(0) { $0.set("note", .string(replacement)) }
++                        return true
++                    }
++                    if end == "take" { XCTAssertTrue(screen.takes("escape", modifiers: 0), label) }
++                    if end == "escape" {
++                        screen.key("escape", modifiers: 0)
++                        XCTAssertEqual(window.offers, finished, label)
++                    }
++                    screen.move(outside, held: true)
++                    print("field-drag outside \(label) offers=\(window.offers)")
++                    XCTAssertEqual(window.offers, ["escape", "take"].contains(end) ? finished : offered, label)
++                case 4:
++                    if changed {
++                        print("field-drag changed \(label) offers=\(window.offers)")
++                        XCTAssertEqual(window.offers, finished, label)
++                        XCTAssertNil(screen.painter.textDrag, label)
++                        screen.up(inside, button: 0, clicks: 1, modifiers: 0)
++                    } else if end == "cancel" { screen.settlePress() }
++                    else { screen.up(outside, button: 0, clicks: 1, modifiers: 0) }
++                default:
++                    print("field-drag finished \(label) offers=\(window.offers)")
++                    XCTAssertEqual(window.offers, finished, label)
++                    if changed {
++                        screen.key("a", modifiers: 16)
++                        XCTAssertEqual(window.field?.text, replacement, label)
++                        XCTAssertEqual(window.field?.anchor, 0, label)
++                        XCTAssertEqual(window.field?.caret, UInt32(replacement.utf16.count), label)
++                    } else if options.isEmpty {
++                        XCTAssertEqual(window.field?.text, "alpha beta", label)
++                    }
++                    completed = true
++                    return false
++                }
++                return true
++            }
++        })
++        XCTAssertTrue(completed, label)
++    }
++}
++#endif
