@@ -1,0 +1,188 @@
+diff --git a/rust/runtime/src/controls/batch.rs b/rust/runtime/src/controls/batch.rs
+index 135a6a4..37baac0 100644
+--- a/rust/runtime/src/controls/batch.rs
++++ b/rust/runtime/src/controls/batch.rs
+@@ -1580,12 +1580,15 @@ impl Controls {
+                         Request::Ignore => (),
+                     }
+                 }
+-                Input::Traverse { forward } => self.set_focus(FocusOrder::step(
+-                    scene.focus_order,
+-                    scene.focus_left_out,
+-                    self.focus,
+-                    forward,
+-                )),
++                Input::Traverse { forward } => {
++                    let next = FocusOrder::step(scene.focus_order, scene.focus_left_out, self.focus, forward);
++                    self.set_focus(next);
++                    if let Some(target) = next.and_then(|id| scene.targets.get(id as usize))
++                        && target.control.kind == Kind::Field
++                    {
++                        self.pending_field.get_or_insert(position);
++                    }
++                }
+                 Input::Key(key) => {
+                     let focused = self.focus.and_then(|at| Some((at, *scene.targets.get(at as usize)?)));
+                     match focused {
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index 503f741..ccbc0e2 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -211,6 +211,18 @@ impl Typing {
+         }
+     }
+ 
++    pub(crate) fn tab_to(&mut self, identity: InstanceId, text: &str, multiline: bool) {
++        if self.identity == identity {
++            self.follow(text);
++        } else {
++            self.identity = identity;
++            self.editor = FieldEditor::new(text, multiline, 0, 1);
++        }
++        let edit = &mut self.editor.edit;
++        edit.select(0, edit.length());
++        self.editing.reset_selection();
++    }
++
+     pub fn apply(
+         &mut self,
+         rules: &impl Characters,
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index c638c15..abdd5ea 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -158,6 +158,15 @@ struct Interaction {
+     typing: Option<crate::controls::typing::Typing>,
+ }
+ 
++fn typing_lines(session: &Session<'_>, props: &[crate::session::EvaluatedProperty]) -> Option<i64> {
++    let values = session.values();
++    if props.iter().any(|p| p.key == 63 && p.action.is_none() && values.truth(p.value).unwrap_or(true)) {
++        return None;
++    }
++    let limit = props.iter().find(|p| p.key == 27 && p.action.is_none());
++    Some(limit.and_then(|p| values.integer(p.value)).unwrap_or(1))
++}
++
+ impl Drop for Page<'_> {
+     fn drop(&mut self) {
+         if self.session.has_lazy_rows() {
+@@ -2408,16 +2417,11 @@ impl<'doc> Page<'doc> {
+         let node = &self.session.instances()[instance as usize];
+         let identity = node.identity;
+         let props = node.properties.slice(self.session.properties()).ok_or(Error::InvalidReference)?;
+-        if props.iter().any(|p| p.key == 63 && p.action.is_none() && self.session.values().truth(p.value).unwrap_or(true)) {
++        let Some(lines) = typing_lines(&self.session, props) else {
+             return Ok(Default::default());
+-        }
++        };
+         let binding = props.iter().find(|p| p.key == 37).and_then(|p| p.binding);
+         let changes = props.iter().any(|p| p.key == 36 && p.action.is_some());
+-        let lines = props
+-            .iter()
+-            .find(|p| p.key == 27 && p.action.is_none())
+-            .and_then(|p| self.session.values().integer(p.value))
+-            .unwrap_or(1);
+         let text = self.layout.content(&self.session, instance)?.0;
+         let typing = match &mut interaction.typing {
+             Some(typing) if typing.identity == identity => {
+@@ -2634,12 +2638,27 @@ impl<'doc> Page<'doc> {
+                 }
+                 Ok(changed || redraws)
+             })?;
+-            let field = interaction.controls.pending_field.take().and_then(|index| {
+-                match inputs[index].event {
+-                    crate::controls::batch::Input::Field(update) => Some(update),
+-                    _ => None,
+-                }
+-            });
++            use crate::controls::{batch::Input, field_display::FieldUpdate};
++            let pending = interaction.controls.pending_field.take().map(|index| inputs[index].event);
++            let selected;
++            let field = if let Some(Input::Field(update)) = pending {
++                Some(update)
++            } else if let Some(Input::Traverse { .. }) = pending
++                && let Some(instance) = interaction.controls.focus
++                && let Some(typing) = &mut interaction.typing
++                && typing.editor.edit.marked().is_none()
++                && let Some(node) = self.session.instances().get(instance as usize)
++                && node.kind == Kind::TextField as u8
++                && let Some(props) = node.properties.slice(self.session.properties())
++                && let Some(lines) = typing_lines(&self.session, props)
++            {
++                let text = self.layout.content(&self.session, instance)?.0;
++                typing.tab_to(node.identity, &text, lines > 1);
++                selected = typing.editor.edit.for_display();
++                Some(FieldUpdate { identity: node.identity, edit: &selected, key_window: true })
++            } else {
++                None
++            };
+             if changed || field.is_some() {
+                 let captured = interaction
+                     .controls
+diff --git a/rust/runtime/tests/page.rs b/rust/runtime/tests/page.rs
+index d45d681..9513082 100644
+--- a/rust/runtime/tests/page.rs
++++ b/rust/runtime/tests/page.rs
+@@ -1466,3 +1466,61 @@ fn keys_and_text_reach_the_focused_field() {
+     let enter = page.type_into(key(36), &rules, &rows, System::Linux, surface, &mut host).unwrap();
+     assert!(!enter.handled);
+ }
++
++#[test]
++fn tab_and_backtab_select_the_text_to_replace_even_in_a_single_field() {
++    use loom_runtime::controls::{
++        batch::{Input, TimedInput},
++        characters::AsciiCharacters,
++        input_keys::System,
++        keyboard::COMMAND,
++        typing::{Rows, Typed},
++    };
++    let pair = concat!(
++        "4c4f4f4d0400070005666972737403416461046c617374084c6f76656c616365054669727374044c617374",
++        "000201050203050400000003090004210005052502000a000390030b00034800090004210005062502010a",
++        "000390030b000348000000000200010200000700",
++    );
++    let single = include_str!("fixtures/field-lines.txt").trim_end();
++    for system in [System::Linux, System::Windows] {
++        for (hex, [next, previous]) in [(pair, ["Lovelace", "Ada"]), (single, ["Ada", "By"])] {
++            let data: Vec<u8> = (0..hex.len())
++                .step_by(2)
++                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
++                .collect();
++            let mut host = Host::default();
++            let mut page = Page::open_bytes(&data, Trust::App, &[], &[], surface(), &mut host).unwrap();
++            let type_into = |page: &mut Page<'_>, host: &mut Host, input| {
++                let out = page.type_into(input, &AsciiCharacters, &Rows::default(), system, surface(), host).unwrap();
++                assert!(out.handled, "{input:?}");
++                out
++            };
++            type_into(&mut page, &mut host, Typed::Focus(Some(0), None));
++            if hex == single {
++                type_into(&mut page, &mut host, Typed::Text("Ada"));
++            }
++            type_into(&mut page, &mut host, Typed::Caret { offset: 1, word: false });
++            let steps = [(true, next, ["B", "y"], "By"), (false, previous, ["E", "l"], "El")];
++            for (forward, expected, letters, result) in steps {
++                let tab = TimedInput { time: 0., event: Input::Traverse { forward } };
++                let (view, _) = page.step_inputs(&[], &[tab], surface(), &mut host, |_, _, _| unreachable!()).unwrap();
++                let (instance, edit) = (0..view.session.instances().len() as u32)
++                    .find_map(|id| view.layout.active_field(id).map(|field| (id, &field.edit)))
++                    .unwrap();
++                assert_eq!(edit.text(), expected);
++                assert_eq!(edit.selection(), 0..expected.len(), "{system:?}, {forward}, {expected}");
++                let copy = Typed::Key { code: 8, letter: Some("c"), flags: COMMAND };
++                assert_eq!(type_into(&mut page, &mut host, copy).copied.as_deref(), Some(expected));
++                for letter in letters {
++                    type_into(&mut page, &mut host, Typed::Text(letter));
++                }
++                let view = page.snapshot().unwrap();
++                assert_eq!(view.layout.content(view.session, instance).unwrap().0, result);
++                assert_eq!(view.layout.active_field(instance).unwrap().edit.selection(), 2..2);
++            }
++            let undo = Typed::Key { code: 6, letter: Some("z"), flags: COMMAND };
++            let restored = type_into(&mut page, &mut host, undo).stored.unwrap();
++            assert_eq!(restored.1, previous);
++        }
++    }
++}

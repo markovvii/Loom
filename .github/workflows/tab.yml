@@ -1,0 +1,72 @@
+name: Type over a field selected by Tab or Shift+Tab
+on:
+  push:
+    branches: [codex/qa28-keyboard-fields]
+permissions:
+  contents: read
+env:
+  REF: b899b84aec5e7a7f86596115908e39324abea97f
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Run the new page test on the parent
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          cargo --version
+          git apply --check ../checks/tab.patch
+          git apply --include='rust/runtime/tests/*' ../checks/tab.patch
+          cd rust
+          if cargo test --locked --offline -p loom-runtime --test page tab_and_backtab > ../before.log 2>&1; then
+            echo "Baseline unexpectedly passed"; exit 1
+          fi
+          tail -24 ../before.log
+          grep -q 'test result: FAILED. 0 passed; 1 failed;' ../before.log
+          grep -F 'left: 8..8' ../before.log
+          grep -F 'right: 0..8' ../before.log
+      - name: Run with the change, including focus and accessibility
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          git apply --exclude='rust/runtime/tests/*' ../checks/tab.patch
+          git diff --stat
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          cd rust
+          cargo test --locked --offline -p loom-runtime --test page --test hidden_focus --test access --test focus_keys
+      - name: All runtime unit tests
+        working-directory: engine/rust
+        run: cargo test --locked --offline -p loom-runtime --lib --quiet
+      - name: Typing comparisons with Swift
+        working-directory: engine/rust
+        if: always() && !cancelled()
+        run: cargo test --locked --offline -p loom-tools --test typing
