@@ -1,0 +1,51 @@
+diff --git a/Sources/LoomUI/Portable/PageHosting.swift b/Sources/LoomUI/Portable/PageHosting.swift
+--- a/Sources/LoomUI/Portable/PageHosting.swift
++++ b/Sources/LoomUI/Portable/PageHosting.swift
+@@ -90,11 +90,11 @@
+ }
+ 
+ extension LoomRustReader {
+-    mutating func readLeaf(into style: inout Style, keeping kept: LoomRustSpans? = nil, keepsRounding: Bool = false, inspecting: Bool = false) -> (kind: NodeKind, font: FontSpec, foreground: ColorRef?)? {
+-        guard let kind = byte().flatMap(NodeKind.init(rawValue:)), let own = count() else { return nil }
+-        for _ in 0 ..< own {
+-            guard let code = integer(2) else { return nil }
+-            guard let key = PropKey(rawValue: UInt16(code)), inspecting || kind == .searchField || kind == .textField || !Element.isBoxKey(key) || (keepsRounding && key == .cornerRadius) || (kind == .media && key == .mask) || (kind == .radialProgress && key == .background) else {
++    mutating func readLeaf(into style: inout Style, keeping kept: LoomRustSpans? = nil, keepsRounding: Bool = false, inspecting: Bool = false, mediaOpacity: Bool = false) -> (kind: NodeKind, font: FontSpec, foreground: ColorRef?)? {
++        guard let kind = byte().flatMap(NodeKind.init(rawValue:)), let own = count() else { return nil }
++        for _ in 0 ..< own {
++            guard let code = integer(2) else { return nil }
++            guard let key = PropKey(rawValue: UInt16(code)), inspecting || kind == .searchField || kind == .textField || !Element.isBoxKey(key) || (keepsRounding && key == .cornerRadius) || (kind == .media && (key == .mask || mediaOpacity && key == .opacity)) || (kind == .radialProgress && key == .background) else {
+                 guard skipValue() else { return nil }; continue
+             }
+             guard let v = key == .spans && kept != nil ? spans(kept!) : value() else { return nil }
+diff --git a/Sources/LoomUI/Mac/RustPage.swift b/Sources/LoomUI/Mac/RustPage.swift
+--- a/Sources/LoomUI/Mac/RustPage.swift
++++ b/Sources/LoomUI/Mac/RustPage.swift
+@@ -36,10 +36,12 @@
+ }
+ 
+ extension LoomRustReader {
+-    mutating func hostedLeaf(size: CGSize = .zero) -> Element? {
+-        var style = Style()
+-        return readLeaf(into: &style, keepsRounding: true).map { Element.hostedLeaf(kind: $0.kind, style: style, font: $0.font, foreground: $0.foreground, size: size) }
++    mutating func hostedLeaf(size: CGSize = .zero, mediaOpacity: Bool = false) -> Element? {
++        var style = Style()
++        guard let leaf = readLeaf(into: &style, keepsRounding: true, mediaOpacity: mediaOpacity) else { return nil }
++        if mediaOpacity && style.image.hasPrefix("layer:") { style.opacity = 1 }
++        return Element.hostedLeaf(kind: leaf.kind, style: style, font: leaf.font, foreground: leaf.foreground, size: size)
+     }
+ }
+ 
+ private final class PaintedText {
+@@ -691,8 +693,9 @@
+             return keep(layer, [element])
+         }
+         if kind == .media {
+-            guard var element = reader.hostedLeaf(size: frame.size), element.kind == .media else { return nil }
+-            let native = view.rustDeferredLayout && view.hostsPageMedia && !element.style.image.hasPrefix("layer:")
++            let rows = view.rustDeferredLayout && view.hostsPageMedia
++            guard var element = reader.hostedLeaf(size: frame.size, mediaOpacity: rows), element.kind == .media else { return nil }
++            let native = rows && !element.style.image.hasPrefix("layer:")
+             guard native || view.hostedLayers != nil else { return CALayer() }
+             if let old, let field = old.layer as? FieldLayer, field.hosted == nil {
+                 if native, sameRequest, old.size == frame.size { return field }
