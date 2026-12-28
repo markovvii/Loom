@@ -1,0 +1,75 @@
+name: Reused chat rows and a nested list that changes both windows
+on:
+  push:
+    branches: [codex/qa28-retain-positions]
+permissions:
+  contents: read
+env:
+  ENGINE: 4d5bde1afe91c43e9bcb9bdbabc3f6a13e25c20e
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  engines:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 40
+    steps:
+      - name: Keep source and patch line endings consistent
+        shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - name: Verify the full runtime suite and the nested row case in Release
+        shell: bash
+        working-directory: engine
+        run: |
+          set -eu
+          git ls-files --eol rust/runtime/src/session/row_windows.rs rust/runtime/tests/row_windows.rs
+          git apply --index ../checks/change.patch
+          git diff --cached --check
+          git diff --cached | bash scripts/unsafe-diff.sh -
+          rustc -Vv
+          cd rust
+          code=0
+          cargo test --offline --locked --no-fail-fast -j 4 -p loom-runtime > ../../unit.log 2>&1 || code=$?
+          grep -E 'error:|FAILED|panicked at|a_nested_window_can_split|failed to|^failures:' ../../unit.log | cut -c1-245 | tail -15 || true
+          awk '/^test result:/ {ok+=$4;bad+=$6;skip+=$8} END{print "passed",ok,"failed",bad,"ignored",skip}' ../../unit.log
+          cargo test -j 4 --offline --locked --release -p loom-runtime --test row_windows > ../../release.log 2>&1 || { tail -16 ../../release.log; exit 1; }
+          grep -E 'a_nested_window_can_split|^test result:' ../../release.log
+          exit "$code"
+      - name: Confirm that the new test catches an invalid contiguous mapping across a changed nested list
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: engine/rust
+        run: |
+          set -eu
+          grep -q 'r.end <= piece.old_end' runtime/src/session/row_windows.rs
+          sed -i 's/r.end <= piece.old_end/r.start >= piece.old_start/' runtime/src/session/row_windows.rs
+          code=0
+          cargo test --offline --locked --release -j 4 -p loom-runtime --test row_windows a_nested_window_can_split_a_kept_row_or_remove_its_last_child > ../../negative.log 2>&1 || code=$?
+          git restore --worktree -- runtime/src/session/row_windows.rs
+          test "$code" = 101
+          grep -E 'panicked at|test result:|FAILED' ../../negative.log | head -8
+          grep -q 'panicked at .*row_windows.rs' ../../negative.log
+          grep -q '0 passed; 1 failed' ../../negative.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: rows-${{ matrix.system }}
+          path: |
+            unit.log
+            release.log
+          retention-days: 7
+          if-no-files-found: warn
