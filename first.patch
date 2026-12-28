@@ -1,0 +1,116 @@
+diff --git a/Sources/LoomUI/Renderer/RustKeys.swift b/Sources/LoomUI/Renderer/RustKeys.swift
+index 5f2a4e5f5..dd18a90bd 100644
+--- a/Sources/LoomUI/Renderer/RustKeys.swift
++++ b/Sources/LoomUI/Renderer/RustKeys.swift
+@@ -200,6 +200,10 @@ extension Screen {
+     func receiveRust(_ data: [UInt8], at offset: Int) -> Bool {
+         var answer = LoomRustReader(data, start: offset)
+         guard let flags = answer.byte() else { return false }
++        if dragsRustText {
++            dragsRustText = false
++            RenderWindows.current.dragText("")
++        }
+         if flags & 2 != 0, let text = answer.text() { _ = Self.copyVisible(text) }
+         if flags & 4 != 0, let slot = answer.count(), let text = answer.text() { _ = runtime.set(slot: slot, .string(text)) }
+         var kept: (name: String, text: String)?
+diff --git a/Sources/LoomUI/Renderer/Screen.swift b/Sources/LoomUI/Renderer/Screen.swift
+index e2a5f5dcd..8fc0f72c2 100644
+--- a/Sources/LoomUI/Renderer/Screen.swift
++++ b/Sources/LoomUI/Renderer/Screen.swift
+@@ -28,6 +28,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+     private var hoverChecked = -1
+     public private(set) var drawsRustPage = false
+     static weak var placingRustPage, rustTypingScreen: Screen?
++    var dragsRustText = false
+     static var rustResourceOwner: Screen? {
+         guard let root = placingRustPage ?? RenderWindows.current.screen else { return nil }
+         let child = loom_host_page_image_child()
+@@ -118,6 +119,13 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         }
+         guard end < data.count else { return false }
+         redraw()
++        if data[end] == 3 {
++            var offer = LoomRustReader(data, start: end + 1)
++            if let text = offer.text(), dragsRustText || !text.isEmpty {
++                dragsRustText = !text.isEmpty
++                RenderWindows.current.dragText(text)
++            }
++        }
+         return data[end] == 2 && receiveRust(data, at: end + 1)
+     }
+ 
+@@ -1647,6 +1655,9 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+     func cancelTextDrag() -> Bool {
+         var cancelled = false
+         for child in nested.values where child.cancelTextDrag() { cancelled = true }
++        #if os(Linux) || os(Windows)
++        if dragsRustText { rustKey("escape", modifiers: 0, window: nil); return true }
++        #endif
+         guard let drag = painter.textDrag else { return cancelled }
+         painter.textDrag = nil
+         drag.end()
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index 5de867c32..b6868953c 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -511,6 +511,7 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer
+             live.library.replace(library::Replies::read(replies)?)?;
+             live.page.set_loop_pause(pause);
+             live.metrics.install(updates, reset, total);
++            let dragging = live.page.typing().is_some_and(|field| field.drags_text());
+             let mut moved = None;
+             for input in &events {
+                 if let Some(edit) = follow_press(live, &input.event, surface, modifiers) {
+@@ -569,6 +570,9 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer
+             if let Some(answer) = moved {
+                 w.byte(2)?;
+                 w.put(&answer[4..])?;
++            } else if dragging != live.page.typing().is_some_and(|field| field.drags_text()) {
++                w.byte(3)?;
++                w.string(live.page.dragged_text().unwrap_or_default())?;
+             }
+             live.select_text(&events, modifiers, &mut w)?;
+             if changed && live.metrics.hosted.is_some() {
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index bded5cf28..22db87207 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -415,6 +415,15 @@ impl Typing {
+         self.holds_text()
+     }
+ 
++    pub fn drags_text(&self) -> bool {
++        matches!(&self.held_text, Some(HeldText::Moving(drag)) if drag.is_active())
++    }
++
++    pub(crate) fn dragged_text(&self) -> Option<&str> {
++        let HeldText::Moving(drag) = self.held_text.as_ref()? else { return None };
++        (!self.secure() && drag.is_active() && drag.is_current(Some((self.identity, &self.editor.edit)))).then(|| drag.text())
++    }
++
+     pub(crate) fn take_drag(&mut self) -> Option<Box<TextDrag>> {
+         self.drag.release();
+         let HeldText::Moving(drag) = self.held_text.take()? else { return None };
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index 087023f1b..1f45cf765 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -2780,6 +2780,18 @@ impl<'doc> Page<'doc> {
+         spot(&self.layout, point, typing.drag.unit.is_some())
+     }
+ 
++    pub fn dragged_text(&self) -> Option<&str> {
++        let state = self.interaction.as_ref()?;
++        let source = state.controls.focus?;
++        let field = state.typing.as_ref()?;
++        let node = self.session.instances().get(source as usize)?;
++        let target = state.view.targets().get(source as usize)?;
++        if node.identity != field.identity || target.control.disabled || target.control.busy || access::is_secret(&self.session, source).ok()? {
++            return None;
++        }
++        field.dragged_text()
++    }
++
+     pub fn drop_field(
+         &mut self,
+         point: Point,
