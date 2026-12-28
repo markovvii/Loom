@@ -1,0 +1,99 @@
+diff --git a/Devkit/gpui/src/desktop/frame.rs b/Devkit/gpui/src/desktop/frame.rs
+index 4dcc324ae..b0c264e5f 100644
+--- a/Devkit/gpui/src/desktop/frame.rs
++++ b/Devkit/gpui/src/desktop/frame.rs
+@@ -32,6 +32,7 @@ enum Part {
+ #[derive(Default)]
+ pub struct Kept {
+     shape: Option<Shape>,
++    asked: bool,
+     title: SharedString,
+     color: u32,
+     hover: Option<Part>,
+@@ -59,6 +60,7 @@ pub fn loom_host_content_inset_bottom() -> f32 {
+ 
+ pub fn swap(kept: &mut Kept) {
+     kept.shape = SHAPE.replace(kept.shape);
++    kept.asked = ASKED.replace(kept.asked);
+     TITLE_TEXT.with_borrow_mut(|title| std::mem::swap(title, &mut kept.title));
+     kept.color = COLOR.replace(kept.color);
+     kept.hover = HOVER.replace(kept.hover);
+@@ -175,13 +177,23 @@ pub fn moved(position: Point<Pixels>, held: bool, window: &mut Window, cx: &mut
+         }
+     }
+     let part = (!held || HELD.get().is_some()).then(|| found(position, window, cx)).flatten();
+-    if HOVER.replace(part) != part {
++    hover(part, window, cx);
++    part.is_some() || HELD.get().is_some()
++}
++
++fn hover(part: Option<Part>, window: &mut Window, cx: &mut App) {
++    let previous = HOVER.replace(part);
++    if previous == part {
++        return;
++    }
++    if matches!(previous, Some(Part::Button(_))) || matches!(part, Some(Part::Button(_))) {
+         window.refresh();
+-        if part.is_some() {
+-            window::left(window, cx);
+-        }
++    } else {
++        window::refresh_cursor(window, cx);
++    }
++    if part.is_some() {
++        window::left(window, cx);
+     }
+-    part.is_some() || HELD.get().is_some()
+ }
+ 
+ pub fn release(position: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+@@ -198,10 +210,8 @@ pub fn release(position: Point<Pixels>, window: &mut Window, cx: &mut App) -> bo
+     true
+ }
+ 
+-pub fn exited(window: &mut Window) {
+-    if HOVER.take().is_some() {
+-        window.refresh();
+-    }
++pub fn exited(window: &mut Window, cx: &mut App) {
++    hover(None, window, cx);
+ }
+ 
+ fn cursor(edge: ResizeEdge) -> CursorStyle {
+diff --git a/Devkit/gpui/src/desktop/window.rs b/Devkit/gpui/src/desktop/window.rs
+index ef2639655..4c9ef962b 100644
+--- a/Devkit/gpui/src/desktop/window.rs
++++ b/Devkit/gpui/src/desktop/window.rs
+@@ -510,6 +510,12 @@ fn advance(window: &mut Window, cx: &mut App) {
+     restage(window, cx);
+ }
+ 
++pub(super) fn refresh_cursor(window: &mut Window, cx: &mut App) {
++    if let Some(Some(root)) = window.root::<Screen>() {
++        cx.notify(root.entity_id());
++    }
++}
++
+ fn restage(window: &mut Window, cx: &mut App) {
+     let Some(shown) = SHOWN.with_borrow(Option::clone)
+         .filter(|s| s.window == window.window_handle() && s.scale == window.scale_factor() && s.is_marked == stage::SHOWS_DAMAGE.get())
+@@ -518,8 +524,8 @@ fn restage(window: &mut Window, cx: &mut App) {
+     };
+     let Some(scene) = stage_frame(shown.bounds, window, cx) else { return };
+     if scene.looks_like(&shown.scene) && !shown.waits && !field::moved() && !access::changed() {
+-        if scene != shown.scene && let Some(Some(root)) = window.root::<Screen>() {
+-            cx.notify(root.entity_id());
++        if scene != shown.scene {
++            refresh_cursor(window, cx);
+         }
+         SHOWN.set(Some(Shown { scene, ..shown }));
+         surface::unchanged();
+@@ -1200,7 +1206,7 @@ fn listen(window: &mut Window) {
+     window.on_mouse_event(|e: &MouseExitEvent, phase, window, cx| {
+         if phase.bubble() {
+             panes::enter(window);
+-            frame::exited(window);
++            frame::exited(window, cx);
+             if drag_out::carries_text() {
+                 return;
+             }
