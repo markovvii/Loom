@@ -1,0 +1,71 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/OpeningPressStageTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/OpeningPressStageTests.swift
+--- a/Devkit/desktop/Tests/LoomDesktopTests/OpeningPressStageTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/OpeningPressStageTests.swift
+@@ -90,6 +90,67 @@
+         down(start)
+         settle()
+         return start
++    }
++
++    func testMenuKeyUsesTheFocusedViewsWindowAndRestoresThePreviousEvent() throws {
++        try open("""
++        ZStack(alignment: .topLeading) {
++            Rect().frame(width: 80, height: 34).offset(x: 18, y: 14)
++                .onTap { emit("tap") }.onMenu { emit("menu", x, y, rootX, rootY) }.id("row")
++        }.fillWidth().fillHeight()
++        """)
++        let input = LoomPortableInput.shared, point = try center("row", of: view)
++        XCTAssertEqual(point, view.convert(CGPoint(x: 58, y: 31), to: nil))
++        var seen: [LoomInputEvent] = []
++        view.onEmit = { [unowned self] name, arguments in
++            XCTAssertEqual(name, "menu")
++            XCTAssertEqual(arguments.map(\.text), ["40", "17", "58", "31"])
++            guard let event = view.menuEvent else { return XCTFail("No menu event during the action") }
++            XCTAssertEqual(event.eventKind, .secondaryDown)
++            XCTAssertTrue(event.eventWindow === window)
++            XCTAssertEqual(event.locationInWindow, point)
++            if seen.count < 2 { XCTAssertTrue(input.currentEvent === event) }
++            seen.append(event)
++        }
++        try press("tab")
++        try press("menu")
++        XCTAssertEqual(seen.count, 1)
++        let first = try XCTUnwrap(seen.first)
++        XCTAssertNil(view.menuEvent)
++        XCTAssertNil(input.currentEvent)
++
++        let other = TestRenderWindow(1), side = try DesktopStage(LoomViewWindow(size: size), title: "Other")
++        (other.stage, other.screen) = (side, side.screen)
++        let previous = side.pointerEvent(at: beside, like: nil), windows = RenderWindows.all
++        RenderWindows.all = [other, Desktop.window]
++        defer { RenderWindows.all = windows }
++        other.perform {
++            input.handling(previous) {
++                stage.screen.openFocusedMenu()
++                XCTAssertTrue(input.currentEvent === previous)
++                XCTAssertNil(view.menuEvent)
++            }
++        }
++        XCTAssertEqual(seen.count, 2)
++        click(point, button: 1)
++        XCTAssertEqual(seen.count, 3)
++        XCTAssertNil(view.menuEvent)
++        XCTAssertNil(input.currentEvent)
++        XCTAssertFalse(seen.last === first)
++    }
++
++    func testMenuKeyDoesNotReopenThePageMenuUnderThePresenter() throws {
++        try open(#"Rect().fillWidth().fillHeight().onTap { emit("tap") }.onMenu { emit("open") }"#)
++        try press("tab")
++        try press("menu")
++        let first = try XCTUnwrap(menu)
++        XCTAssertTrue(LoomMenuPresenter.isShown)
++        try press("menu")
++        XCTAssertEqual(events, ["open"])
++        XCTAssertTrue(menu === first)
++        XCTAssertFalse(first.isClosed)
++        try press("escape")
++        XCTAssertTrue(first.isClosed)
+     }
+ 
+     func testNothingUnderAnOpenMenuShowsAHint() throws {
