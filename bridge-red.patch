@@ -1,0 +1,29 @@
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index aa8a68a5e..e084406ed 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -812,7 +813,7 @@ mod tests {
+                 Some(FieldRoom { view, asked: Some(view), placement })
+             },
+         });
+-        let id = open("state name = \"0123456789012345678901234567890\"\nTextField(\"Name\", text: $name).frame(width: 100)");
++        let id = open("state name = \"0123456789 12345678901234567890\"\nTextField(\"Name\", text: $name).frame(width: 100)");
+         let settings = |now| {
+             let [width, height, one, zero] = [200, 100, 1, 0].map(Input::Int);
+             [width, height, Input::Double(now), one, one, zero, one, one]
+@@ -855,8 +856,13 @@ mod tests {
+         assert_eq!(send(2., &press(30., 1, true)), (5, 3));
+         assert_eq!(send(2.1, &pull(90.)), (5, 9));
+         assert_eq!(send(2.2, &release), (5, 9));
+-        assert_eq!(send(3., &press(30., 2, false)), (0, 31));
+-        assert_eq!(send(3.1, &pull(90.)), (0, 31));
++        assert_eq!(send(3., &press(30., 2, false)), (0, 10));
++        assert_eq!(send(3.1, &pull(90.)), (0, 10));
++        assert_eq!(send(3.2, &release), (0, 10));
++        assert_eq!(send(4., &press(30., 3, false)), (0, 31));
++        assert_eq!(send(4.1, &pull(50.)), (0, 31));
++        assert_eq!(send(4.2, &release), (0, 31));
++        assert_eq!(send(5., &press(30., 4, true)), (0, 31));
+         assert!(crate::free(id));
+     }
+ 
