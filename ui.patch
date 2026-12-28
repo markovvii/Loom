@@ -1,0 +1,66 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/ScrollAccessTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/ScrollAccessTests.swift
+index 670227d37..14cf5d305 100644
+--- a/Devkit/desktop/Tests/LoomDesktopTests/ScrollAccessTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/ScrollAccessTests.swift
+@@ -11,22 +11,21 @@ final class ScrollAccessTests: DesktopTextTestCase {
+     private let tall = """
+     ScrollView { VStack(spacing: 0) { Text("First").frame(width: 100, height: 40); Rect().frame(width: 100, height: 600) } }.frame(width: 200, height: 100)
+     """
++    private let wide = "ScrollView(.horizontal) { HStack(spacing: 0) { Rect().frame(width: 600, height: 50) } }.frame(width: 200, height: 100)"
+ 
+     private func bars(_ screen: Screen) -> [Access.Node] { screen.accessNodes().filter { $0.role == .scrollBar } }
+ 
+     private func offset(_ screen: Screen, horizontal: Bool = false) -> CGFloat {
+-        var found: CGFloat = -1
+-        screen.change(0) { runtime in
+-            runtime.root.forEachDescendant { if $0.kind.isScroll { found = horizontal ? $0.scrollOffset.x : $0.scrollOffset.y } }
+-            if runtime.root.kind.isScroll { found = horizontal ? runtime.root.scrollOffset.x : runtime.root.scrollOffset.y }
+-        }
+-        return found
++        screen.wakeForReading()
++        var scroll: Element?
++        screen.runtime.root.forEachDescendant { if $0.kind.isScroll { scroll = $0 } }
++        if screen.runtime.root.kind.isScroll { scroll = screen.runtime.root }
++        return (horizontal ? scroll?.scrollOffset.x : scroll?.scrollOffset.y) ?? -1
+     }
+ 
+     private func perform(_ screen: Screen, _ action: Access.Action, value: Double = .nan) throws {
+         let bar = try XCTUnwrap(bars(screen).first)
+         screen.perform(bar, action, value: value, text: "")
+-        var time = 0.0
+         for _ in 0..<4 {
+             time += 1
+             screen.frame(size, scale: 1, time: time)
+@@ -37,6 +36,10 @@ final class ScrollAccessTests: DesktopTextTestCase {
+         let screen = try open(tall)
+         let nodes = screen.accessNodes()
+         XCTAssertEqual(nodes.map(\.role), [.scrollBar, .text])
++        #if os(Linux) || os(Windows)
++        XCTAssertEqual(nodes.allSatisfy { $0.owner is RustHostedPage }, RustHostedPage.isOn)
++        XCTAssertEqual(screen.hostedPage?.holdsLists == true, RustHostedPage.isOn)
++        #endif
+         let bar = try XCTUnwrap(nodes.first)
+         XCTAssertEqual(bar.frame, CGRect(x: 0, y: 0, width: 200, height: 100))
+         XCTAssertEqual(bar.range?.value, 0)
+@@ -58,9 +61,7 @@ final class ScrollAccessTests: DesktopTextTestCase {
+     }
+ 
+     func testAStripAnnouncesItsAxis() throws {
+-        let screen = try open("""
+-        ScrollView(.horizontal) { HStack(spacing: 0) { Rect().frame(width: 600, height: 50) } }.frame(width: 200, height: 100)
+-        """)
++        let screen = try open(wide)
+         let bar = try XCTUnwrap(bars(screen).first)
+         XCTAssertTrue(bar.horizontal)
+         XCTAssertEqual(bar.jump, 176.0 / 400 * 100, accuracy: 0.0001)
+@@ -114,9 +115,7 @@ final class ScrollAccessTests: DesktopTextTestCase {
+     }
+ 
+     func testAStripTurnsSideways() throws {
+-        let screen = try open("""
+-        ScrollView(.horizontal) { HStack(spacing: 0) { Rect().frame(width: 600, height: 50) } }.frame(width: 200, height: 100)
+-        """)
++        let screen = try open(wide)
+         try perform(screen, .increment)
+         XCTAssertEqual(offset(screen, horizontal: true), 176)
+         try perform(screen, .decrement)
