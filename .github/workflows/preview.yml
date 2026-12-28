@@ -1,0 +1,75 @@
+name: Compare prebuilt GPUI ChartPreview quads and paths
+on:
+  push:
+    branches: [codex/qa28-preview-perf]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: e05e7dc45deeb6cfd47a70c6e6c54e14f8eb9815
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            build: '52225130348'
+            head: 9b692ebe2528c42508d628b2e30d10115138b800
+          - os: macos-26-intel
+            build: '52221032580'
+            head: 5fe8112124b7c1f5f0760bc0251602e3da912ca6
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      PLATFORM: ${{ matrix.os }}
+      BUILD: ${{ matrix.build }}
+      RUNNER_HEAD: ${{ matrix.head }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch existing release recorders from the pinned run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$RUNNER_HEAD"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "chart-recorders-$PLATFORM" -D "$RUNNER_TEMP/archive"
+          mkdir -p "$RUNNER_TEMP/data" "$RUNNER_TEMP/results"
+          tar -xzf "$RUNNER_TEMP/archive/chart-tools.tar.gz" -C "$RUNNER_TEMP/data"
+          test "$(cat "$RUNNER_TEMP/data/base")" = "$BASE"
+          test "$(uname -m)" = x86_64
+          cp preview.py preview.yml "$RUNNER_TEMP/results/"
+      - name: Linux capture libraries
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libasound2t64 libfontconfig1 libwayland-client0 libx11-xcb1 libxcb-randr0 libxcb-xfixes0 libxkbcommon0 libxkbcommon-x11-0 libpulse0 libpipewire-0.3-0 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift runtime for the prebuilt recorder
+        if: runner.os == 'Linux' && env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Replay identical recorded charts with both renderers
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/data:${LD_LIBRARY_PATH:-}"
+          export DYLD_LIBRARY_PATH="$RUNNER_TEMP/data:${DYLD_LIBRARY_PATH:-}"
+          uname -rm
+          python3 --version
+          swift --version
+          python3 -Bu preview.py "$RUNNER_TEMP/data" "$RUNNER_TEMP/results"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: preview-perf-${{ matrix.os }}
+          path: ${{ runner.temp }}/results
+          retention-days: 7
+          if-no-files-found: warn
