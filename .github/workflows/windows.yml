@@ -1,0 +1,68 @@
+name: Test kept clips on Windows with both checkouts using source line endings
+on:
+  push:
+    branches: [codex/qa28-grid-windows]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52221032580'
+  BUILD_HEAD: 5fe8112124b7c1f5f0760bc0251602e3da912ca6
+  ARTIFACT: '18024029108'
+  RECORDER_BASE: e05e7dc45deeb6cfd47a70c6e6c54e14f8eb9815
+  ENGINE: 4b67911f1546aa7c3bd998a2b8d66b918e9ede10
+  TZ: UTC
+  LC_ALL: C
+  PYTHONUTF8: '1'
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+jobs:
+  engines:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 40
+    steps:
+      - name: Keep source and patch line endings consistent
+        shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - name: Verify the full runtime suite and the nested clip case in Release
+        shell: bash
+        working-directory: engine
+        run: |
+          set -eu
+          git ls-files --eol rust/runtime/src/display/list.rs rust/runtime/tests/display_keeps.rs
+          git apply --index ../checks/change.patch
+          git diff --cached --check
+          rustc -Vv
+          cd rust
+          code=0
+          cargo test --offline --locked --no-fail-fast -j 4 -p loom-runtime > ../../unit.log 2>&1 || code=$?
+          grep -E 'error:|FAILED|panicked at|kept_rows_use_each_parents_clip|failed to|^failures:' ../../unit.log | cut -c1-245 | tail -15 || true
+          awk '/^test result:/ {ok+=$4;bad+=$6;skip+=$8} END{print "passed",ok,"failed",bad,"ignored",skip}' ../../unit.log
+          cargo test -j 4 --offline --locked --release -p loom-runtime --test display_keeps > ../../release.log 2>&1 || { tail -16 ../../release.log; exit 1; }
+          grep -E 'kept_rows_use_each_parents_clip|^test result:' ../../release.log
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: grid-${{ matrix.system }}
+          path: |
+            unit.log
+            release.log
+          retention-days: 7
+          if-no-files-found: warn

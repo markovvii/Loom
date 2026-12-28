@@ -1,0 +1,88 @@
+diff --git a/rust/runtime/src/display/list.rs b/rust/runtime/src/display/list.rs
+index c639ec67b..34c45f942 100644
+--- a/rust/runtime/src/display/list.rs
++++ b/rust/runtime/src/display/list.rs
+@@ -841,10 +841,29 @@ impl PageLayout {
+         let mut below = &mut into.ops[start..];
+         let mut ends = last.layers[first..end].iter().skip(1).map(|l| l.ops as usize);
+         let mut op = from;
+-        for (layer, place) in into.layers[held..].iter_mut().zip(&mut into.places[held..]) {
++        let base_clip = layer_clip(scope.clip);
++        let mut last_clipper = NIL;
++        let mut inner_clip = base_clip;
++        for (at, place) in into.places[held..].iter_mut().enumerate() {
++            let clipper = place.clipper;
++            let clip = if seen.clips && clipper != NIL && clipper as usize >= first {
++                let parent = clipper as usize - first + held;
++                debug_assert!(parent < held + at);
++                if clipper != last_clipper {
++                    let around = into.layers[parent];
++                    inner_clip = layer_clip(crossing(around.clip, around.frame));
++                    last_clipper = clipper;
++                }
++                place.clipper = parent as u32;
++                inner_clip
++            } else {
++                place.clipper = scope.clipper;
++                base_clip
++            };
++            let layer = &mut into.layers[held + at];
+             place.at = [place.at[0] + by[0], place.at[1] + by[1]];
+             let [x, y] = along(place.at, above);
+-            (layer.frame.x, layer.frame.y, layer.clip) = (x, y, layer_clip(scope.clip));
++            (layer.frame.x, layer.frame.y, layer.clip) = (x, y, clip);
+             layer.ops = (op - from + start) as u32;
+             if into.renumbered {
+                 layer.instance = self.instance_of(layer.element);
+@@ -857,21 +876,6 @@ impl PageLayout {
+                 self.inset_ops(layer.element, [x, y], own);
+             }
+         }
+-        if seen.clips {
+-            for at in held..into.layers.len() {
+-                let clipper = into.places[at].clipper;
+-                if clipper == NIL || (clipper as usize) < first {
+-                    into.places[at].clipper = scope.clipper;
+-                } else {
+-                    let clipper = clipper as usize - first + held;
+-                    let around = into.layers[clipper];
+-                    into.places[at].clipper = clipper as u32;
+-                    into.layers[at].clip = layer_clip(crossing(around.clip, around.frame));
+-                }
+-            }
+-        } else if scope.clipper != NIL {
+-            into.places[held..].iter_mut().for_each(|place| place.clipper = scope.clipper);
+-        }
+         into.clips += usize::from(seen.clips);
+         for at in 0..2 {
+             into.uneven[at] += usize::from(!seen.even[at]);
+diff --git a/rust/runtime/tests/display_keeps.rs b/rust/runtime/tests/display_keeps.rs
+index d57ccc279..aea020202 100644
+--- a/rust/runtime/tests/display_keeps.rs
++++ b/rust/runtime/tests/display_keeps.rs
+@@ -631,6 +631,25 @@ fn a_header_that_sticks_is_drawn_once_and_at_its_place_while_rows_are_kept() {
+     assert!(held > 400 && stuck[0] > 100 && stuck[1] > 20, "{held} {stuck:?}");
+ }
+ 
++#[test]
++fn kept_rows_use_each_parents_clip_when_the_visible_rows_change() {
++    let bytes = page(include_str!("fixtures/strip-motion.txt"));
++    let (mut kept, mut anew) = (Shown::open(&bytes), Shown::open(&bytes));
++    let bits = |layer: &DisplayLayer| {
++        let c = layer.clip;
++        [c.x, c.y, c.width, c.height].map(f64::to_bits)
++    };
++    for action in [Act::Do("add"), Act::Wheel(0, 12.25), Act::Wheel(0, 50.3), Act::Wheel(0, -52.3)] {
++        anew.display = Display::default();
++        for shown in [&mut kept, &mut anew] {
++            shown.act(action);
++            shown.show();
++        }
++        assert!(kept.display.layers.iter().map(bits).eq(anew.display.layers.iter().map(bits)), "{action:?}");
++    }
++    assert!(kept.display.kept_layers() > 0);
++}
++
+ #[test]
+ fn changes_inside_a_clipped_container_invalidate_kept_display_layers() {
+     let bytes = page(include_str!("fixtures/clipped-branch.txt"));
