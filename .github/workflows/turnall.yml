@@ -1,0 +1,83 @@
+name: Separate the existing glass failure from the line limit change
+on:
+  push:
+    branches: [codex/qa28-spoilers-baseline]
+permissions:
+  contents: read
+env:
+  REF: 917a777af8492477bbd9d0c7ba325dee18d3d526
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  frame:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Confirm the extra timer on the original runtime
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          cargo --version
+          rc=0
+          cargo test --offline --locked --manifest-path rust/Cargo.toml -p loom-render --test runtime a_background_lies_under_real_glass_and_over_a_flat_panel > untouched.log 2>&1 || rc=$?
+          tail -20 untouched.log
+          test "$rc" = 101
+          grep -F 'test a_background_lies_under_real_glass_and_over_a_flat_panel ... FAILED' untouched.log
+          git apply --check ../checks/test.patch ../checks/schedule.patch
+          git apply ../checks/test.patch
+          cd rust
+          rc=0
+          cargo test --offline --locked -p loom-render --test spoilers > ../baseline.log 2>&1 || rc=$?
+          tail -32 ../baseline.log
+          test "$rc" = 101
+          grep -F 'test words_beyond_the_last_line_ask_for_no_frame ... FAILED' ../baseline.log
+          grep -F '8 passed; 1 failed' ../baseline.log
+      - name: Run the same wake checks with the patch in debug and release
+        working-directory: engine
+        run: |
+          git apply ../checks/schedule.patch
+          git diff --check
+          git diff --stat
+          git diff |bash scripts/unsafe-diff.sh -
+          cd rust
+          cargo test --offline --locked -p loom-render --test spoilers
+          cargo test --offline --locked -p loom-render --test spoilers --release
+      - name: Full renderer and runtime tests on the same revision
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          rc=0
+          cargo test --locked --offline -p loom-render --test runtime a_background_lies_under_real_glass_and_over_a_flat_panel > ../changed.log 2>&1 || rc=$?
+          tail -20 ../changed.log
+          test "$rc" = 101
+          grep -F 'test a_background_lies_under_real_glass_and_over_a_flat_panel ... FAILED' ../changed.log
+          sed -n '/panicked at/,+2p' ../untouched.log |tail -2 > left.txt
+          sed -n '/panicked at/,+2p' ../changed.log |tail -2 > right.txt
+          test -s left.txt
+          cmp left.txt right.txt
+          cargo test --locked --offline -p loom-runtime -p loom-render --no-fail-fast --quiet -- --skip a_background_lies_under_real_glass_and_over_a_flat_panel
