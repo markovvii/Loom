@@ -1,0 +1,140 @@
+diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
+index c0e1e2314..a153608c9 100644
+--- a/rust/runtime/src/display/scene.rs
++++ b/rust/runtime/src/display/scene.rs
+@@ -4398,7 +4398,9 @@ impl PageLayout {
+         }
+         if kind == Kind::Text && self.dusts_words(e) {
+             pen.into.breaks += 1;
+-            pen.dusts();
++            if !self.words_past_last_line(e) {
++                pen.dusts();
++            }
+         }
+         match self.content_op(e, kind, paint, frame, ink, grid) {
+             Some(Op::Text { frame, color, align }) if let Some(letters) = self.movers.letters(e) => {
+diff --git a/rust/runtime/src/layout/page.rs b/rust/runtime/src/layout/page.rs
+index 3444cce46..8a785cf7a 100644
+--- a/rust/runtime/src/layout/page.rs
++++ b/rust/runtime/src/layout/page.rs
+@@ -140,6 +140,8 @@ pub(super) mod side {
+     pub(super) const REFRESHED: u16 = 1 << 10;
+     pub(super) const CHART: u16 = 1 << 11;
+     pub(super) const HIDDEN_WORDS: u16 = 1 << 12;
++    pub(super) const PAST_LAST_LINE: u16 = 1 << 13;
++    pub(super) const WORDS: u16 = HIDDEN_WORDS | PAST_LAST_LINE;
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -965,23 +967,68 @@ fn plain_text_into(values: Values<'_>, value: Value, out: &mut String) -> Result
+     Ok(())
+ }
+ 
+-fn hides_words(values: Values<'_>, props: &[EvaluatedProperty]) -> Result<bool> {
+-    fn hides(values: Values<'_>, spans: Value) -> Result<bool> {
+-        Ok(crate::builtins::spans::rich::flags(values, spans)?[1])
+-    }
+-    if let Some(spans) = last(props, &[SPANS])
+-        && hides(values, spans)?
++fn spoiler_line_limit(values: Values<'_>, props: &[EvaluatedProperty]) -> Result<usize> {
++    let lines = last(props, &[LINE_LIMIT]).and_then(|n| values.double(n)).unwrap_or_default() as usize;
++    if lines > 0
++        && matches!(last(props, &[super::style::key::TRUNCATION]), Some(Value::String(id))
++            if matches!(values.string(id)?, "head" | "start" | "middle"))
+     {
+-        return Ok(true);
++        return Ok(0);
+     }
+-    let Some(style) = last(props, &[MARKDOWN]) else {
+-        return Ok(false);
++    Ok(lines)
++}
++
++fn hidden_words(values: Values<'_>, props: &[EvaluatedProperty]) -> Result<u16> {
++    let flags = |v: Values<'_>, spans| -> Result<u16> {
++        let spoiler = |item| v.truth(v.lookup(item, "spoiler")?);
++        let object = |item| -> Result<bool> {
++            Ok(v.lookup(item, "image")? != Value::Null || v.lookup(item, "emoji")? != Value::Null)
++        };
++        match spans {
++            Value::List(items) => {
++                let items = v.list(items)?;
++                for (i, &item) in items.iter().take(MAX_SPANS).enumerate() {
++                    if !spoiler(item)? {
++                        continue;
++                    }
++                    let mut lines = spoiler_line_limit(values, props)?;
++                    if lines == 0 { return Ok(side::HIDDEN_WORDS) }
++                    for &part in &items[..i] {
++                        if object(part)? { break }
++                        lines -= span_text(v, part)?.matches('\n').take(lines).count();
++                        if lines == 0 { return Ok(side::WORDS) }
++                    }
++                    return Ok(side::HIDDEN_WORDS);
++                }
++                Ok(0)
++            }
++            Value::Spans(id) if crate::builtins::spans::rich::flags(v, spans)?[1] => {
++                let lines = spoiler_line_limit(values, props)?;
++                if lines == 0 { return Ok(side::HIDDEN_WORDS) }
++                let rich = v.spans(id)?;
++                let text = v.string(rich.text)?;
++                let Some((at, _)) = text.match_indices('\n').nth(lines - 1) else { return Ok(side::HIDDEN_WORDS) };
++                let end = crate::builtins::text::utf16_count(&text[..at]) as u32;
++                for run in rich.runs {
++                    if run.location <= end && (spoiler(run.attributes)? || object(run.attributes)?) {
++                        return Ok(side::HIDDEN_WORDS);
++                    }
++                }
++                Ok(side::WORDS)
++            }
++            _ => Ok(0),
++        }
+     };
++    let raw = flags(values, last(props, &[SPANS]).unwrap_or(Value::Null))?;
++    let Some(style) = last(props, &[MARKDOWN]) else { return Ok(raw) };
++    if raw == side::HIDDEN_WORDS || matches!(style, Value::Null | Value::Bool(false)) {
++        return Ok(raw);
++    }
+     let (text, spans) = content(values, Kind::Text, props)?;
+-    if !text.contains("||") {
+-        return Ok(false);
++    if raw == 0 && !text.contains("||") {
++        return Ok(0);
+     }
+-    values.with_markdown_runs(style, text, spans, |_, spans, values| hides(values, spans))?
++    values.with_markdown_runs(style, text, spans, |_, spans, values| flags(values, spans))?
+ }
+ 
+ fn last(props: &[EvaluatedProperty], keys: &[u16]) -> Option<Value> {
+@@ -1150,6 +1197,10 @@ impl PageLayout {
+         !self.native_loops && self.bound[e as usize].side & side::HIDDEN_WORDS != 0 && self.uncovered(e) < 1.
+     }
+ 
++    pub(crate) fn words_past_last_line(&self, e: u32) -> bool {
++        self.bound[e as usize].side & side::PAST_LAST_LINE != 0
++    }
++
+     pub fn indents_from_right(&self, e: u32) -> bool {
+         self.layout.tree.n(e).has(bit::RTL) && !self.paint(e).natural
+     }
+@@ -2115,8 +2166,8 @@ impl PageLayout {
+             self.entrances.name(e, last(props, &[ID]).map(|id| session.values().text(id)).transpose()?.as_deref().unwrap_or(""));
+             side |= side::ENTRANCE;
+         }
+-        if kind == Kind::Text && hides_words(session.values(), props)? != (side & side::HIDDEN_WORDS != 0) {
+-            side ^= side::HIDDEN_WORDS;
++        if kind == Kind::Text {
++            side = (side & !side::WORDS) | hidden_words(session.values(), props)?;
+         }
+         if kind == Kind::PieChart && !self.native_loops {
+             self.counters.update(e, next.effects.as_ref().and_then(|fx| fx.pie()).map_or("", |pie| &pie.text));
+@@ -2258,7 +2309,7 @@ impl PageLayout {
+             self.poses.insert(e, next_pose)
+         };
+         let turned = std::mem::replace(&mut self.bound[e as usize].side, side) ^ side;
+-        let mut spreads = turned & side::HIDDEN_WORDS != 0 || old != (!pose_still).then_some(next_pose);
++        let mut spreads = turned & side::WORDS != 0 || old != (!pose_still).then_some(next_pose);
+         spreads |= match next.effects {
+             Some(effects)
+                 if self
