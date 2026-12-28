@@ -1,0 +1,88 @@
+name: Build independent Swift and Rust recorders for bar chart previews
+on:
+  push:
+    branches: [codex/qa28-bar-recorders]
+permissions:
+  contents: read
+env:
+  BASE: f0a3c85c164ff38917ae6817cc2b88c70731ea52
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: engine
+          persist-credentials: false
+      - name: System build tools
+        run: |
+          set -eu
+          uname -rm
+          df -h .
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            sudo apt-get -q update
+            sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev fonts-dejavu-core xvfb xauth libvulkan1 mesa-vulkan-drivers
+            if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+          else
+            xcodebuild -version
+            xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          fi
+          rustup default stable
+          rustc --version
+      - name: Swift toolchain
+        if: runner.os == 'Linux' && env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Release bridge on the parent
+        working-directory: engine
+        run: |
+          swift --version
+          bash ../checks/step.sh bridge
+      - name: Build the capture-enabled window library
+        working-directory: engine
+        run: bash ../checks/step.sh window
+      - name: Build the reference Swift recorder with image capture
+        working-directory: engine
+        run: bash ../checks/step.sh recorder
+      - name: Original Rust renderer
+        working-directory: engine
+        run: bash ../checks/step.sh before
+      - name: Same Rust renderer with only the preview change
+        working-directory: engine
+        run: bash ../checks/step.sh after
+      - name: Pack both renderers with the reference executable
+        working-directory: engine
+        run: bash ../checks/step.sh pack
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chart-recorders-${{ matrix.os }}
+          path: ${{ runner.temp }}/chart-tools.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+      - name: Stock clock and pie chart controls
+        working-directory: engine
+        run: bash ../checks/step.sh probe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: chart-log-${{ matrix.os }}
+          path: ${{ runner.temp }}/chartlogs
+          retention-days: 2
