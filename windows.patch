@@ -1,0 +1,583 @@
+diff --git a/Sources/LoomUI/Renderer/RustKeys.swift b/Sources/LoomUI/Renderer/RustKeys.swift
+index f7e511ef9..798269712 100644
+--- a/Sources/LoomUI/Renderer/RustKeys.swift
++++ b/Sources/LoomUI/Renderer/RustKeys.swift
+@@ -12,8 +12,9 @@ extension Screen {
+     static var rustTypist: Screen? { rustTypingScreen.flatMap { $0.drawsRustPage && $0.hostedPage != nil ? $0 : nil } }
+ 
+     func publishRustField() {
+-        guard Self.rustTypist === self else { return }
+-        guard case (var answer, let size)? = askRustField([]) else { Self.rustField.identity = nil; return RenderWindows.current.publish(RenderedField(session: 0)) }
++        guard Self.rustTypist === self else { rustDragWindow = nil; return }
++        guard case (var answer, let size)? = askRustField([], checkingDrag: rustDragWindow != nil) else { rustDragWindow = nil; Self.rustField.identity = nil; return RenderWindows.current.publish(RenderedField(session: 0)) }
++        if rustDragWindow != nil, answer.byte() != 1 { rustDragWindow = nil }
+         guard let identity = answer.integer(8) else { return }
+         (Self.typesEntry, Self.typesCode) = (size == 44, size == 48)
+         let session = identity == Self.rustField.identity ? Self.rustField.shown.session : Self.rustField.shown.session - 1
+@@ -31,8 +32,8 @@ extension Screen {
+         trace(field, undo: undo)
+     }
+ 
+-    private func askRustField(_ question: [Value]) -> (reader: LoomRustReader, size: Int)? {
+-        hostedPage?.send([[.int(17)] + question], at: .zero, modifiers: 0).map { (LoomRustReader($0, start: 4), $0.count) }
++    private func askRustField(_ question: [Value], checkingDrag: Bool = false) -> (reader: LoomRustReader, size: Int)? {
++        hostedPage?.send([[.int(17)] + (checkingDrag ? [.string("drag")] : question)], at: .zero, modifiers: 0).map { (LoomRustReader($0, start: 4), $0.count - (checkingDrag ? 1 : 0)) }
+     }
+ 
+     static func rustCaret(_ session: UInt32, _ range: Range<Int>) -> CGRect? {
+@@ -200,6 +201,7 @@ extension Screen {
+     func receiveRust(_ data: [UInt8], at offset: Int) -> Bool {
+         var answer = LoomRustReader(data, start: offset)
+         guard let flags = answer.byte() else { return false }
++        rustDragWindow = nil
+         if flags & 2 != 0, let text = answer.text() { _ = Self.copyVisible(text) }
+         if flags & 4 != 0, let slot = answer.count(), let text = answer.text() { _ = runtime.set(slot: slot, .string(text)) }
+         var kept: (name: String, text: String)?
+diff --git a/Sources/LoomUI/Renderer/Screen.swift b/Sources/LoomUI/Renderer/Screen.swift
+index 91e7afe4d..daca0ca15 100644
+--- a/Sources/LoomUI/Renderer/Screen.swift
++++ b/Sources/LoomUI/Renderer/Screen.swift
+@@ -28,6 +28,9 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+     private var hoverChecked = -1
+     public private(set) var drawsRustPage = false
+     static weak var placingRustPage, rustTypingScreen: Screen?
++    weak var rustDragWindow: LoomRenderWindow? {
++        didSet { if let oldValue, oldValue !== rustDragWindow { oldValue.perform { oldValue.dragText("") } } }
++    }
+     static var rustResourceOwner: Screen? {
+         guard let root = placingRustPage ?? RenderWindows.current.screen else { return nil }
+         let child = loom_host_page_image_child()
+@@ -41,6 +44,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+     var rustPageNow: Double { rustPageTime.map { $0.shown + clock.uptime() - $0.at } ?? clock.now }
+ 
+     private func fallback(_ reason: String) -> Bool {
++        rustDragWindow = nil
+         if let hostedPage {
+             if hostedPage.scrolls.isEmpty, !hostedPage.isSwiping { runtime.restoreDeferredFlush() } else { hostedPage.wake { relayout() } }
+             hostedPage.endSwipes()
+@@ -108,12 +112,17 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+ 
+     @discardableResult
+     func hostedPointer(_ events: [[Value]], at p: CGPoint, modifiers: UInt32) -> Bool {
+-        if rustHoldsRow, runtime.hasPendingChanges { hostedPage?.follow(runtime) }
++        if rustHoldsRow || rustDragWindow != nil || events.first?.first == .int(6) && Self.rustTypist === self, runtime.hasPendingChanges { hostedPage?.follow(runtime) }
+         guard drawsRustPage, !swipePress, let data = hostedPage?.send(events, at: p, modifiers: modifiers), data.count > 9 else { return false }
+         let end = 9 + 5 * (0..<4).reduce(0) { $0 | Int(data[5 + $1]) << (8 * $1) }
+         guard end < data.count else { return false }
+         redraw()
+-        return data[end] == 2 && receiveRust(data, at: end + 1)
++        guard data[end] == 3 else { return data[end] == 2 && receiveRust(data, at: end + 1) }
++        var offer = LoomRustReader(data, start: end + 1)
++        guard let text = offer.text(), !text.isEmpty else { rustDragWindow = nil; publishRustField(); return false }
++        rustDragWindow = RenderWindows.current
++        RenderWindows.current.dragText(text)
++        return false
+     }
+ 
+     private func followCursor(_ p: CGPoint) {
+@@ -1680,16 +1689,26 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+     func cancelTextDrag() -> Bool {
+         var cancelled = false
+         for child in nested.values where child.cancelTextDrag() { cancelled = true }
++        #if os(Linux) || os(Windows)
++        if rustDragWindow != nil {
++            if Self.rustTypist === self { rustKey("escape", modifiers: 0, window: nil) }
++            rustDragWindow = nil
++            return true
++        }
++        #endif
+         guard let drag = painter.textDrag else { return cancelled }
+         painter.textDrag = nil
+-        drag.end()
++        drag.cancelScroll()
+         guard drag.isActive else { return cancelled }
++        RenderWindows.current.dragText("")
+         loom_host_redraw()
+         return true
+     }
+ 
+     private func lift(_ drag: TextDrag, at p: CGPoint) -> Bool {
+-        guard drag.lift(at: p) else { return false }
++        guard hypot(p.x - drag.pointer.x, p.y - drag.pointer.y) >= LoomTextDrop.threshold else { return false }
++        drag.isActive = true
++        RenderWindows.current.dragText(drag.text)
+         cancelLongPress()
+         endPress()
+         (painter.pressed, painter.leftPress, pressedLink, pointerPress) = (nil, nil, nil, nil)
+@@ -1736,19 +1755,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         drag.aim(at: found.target.spot, in: found.target.field)
+     }
+ 
+-    private func drop(_ drag: TextDrag, at p: CGPoint, modifiers: UInt32) {
+-        aim(drag, at: p, modifiers: modifiers, scrolls: false)
+-        cancelTextDrag()
+-        guard let target = drag.target, drag.isCurrent(with: painter.field) else { return }
+-        _ = dropText(drag.text, into: target, moving: drag.moved(in: target.field))
+-    }
+-
+-    private func click(_ drag: TextDrag) {
+-        cancelTextDrag()
+-        guard drag.isCurrent(with: painter.field) else { return }
+-        let field = drag.source
+-        field.place(drag.pressed)
+-        field.since = clock.now
++    private func finishFieldPress(_ field: Field) {
+         if field.element?.kind == .tokenField { reveal(field) }
+         publish()
+         onFieldSync?(field, true)
+@@ -2039,9 +2046,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+                     field.place(spot(e, field, p), extending: modifiers & 1 != 0)
+                     field.since = clock.now
+                 }
+-                if e.kind == .tokenField { reveal(field) }
+-                publish()
+-                onFieldSync?(field, true)
++                finishFieldPress(field)
+             }
+             return
+         }
+@@ -2153,12 +2158,20 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         cancelLongPress()
+         if button == 0 { pressEnd(at: p) }
+         if button == 0, let drag = painter.textDrag {
+-            guard !drag.isActive else {
+-                drop(drag, at: p, modifiers: modifiers)
++            if drag.isActive { aim(drag, at: p, modifiers: modifiers, scrolls: false) }
++            cancelTextDrag()
++            if drag.isActive {
++                if let target = drag.target, drag.isCurrent(with: painter.field) {
++                    _ = dropText(drag.text, into: target, moving: drag.moved(in: target.field))
++                }
+                 (selecting, selectingText) = (false, false)
+                 return hover(p)
+             }
+-            click(drag)
++            if let field = painter.field, drag.isCurrent(with: field) {
++                field.place(drag.pressed)
++                field.since = clock.now
++                finishFieldPress(field)
++            }
+         }
+         if button == 0, painter.tabs?.release(at: p) == true { return loom_host_redraw() }
+         if button == 0, releaseBody(at: p) {
+diff --git a/Sources/LoomUI/Renderer/TextDrag.swift b/Sources/LoomUI/Renderer/TextDrag.swift
+index 6fdbc0898..6f10571a0 100644
+--- a/Sources/LoomUI/Renderer/TextDrag.swift
++++ b/Sources/LoomUI/Renderer/TextDrag.swift
+@@ -10,9 +10,8 @@ final class TextDrag {
+     let pressed: FieldSpot
+     let text: String
+     let label: String
+-    let start: CGPoint
+     private let edit: LoomTextEdit
+-    private(set) var isActive = false
++    var isActive = false
+     private(set) var pointer: CGPoint
+     private var offer = LoomTextDropOffer()
+     private var isOverItself = false
+@@ -21,7 +20,7 @@ final class TextDrag {
+ 
+     init(_ source: Field, _ pressed: FieldSpot, from start: CGPoint) {
+         (self.source, self.pressed, edit, text) = (source, pressed, source.edit, source.edit.selected)
+-        (self.start, pointer) = (start, start)
++        pointer = start
+         let line = LoomSingleLine.flattened(text)
+         label = line.count > Self.labelLength ? line.prefix(Self.labelLength) + "\u{2026}" : line
+     }
+@@ -35,27 +34,13 @@ final class TextDrag {
+         source === focused && source.edit == edit
+     }
+ 
+-    func lift(at p: CGPoint) -> Bool {
+-        if !isActive {
+-            isActive = hypot(p.x - start.x, p.y - start.y) >= LoomTextDrop.threshold
+-            if isActive { RenderWindows.current.dragText(text) }
+-        }
+-        return isActive
+-    }
+-
+-    func end() {
+-        cancelScroll()
+-        if isActive { RenderWindows.current.dragText("") }
+-    }
+-
+     func leave(at p: CGPoint, modifiers: LoomModifierFlags) {
+         cancelScroll()
+         (pointer, offer, isOverItself, target) = (p, LoomTextDropOffer(local: modifiers), false, nil)
+     }
+ 
+     func aim(at spot: FieldSpot, in field: Field) {
+-        let dragged = edit.selection
+-        isOverItself = field === source && LoomTextDrop.isInside(spot.offset, dragged: NSRange(location: dragged.lowerBound, length: dragged.count))
++        isOverItself = field === source && LoomTextDrop.isInside(spot.offset, dragged: NSRange(edit.selection))
+         target = isOverItself ? nil : (field, spot)
+     }
+ 
+diff --git a/rust/bridge/PAGE.md b/rust/bridge/PAGE.md
+index 85f8cc534..3e316eade 100644
+--- a/rust/bridge/PAGE.md
++++ b/rust/bridge/PAGE.md
+@@ -71,7 +71,7 @@ A host whose wheel events have no phases sends one precise wheel event with phas
+ 
+ A focused token field answers left, right, backspace and return itself while its caret stands before the text: it chooses and removes tokens and marks the key as consumed. Send these keys without modifiers only. Presses on its tokens need the width of their titles, which hosts of this packet do not give yet.
+ 
+-Optional points are [x, y] or null. LPU1 is followed by a byte indicating an explicit Consumed change, then a counted list of (u8 kind, u32 instance) changes for focus, pressed appearance, hover color and hover content (0 through 3). The absent instance is u32::MAX. Pressed appearance names the view that is held. The page shrinks and dims it by itself, so a host draws nothing for it. The comparison host can receive one LPT1 selection record here. Any remaining bytes after the changes and optional selection are the LPF1 for this event, with its effects. Read each effect once. A purely visual control change can occur without a new LPF1.
++Optional points are [x, y] or null. LPU1 is followed by a byte indicating an explicit Consumed change, then a counted list of (u8 kind, u32 instance) changes for focus, pressed appearance, hover color and hover content (0 through 3). The absent instance is u32::MAX. Pressed appearance names the view that is held. The page shrinks and dims it by itself, so a host draws nothing for it. After the changes a field drop has byte 2 and its typing reply without the LPU1 header. A change to the outgoing text instead has byte 3 and a counted UTF-8 string: offer this selection for copying outside the window, or withdraw it if empty. A typing reply also ends the offer. While a drag is active the host can request [17, "drag"] instead of [17]. This inserts one byte just after LPU1 in the usual field reply. A 1 keeps the offer. A 0 or a missing reply withdraws it. The comparison host can receive one LPT1 selection record here. Any remaining bytes after the changes and optional selection are the LPF1 for this event, with its effects. Read each effect once. A purely visual control change can occur without a new LPF1.
+ 
+ Only the comparison host in src/border/page_tests/selection.rs supplies glyphs on request 10. A host that declines it keeps the original LPU1 layout. Desktop windows do not consume this extension. LPT1 is present while a selection exists, including a caret. It contains a copy string, u32 instance, two u32 UTF-16 offsets (start inclusive, end exclusive), the selected string and a u32 rectangle count. Each rectangle is four binary64 values (x, y, width, height) in element-local points. Strings have a u32 UTF-8 byte count. The copy string is empty except on Control+C or Command+C. Shift, Control and Command use bits 17, 18 and 20.
+ 
+diff --git a/rust/bridge/src/page.rs b/rust/bridge/src/page.rs
+index 1cf6c8521..acef11c19 100644
+--- a/rust/bridge/src/page.rs
++++ b/rust/bridge/src/page.rs
+@@ -55,6 +55,7 @@ struct ScrollPlaces {
+ struct LivePage {
+     audio: audio::Audio,
+     selection: Option<selection::Selection>,
++    drag_revision: Option<u64>,
+     scene_keys: [scene_keys::Keys; 2],
+     scrolls: ScrollPlaces,
+     moves: list_moves::Moves,
+@@ -1123,6 +1124,7 @@ fn configured(
+                     Box::new(LivePage {
+                         audio: audio::Audio::default(),
+                         selection: None,
++                        drag_revision: None,
+                         scene_keys: Default::default(),
+                         scrolls: ScrollPlaces::default(),
+                         moves: Default::default(),
+@@ -1324,6 +1326,7 @@ pub(crate) fn open_hosted(
+                 Some(page.map(|page| Box::new(LivePage {
+                     audio: audio::Audio::default(),
+                     selection: None,
++                    drag_revision: None,
+                     scene_keys: Default::default(),
+                     scrolls: ScrollPlaces::default(),
+                     moves: Default::default(),
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index c0406c707..532577125 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -115,8 +115,16 @@ fn typed(v: Input<'_>) -> Option<Typed<'_>> {
+ }
+ 
+ fn field(live: &mut super::LivePage, question: &[Input<'_>]) -> Option<Vec<u8>> {
+-    let identity = live.page.focused_identity()?;
+     let mut w = frame::Writer(b"LPU1".to_vec());
++    let question = if let [Input::Text("drag")] = question {
++        let offered = live.page.offered_drag().is_some();
++        if !offered { live.drag_revision = None; }
++        w.byte(u8::from(offered))?;
++        &[][..]
++    } else {
++        question
++    };
++    let identity = live.page.focused_identity()?;
+     let offset = match question {
+         &[start, _] => Some(integer(start)?),
+         _ => None,
+@@ -264,7 +272,7 @@ fn type_into(live: &mut super::LivePage, input: Typed<'_>, surface: Surface) ->
+         }
+     }
+     w.count(0)?;
+-    if prior != live.page.snapshot().ok()?.revision {
++    if prior != live.page.revision().ok()? {
+         live.page.ensure_display().ok()?;
+         w.put(&frame::encode(live.page.snapshot().ok()?)?)?;
+     }
+@@ -465,6 +473,7 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer
+                 live.page.set_loop_pause(pause);
+                 live.metrics.install(updates, reset, total);
+                 let answer = type_into(live, input, surface);
++                live.drag_revision = None;
+                 if answer.is_none() {
+                     *guard = None;
+                 }
+@@ -502,7 +511,7 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer
+             }
+             let updates = Measurements::new(*measurements)?;
+             let live = guard.as_mut()?;
+-            let prior = live.page.snapshot().ok()?.revision;
++            let prior = live.page.revision().ok()?;
+             let reset = surface.resources != live.surface.resources;
+             let total = live.metrics.size_with(&updates, reset)?;
+             live.library.replace(library::Replies::read(replies)?)?;
+@@ -518,7 +527,7 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer
+             let mut consumed = false;
+             let mut changed = false;
+             let mut can_retry_hover = matches!(events.as_slice(), [TimedInput { event: Control::Hover { content_changed: true, .. }, .. }]);
+-            loop {
++            let revision = loop {
+                 let result = live.page.step_inputs(&[], &events, surface, &mut live.metrics, |_, local, _| {
+                     Tap { local: local.unwrap_or_default(), window, modifiers }
+                 });
+@@ -549,11 +558,12 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer
+                     _ => None,
+                 }));
+                 if !can_retry_hover || !changes.contains(&Change::SearchHoverAgain) {
+-                    break;
++                    break snap.revision;
+                 }
+                 can_retry_hover = false;
+-            }
+-            let mut w = frame::Writer(b"LPU1".to_vec());
++            };
++            let mut w = frame::Writer(Vec::with_capacity(10 + 5 * looks.len()));
++            w.put(b"LPU1")?;
+             w.byte(consumed as u8)?;
+             w.count(looks.len())?;
+             for (tag, instance) in looks {
+@@ -561,8 +571,16 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer
+                 w.u32(instance.unwrap_or(u32::MAX))?;
+             }
+             if let Some(answer) = moved {
++                live.drag_revision = None;
+                 w.byte(2)?;
+                 w.put(&answer[4..])?;
++            } else if live.drag_revision != Some(revision) || live.page.typing().is_none_or(|field| field.active_drag().is_none()) {
++                let offer = live.page.offered_drag();
++                if live.drag_revision.is_some() != offer.is_some() {
++                    w.byte(3)?;
++                    w.string(offer.map_or("", |drag| drag.text()))?;
++                }
++                live.drag_revision = offer.map(|_| revision);
+             }
+             live.select_text(&events, modifiers, &mut w)?;
+             if changed && live.metrics.hosted.is_some() {
+@@ -1877,9 +1895,99 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+         });
+     }
+ 
++    fn press_word(id: u64) {
++        use loom_runtime::controls::{caret_places::{CaretPlaces, Letter}, typing::Row};
++        type_field(id, Typed::Focus(Some(0), None));
++        type_field(id, Typed::Select([0, 5]));
++        let handle = find::<PageHandle>(id).unwrap();
++        let mut guard = handle.lock().unwrap();
++        let live = guard.as_mut().unwrap();
++        let area = Frame { x: 0., y: 0., width: 200., height: 50. };
++        let letters = [Letter { start: 0, end: 5, leading: 0., trailing: 50., rtl: false }];
++        let row = Row { units: 0..5, y: 0., height: 50., right_to_left: false, places: CaretPlaces::new(&letters, false, false) };
++        let press = Press { point: Point { x: 10., y: 25. }, clicks: 1, extends: false };
++        let field = live.page.typing().unwrap();
++        assert!(field.hold_selection(press, 1, &Rows { rows: vec![row], area }));
++    }
++
++    #[test]
++    fn an_outgoing_word_is_offered_once_and_withdrawn_on_cancellation() {
++        use Input::{Int, List};
++        let id = open(r#"
++            state hidden = false
++            state word = "alpha beta"
++            TextField("Word", text: $word).secure(hidden).frame(width: 200, height: 50)
++        "#);
++        press_word(id);
++        let send = |events: &[Input<'_>]| {
++            let surface = [200, 100, 1, 1, 1, 0, 1, 1].map(Int);
++            let packet = [List(&surface), List(&[]), List(&[Int(0); 3]), List(events)];
++            let answer = dispatch(id, Some(&[b"LPI1", &written(&packet)[..]].concat()));
++            assert_eq!(answer.state, crate::DONE);
++            let bytes = find::<Vec<u8>>(answer.id).unwrap();
++            let mut data = &bytes.strip_prefix(b"LPU1").unwrap()[1..];
++            let looks = count(&mut data);
++            data = &data[5 * looks..];
++            assert!(crate::free(answer.id));
++            data.strip_prefix(&[3]).map(|mut offer| text(&mut offer))
++        };
++        let check_field = |active| {
++            let handle = find::<PageHandle>(id).unwrap();
++            let mut guard = handle.lock().unwrap();
++            let live = guard.as_mut().unwrap();
++            let reply = field(live, &[Input::Text("drag")]).unwrap();
++            assert_eq!(reply[4], u8::from(active));
++            assert_eq!(&reply[5..], &field(live, &[]).unwrap()[4..]);
++        };
++        install_field_host();
++        let moved = |x| [Int(6), Int(x), Int(25), Int(3)];
++        assert_eq!(send(&[List(&moved(12))]), None);
++        assert_eq!(send(&[List(&moved(13))]).as_deref(), Some("alpha"));
++        check_field(true);
++        assert_eq!(send(&[List(&moved(15))]), None);
++        assert_eq!(send(&[List(&[Int(7)])]).as_deref(), Some(""));
++        check_field(false);
++        press_word(id);
++        assert_eq!(send(&[List(&moved(20)), List(&[Int(7)])]), None);
++        press_word(id);
++        assert_eq!(send(&[List(&moved(20))]).as_deref(), Some("alpha"));
++        update_first_slot(id, Input::Bool(true));
++        assert_eq!(send(&[List(&moved(21))]).as_deref(), Some(""));
++        assert_eq!(send(&[List(&moved(22))]), None);
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn a_replaced_selection_cannot_land_in_another_field() {
++        let id = open(r#"
++            state first = "alpha beta"
++            state second = ""
++            VStack(spacing: 0) {
++                TextField("First", text: $first).frame(width: 200, height: 50)
++                TextField("Second", text: $second).frame(width: 200, height: 50)
++            }
++        "#);
++        press_word(id);
++        let point = Point { x: 10., y: 75. };
++        {
++            let handle = find::<PageHandle>(id).unwrap();
++            let mut guard = handle.lock().unwrap();
++            let live = guard.as_mut().unwrap();
++            assert!(live.page.typing().unwrap().lift_text(point));
++        }
++        update_first_slot(id, Input::Text("another line"));
++        type_field(id, Typed::Drop { point, offset: None, flags: 0 });
++        crate::with_page_snapshot(id, |s| {
++            let values = s.session.values();
++            assert_eq!(values.text(s.session.state()[0]).unwrap(), "another line");
++            assert_eq!(values.text(s.session.state()[1]).unwrap(), "");
++        }).unwrap();
++        assert!(crate::free(id));
++    }
++
+     #[test]
+     fn dragging_a_word_to_another_field_copies_it_and_transfers_focus() {
+-        use loom_runtime::controls::{caret_places::{CaretPlaces, Letter}, keyboard::COMMAND, typing::Row};
++        use loom_runtime::controls::keyboard::COMMAND;
+         let id = open(r#"
+             state first = "alpha beta"
+             state second = ""
+@@ -1888,18 +1996,12 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
+                 TextField("Second", text: $second).limit(3).frame(width: 200, height: 50)
+             }
+         "#);
+-        type_field(id, Typed::Focus(Some(0), None));
+-        type_field(id, Typed::Select([0, 5]));
++        press_word(id);
+         {
+             let handle = find::<PageHandle>(id).unwrap();
+             let mut guard = handle.lock().unwrap();
+             let live = guard.as_mut().unwrap();
+-            let area = Frame { x: 0., y: 0., width: 200., height: 50. };
+-            let letters = [Letter { start: 0, end: 5, leading: 0., trailing: 50., rtl: false }];
+-            let row = Row { units: 0..5, y: 0., height: 50., right_to_left: false, places: CaretPlaces::new(&letters, false, false) };
+-            let press = Press { point: Point { x: 10., y: 25. }, clicks: 1, extends: false };
+             let field = live.page.typing().unwrap();
+-            assert!(field.hold_selection(press, 1, &Rows { rows: vec![row], area }));
+             let point = Point { x: 10., y: 75. };
+             assert!(field.lift_text(point));
+             let release = Control::Release { point, window_local: None, cancelled: true };
+diff --git a/rust/runtime/src/controls/text_drag.rs b/rust/runtime/src/controls/text_drag.rs
+index ac21c82a1..74ff9fcbf 100644
+--- a/rust/runtime/src/controls/text_drag.rs
++++ b/rust/runtime/src/controls/text_drag.rs
+@@ -138,7 +138,7 @@ impl TextDrag {
+     }
+ 
+     pub fn lift(&mut self, point: Point) -> bool {
+-        self.is_active |= (point.x - self.start.x).hypot(point.y - self.start.y) >= THRESHOLD;
++        self.is_active = self.is_active || (point.x - self.start.x).hypot(point.y - self.start.y) >= THRESHOLD;
+         self.is_active
+     }
+ 
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index b9cba2da3..8a8c49cae 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -422,6 +422,16 @@ impl Typing {
+         self.holds_text()
+     }
+ 
++    pub fn active_drag(&self) -> Option<&TextDrag> {
++        let HeldText::Moving(drag) = self.held_text.as_ref()? else { return None };
++        drag.is_active().then_some(drag)
++    }
++
++    pub(crate) fn cancel_text_drag(&mut self) {
++        self.drag.release();
++        self.held_text = Some(HeldText::Cancelled);
++    }
++
+     pub(crate) fn take_drag(&mut self) -> Option<Box<TextDrag>> {
+         self.drag.release();
+         let HeldText::Moving(drag) = self.held_text.take()? else { return None };
+@@ -456,11 +466,11 @@ impl Typing {
+             ..Outcome::default()
+         };
+         if self.holds_text() && !matches!(input, Typed::Drop { .. }) {
+-            self.release_press();
+             if matches!(input, Typed::Key { code, .. } if navigation(code) == Some("escape")) {
+-                self.held_text = Some(HeldText::Cancelled);
++                self.cancel_text_drag();
+                 return Ok(out);
+             }
++            self.release_press();
+         }
+         let keeps_view = match input {
+             Typed::Focus(..) | Typed::Find(..) | Typed::Drag(_) | Typed::Caret { .. } | Typed::Reach(_) => true,
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index 532eb848a..13f3d4442 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -881,17 +881,20 @@ impl<'doc> Page<'doc> {
+         Ok(nodes)
+     }
+ 
++    pub fn revision(&self) -> Result<u64> {
++        if self.failed { return Err(Error::PageFault) }
++        Ok(self.revision)
++    }
++
+     pub fn snapshot(&self) -> Result<Snapshot<'_, 'doc>> {
+-        if self.failed {
+-            return Err(Error::PageFault);
+-        }
++        let revision = self.revision()?;
+         Ok(Snapshot {
+             session_id: self.session_id,
+             seconds: self.surface.now,
+             moves_on: self.layout.charts.waits() || self.layout.content_moving() || self.slides.moving() || self.layout.is_moving() || self.layout.awaits_rows() || self.layout.has_entrances() || self.layout.asks_for_more() || self.layout.answers.is_due || self.layout.signs.is_due() || self.interaction.as_ref().is_some_and(|i| i.controls.steps_move(self.surface.now) || i.edit_menus.moves()) || self.display.drawing().is_some_and(|s| s.next_wake().is_some()),
+             pager_turns: &self.pager_turns,
+             resources: self.resources,
+-            revision: self.revision,
++            revision,
+             session: &self.session,
+             layout: &self.layout,
+             display: &self.display,
+@@ -2841,6 +2844,28 @@ impl<'doc> Page<'doc> {
+         spot(&self.layout, point, typing.drag.unit.is_some())
+     }
+ 
++    pub fn offered_drag(&mut self) -> Option<&crate::controls::text_drag::TextDrag> {
++        use crate::layout::tree::Kind;
++        let state = self.interaction.as_mut()?;
++        let field = state.typing.as_mut()?;
++        let drag = field.active_drag()?;
++        let current = state.controls.focus.is_some_and(|source| {
++            let Some(node) = self.session.instances().get(source as usize) else { return false };
++            let Some(shown) = self.layout.active_field(source) else { return false };
++            let Some(target) = state.view.targets().get(source as usize) else { return false };
++            matches!(Kind::from_code(node.kind), Some(Kind::TextField | Kind::SearchField | Kind::TokenField))
++                && !target.control.disabled && !target.control.busy && !field.secure()
++                && node.identity == field.identity && shown.identity == field.identity
++                && drag.is_current(Some((field.identity, &field.editor.edit))) && shown.edit.stands_as(&field.editor.edit)
++                && matches!(access::is_secret(&self.session, source), Ok(false))
++        });
++        if !current {
++            field.cancel_text_drag();
++            return None;
++        }
++        field.active_drag()
++    }
++
+     pub fn drop_field(
+         &mut self,
+         point: Point,
+@@ -2852,6 +2877,9 @@ impl<'doc> Page<'doc> {
+         spot: impl FnOnce(&PageLayout, Option<(InstanceId, &str)>) -> Option<usize>,
+     ) -> Result<Option<usize>> {
+         use crate::{controls::typing::Typing, layout::tree::Kind};
++        if self.typing().is_some_and(|field| field.active_drag().is_some()) && self.offered_drag().is_none() {
++            return Ok(None);
++        }
+         let Some(hit) = self.text_drop_at(point)? else { return Ok(None) };
+         let Some((source, _)) = self.layout.focused_field() else { return Ok(None) };
+         if source == hit.instance { return Ok(spot(&self.layout, None)) }
