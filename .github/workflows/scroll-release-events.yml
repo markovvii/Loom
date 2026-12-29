@@ -1,0 +1,87 @@
+name: Characterize user scroll delivery in Linux windows
+on:
+  push:
+    branches: [codex/qa28-scroll-release-events]
+permissions:
+  contents: read
+env:
+  SOURCE: baa3381fb88422d006ab2e5345139687e6876d92
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  drive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 183
+    env:
+      LOOM_HOST_AVX2: 0
+      LOOM_NO_SWIFT_ENGINE: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LOOM_PORTABLE: '1'
+      LOOM_HOST_CAPTURE: '1'
+      CARGO_BUILD_JOBS: 4
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends gir1.2-gtk-3.0 imagemagick libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Run document and parent observers on both backends
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          mkdir -p "$RUNNER_TEMP/proof"
+          bash -n ../checks/window.sh
+          echo 'd4d29c207bb004c282f07ac3d8a2403270956f0428ce08750c83f3b20c1580a5  ../checks/steps.patch' | sha256sum --check
+          tests=Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppScrollTests.swift
+          cat ../checks/FrameChanges.swift >> "$tests"
+          set +e
+          bash ../checks/window.sh before
+          was=$?
+          set -e
+          test "$was" = 0 || test "$was" = 1
+          test -s "$RUNNER_TEMP/proof/before.tsv"
+          git apply --whitespace=error ../checks/steps.patch
+          git diff --check
+          git diff -- Sources rust | bash scripts/unsafe-diff.sh -
+          git diff --stat
+          sha256sum ../checks/{FrameChanges.swift,steps.patch,window.sh} > "$RUNNER_TEMP/proof/inputs.sha256"
+          result=0
+          bash ../checks/window.sh after || result=$?
+          for x in before after; do
+            echo "Results for $x"
+            awk -F'\t' 'NR>1 && $4!="pass"{print $1,$3,$4}' "$RUNNER_TEMP/proof/$x.tsv"
+          done
+          exit "$result"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: scroll-release-events
+          path: ${{ runner.temp }}/proof
+          retention-days: 5
