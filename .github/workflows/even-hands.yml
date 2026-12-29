@@ -1,0 +1,120 @@
+name: Check both sending clock hands and fractional scales against full frames
+on:
+  push:
+    branches: [codex/qa28-even-hands]
+permissions:
+  contents: read
+env:
+  SOURCE: 20a42db5caa54bc23bc102cbee4aadc77138845c
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  drive:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 95
+    env:
+      LOOM_HOST_AVX2: 0
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LOOM_PORTABLE: 1
+      LOOM_HOST_CAPTURE: 1
+      CARGO_BUILD_JOBS: 4
+      RUST_TEST_THREADS: 1
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - name: Keep checked-out patches byte-identical on Windows
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        if: runner.os == 'Linux'
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+
+      - name: Check full redraws against the retained image, including clips and offsets
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          rustup default stable
+          rustc --version
+          test -d Devkit/gpui
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          if test "$RUNNER_OS" = Linux; then mkdir -m700 -p "$XDG_RUNTIME_DIR"; fi
+          git apply --check ../checks/{even-hands-tests,even-hands-runtime}.patch
+          (
+            cd Devkit/gpui
+            rc=0
+            cargo test --locked --features capture,runtime-render --lib -- scrolled_texts_show_what_a_whole_frame_shows --test-threads=1 > "$RUNNER_TEMP/scroll-before" 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tail -22 "$RUNNER_TEMP/scroll-before"
+            grep -q '^test result:' "$RUNNER_TEMP/scroll-before"
+          )
+          git apply --whitespace=error ../checks/even-hands-tests.patch
+          cd Devkit/gpui
+          log="$RUNNER_TEMP/old.log"
+          if cargo test --locked --features capture,runtime-render --lib -- both_hands_of_the_sending_clock --test-threads=1 >"$log" 2>&1; then
+            echo "Baseline already passed"; exit 1
+          fi
+          tail -32 "$log" |cut -c1-204
+          grep -q 'page frames and advances' "$log"
+          grep -q 'test result: FAILED. 0 passed; 1 failed;' "$log"
+      - name: Turn both pictures, repaint at new scales and keep user loops bounded
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          git apply --whitespace=error ../checks/even-hands-runtime.patch
+          cat ../checks/EdgeRepaint.rs >>Devkit/gpui/src/desktop/window/step_tests.rs
+          git diff --check
+          cd Devkit/gpui
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          log="$RUNNER_TEMP/clock.log"
+          rc=0
+          cargo test --locked --features capture,runtime-render --lib -- sending_clock a_user_picture_still --test-threads=1 --nocapture >"$log" 2>&1 || rc=$?
+          if test "$rc" != 0; then grep -A14 -E "^error|^thread .+panicked" "$log" |head -100 |cut -c1-198 || :; fi
+          grep "^changed " "$log" | head -55 || true
+          tail -40 "$log" |cut -c1-214
+          test "$rc" = 0
+          grep -q 'test result: ok. 7 passed; 0 failed;' "$log"
+          status=0
+          suite="$RUNNER_TEMP/suite"
+          cargo test --locked --features capture,runtime-render --lib -- window::step_tests:: --test-threads=1 > "$suite" 2>&1 || status=$?
+          tail -32 "$suite"
+          if test "$status" != 0; then
+            grep -q '1 failed;' "$suite"
+            for f in "$RUNNER_TEMP/scroll-before" "$suite"; do
+              grep -q 'scrolled_texts_show_what_a_whole_frame_shows ... FAILED' "$f"
+              grep -q "step 22 at 1$" <(tr -d '\r' < "$f")
+            done
+          fi
+      - name: Check page scheduling in the engine
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          cargo test --locked -p loom-render --test runtime -- spinner radial_progress endless_keyframe wakes_the_page keyframes_the_display
