@@ -1,0 +1,74 @@
+name: Verify the counter, text and linear bar migrations
+on:
+  push:
+    branches: [codex/qa28-motion-parts]
+permissions:
+  contents: read
+env:
+  SOURCE: 7fc8eb169799ac580dff530710c41469feaef65c
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+          sparse-checkout: |
+            rust
+            Tests/Fixtures
+            Tests/LoomTests
+            scripts
+      - name: Verify the Swift suites and run the unmodified tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo 'cdc6d074a9a7c88a13571fc7ae081f7dd199387e824f67e8a2d14cb0d4ef3956  ../checks/roll.patch' | sha256sum --check
+          git apply --whitespace=error --check ../checks/roll.patch
+          rustup default stable
+          rustc --version
+          cargo --version
+          cd rust
+          cargo test --locked -p loom-motion --lib --tests -- --test-threads=3
+          cargo test --locked -p loom-runtime -p loom-render --lib -- --test-threads=3
+      - name: Verify that only tests changed and run the motion tests again
+        run: |
+          set -euo pipefail
+          git apply --whitespace=error ../checks/roll.patch
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          git diff --stat
+          test "$(git diff --name-only -- '*.swift' | wc -l)" -eq 4
+          test "$(git diff --name-only --diff-filter=D -- '*.swift' | wc -l)" -eq 1
+          test "$(git diff --name-only | wc -l)" -eq 10
+          for file in $(git diff --name-only -- 'rust/*/src/*.rs'); do
+            git show HEAD:"$file" | sed '/^#\[cfg(test)\]$/,$d' > "$RUNNER_TEMP/unchanged"
+            sed '/^#\[cfg(test)\]$/,$d' "$file" | cmp - "$RUNNER_TEMP/unchanged"
+          done
+          cd rust
+          cargo test --locked -p loom-motion --lib --tests -- --test-threads=3
+          cargo test --locked -p loom-runtime -p loom-render --lib -- --test-threads=3
+          cargo test --release --locked -p loom-motion --test linear
+          cargo test --release --locked -p loom-motion --lib -- counter_roll:: counter_text:: letter_morph::
+          cargo test --release --locked -p loom-render -p loom-runtime --lib -- text_pairs:: display::text_roll::

@@ -1,0 +1,823 @@
+diff --git a/Tests/LoomTests/CounterRollTests.swift b/Tests/LoomTests/CounterRollTests.swift
+index a76a0e4c6..b6e66a6de 100644
+--- a/Tests/LoomTests/CounterRollTests.swift
++++ b/Tests/LoomTests/CounterRollTests.swift
+@@ -2,32 +2,6 @@ import LoomCore
+ import XCTest
+ 
+ final class CounterRollTests: XCTestCase {
+-    private let middle = 0.2, finish = 0.42
+-
+-    private func line(_ text: String, count: String? = nil, origin: Double = 0) throws -> LoomCounterRoll.Line {
+-        let segments = LoomCounterText.segments(text, count: count ?? text)
+-        let edges = segments.reduce(into: [0.0]) { $0.append($0[$0.count - 1] + 10 * Double($1.text.count)) }
+-        return try XCTUnwrap(LoomCounterRoll.Line(segments: segments, edges: edges, width: edges[edges.count - 1], origin: origin))
+-    }
+-
+-    private func roll(_ from: String, _ to: String, reversed: Bool = false) throws -> LoomCounterRoll {
+-        var roll = LoomCounterRoll(try line(from))
+-        roll.change(to: try line(to), reversed: reversed, at: 0)
+-        return roll
+-    }
+-
+-    private func moving(_ roll: LoomCounterRoll, at time: Double) -> [LoomCounterRoll.Glyph] { roll.glyphs(at: time).filter { $0.pose != .rest } }
+-
+-    func testSegmentsAndDirectionFollowTheCount() {
+-        let part = LoomCounterText.segments("12 participants", count: "12")
+-        XCTAssertEqual(part.map(\.text), ["1", "2", " participants"])
+-        XCTAssertEqual(part.map(\.numeric), [true, true, false])
+-        XCTAssertEqual(LoomCounterText.segments("1.2K", count: "1234").map(\.text), ["1.2K"])
+-        XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments("1:05", count: "1:05")), 105)
+-        XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments("\u{2212}3 km", count: "3")), -3)
+-        XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments("COVID-19", count: "19")), 19)
+-    }
+-
+     func testACountThatEndsInNULLeavesTheTextWhole() {
+         XCTAssertEqual(LoomCounterText.segments("5 й", count: "й\0").map(\.text), ["5 й"])
+         XCTAssertEqual(LoomCounterText.segments("5 й\0!", count: "й\0").map(\.text), ["5 ", "й", "\0", "!"])
+@@ -37,188 +11,4 @@ final class CounterRollTests: XCTestCase {
+         XCTAssertEqual(LoomCounterText.segments("👨\u{200D}👩\u{200D}👧 👩", count: "👩").map(\.text), ["👨\u{200D}👩\u{200D}👧 ", "👩"])
+         XCTAssertEqual(LoomCounterText.segments("a\r\nb", count: "\n").map(\.text), ["a\r\nb"])
+     }
+-
+-    func testFractionWithoutAnIntegerDigitRollsInNumericOrder() throws {
+-        for (low, high) in [(".9", "1"), (",9", "1"), (".9K", "1K"), ("−1", "−.9"), ("-1", "-,9"),
+-                            (".125", ".6"), ("-.9", "-.125"), (",125", ",6"), ("-,9", "-,125")] {
+-            for (from, to, sign) in [(low, high, 1.0), (high, low, -1.0)] {
+-                var label = LoomCounterRoll(try line("Total: \(from)%", count: from))
+-                label.change(to: try line("Total: \(to)%", count: to), reversed: false, at: 0)
+-                XCTAssertGreaterThan(try XCTUnwrap(moving(label, at: 0).last).pose.offset * sign, 0, "\(from) → \(to)")
+-                XCTAssertEqual(label.glyphs(at: finish).map(\.text).joined(), "Total: \(to)%")
+-            }
+-        }
+-        for mark in [".", ","] {
+-            var label = LoomCounterRoll(try line(mark + "9", count: "9"))
+-            label.change(to: try line("1"), reversed: false, at: 0)
+-            XCTAssertLessThan(try XCTUnwrap(moving(label, at: 0).last).pose.offset, 0)
+-            let version = try roll("v" + mark + "9", "v1")
+-            XCTAssertLessThan(try XCTUnwrap(moving(version, at: 0).last).pose.offset, 0)
+-        }
+-    }
+-
+-    func testDirectionComparesDecimalValues() {
+-        for (smaller, larger) in [("9.5", "10"), ("$9.99", "$10.5"), ("1.25K", "2K"), ("0.125", "0.5"), ("9,5", "10"), ("999", "1.000"), ("999.5", "1,000")] {
+-            XCTAssertTrue(grows(smaller, larger), "\(smaller) -> \(larger)")
+-            XCTAssertFalse(grows(larger, smaller), "\(larger) -> \(smaller)")
+-        }
+-    }
+-
+-    func testAMinusBeforeACurrencySymbolWithLettersOrSpacesMakesTheAmountNegative() {
+-        for (smaller, larger) in [("-R$\u{A0}6,00", "-R$\u{A0}5,00"), ("-R$ 6,00", "-R$ 5,00"), ("-\u{20AA} 6.00", "-\u{20AA} 5.00"), ("-HK$6.00", "-HK$5.00"),
+-                                  ("-kr 6,00", "-kr 5,00"), ("-CHF 6.00", "-CHF 5.00"), ("-CA$6.00", "-CA$5.00"), ("\u{2212}Rs. 6", "\u{2212}Rs. 5"),
+-                                  ("-%6", "-%5"), ("\u{200E}-\u{200E}6", "\u{200E}-\u{200E}5"), ("Balance: -R$ 6", "Balance: -R$ 5"), ("-$6.00", "-$5.00")] {
+-            XCTAssertTrue(grows(smaller, larger), "\(smaller) -> \(larger)")
+-            XCTAssertFalse(grows(larger, smaller), "\(larger) -> \(smaller)")
+-        }
+-        for (text, count) in [("COVID-19", "19"), ("Wi-Fi 6", "6"), ("Unread - 5", "5"), ("Mon - Fri 5", "5"), ("pre-tax R$ 5", "5"), ("R$ 5", "5")] {
+-            XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments(text, count: count)), Int(count), text)
+-            XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments(text, count: text)), Int(count), text)
+-        }
+-    }
+-
+-    func testAThirdDecimalAfterAGroupedNumberIsStillADecimal() {
+-        for (smaller, larger) in [("1,234.567", "1,234.6"), ("1.234,567", "1.234,6"), ("1\u{A0}234,567", "1\u{A0}234,6"), ("1\u{202F}234,567", "1\u{202F}235"),
+-                                  ("1'234.567", "1'234.6"), ("12,34,567.125", "12,34,567.5"), ("1,234.567", "1,235"), ("$1,234.567", "$1,234.6"),
+-                                  ("1,234", "1,234.567"), ("999", "1.000"), ("1,234", "1,235"), ("1.234.567", "1.234.568")] {
+-            XCTAssertTrue(grows(smaller, larger), "\(smaller) -> \(larger)")
+-            XCTAssertFalse(grows(larger, smaller), "\(larger) -> \(smaller)")
+-        }
+-    }
+-
+-    func testDirectionFollowsTheUnitOfACompactCount() {
+-        for (smaller, larger) in [("999", "1K"), ("999.9K", "1M"), ("999,9K", "1M"), ("9999", "10.0K"), ("999.9M", "1B"), ("999B", "1.1T"), ("1.5K", "1M"), ("\u{2212}1M", "\u{2212}999K"), ("2K", "3K")] {
+-            XCTAssertTrue(grows(smaller, larger), "\(smaller) -> \(larger)")
+-            XCTAssertFalse(grows(larger, smaller), "\(larger) -> \(smaller)")
+-        }
+-        XCTAssertEqual(plan("999 views", "1K views", oldCount: "999", newCount: "1K").direction, 1)
+-        XCTAssertEqual(plan("1K views", "999 views", oldCount: "1K", newCount: "999").direction, -1)
+-    }
+-
+-    func testLocalizedCountsKeepTheirGlyphsAndRollLikeASCIIDigits() throws {
+-        for (high, low) in [("\u{661}\u{663}", "\u{661}\u{662}"), ("\u{6f1}\u{6f3}", "\u{6f1}\u{6f2}"), ("\u{ff11}\u{ff13}", "\u{ff11}\u{ff12}")] {
+-            let count = LoomCounterText.segments("Items: \(low)!", count: low)
+-            XCTAssertEqual(count.map(\.numeric), [false, true, true, false])
+-            XCTAssertEqual(LoomCounterText.numericValue(count), 12)
+-            var label = LoomCounterRoll(try line("Items: \(high)!", count: high))
+-            label.change(to: try line("Items: \(low)!", count: low), reversed: false, at: 0)
+-            XCTAssertLessThan(try XCTUnwrap(moving(label, at: middle).last).pose.offset, 0)
+-            for (from, to, sign) in [(high, low, -1.0), (low, high, 1.0)] {
+-                let animation = try roll(from, to)
+-                let glyphs = moving(animation, at: middle)
+-                XCTAssertEqual(glyphs.map(\.text), [String(from.suffix(1)), String(to.suffix(1))])
+-                XCTAssertGreaterThan(try XCTUnwrap(glyphs.last).pose.offset * sign, 0)
+-                XCTAssertEqual(animation.glyphs(at: finish).map(\.text).joined(), to)
+-            }
+-        }
+-        let mixed = "\u{2212}\u{967},2\u{663}"
+-        XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments(mixed, count: mixed)), -123)
+-        let long = String(repeating: "\u{660}", count: 17) + "42"
+-        XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments(long, count: long)), 4)
+-        let symbols = "\u{b2}\u{2460}1\u{fe0f}\u{20e3}"
+-        XCTAssertFalse(LoomCounterText.segments(symbols, count: symbols).contains(where: \.numeric))
+-    }
+-
+-    func testLocalizedDecimalSeparatorKeepsTheRollDirectionWhenPrecisionChanges() throws {
+-        for (low, high) in [("١٫٩٪\u{61C}", "٢٪\u{61C}"), ("۱٫۹", "۲"), ("٩٩٩٫٩", "١٬٠٠٠"), ("−٢", "−١٫٩"),
+-                            ("١٫١١", "١٫٢"), ("٫٩", "١"), ("−١", "−٫٩"), ("−٫٩", "−٫١")] {
+-            for (from, to, sign) in [(low, high, 1.0), (high, low, -1.0)] {
+-                var label = LoomCounterRoll(try line("= \(from)!", count: from))
+-                label.change(to: try line("= \(to)!", count: to), reversed: false, at: 0)
+-                XCTAssertGreaterThan(try XCTUnwrap(moving(label, at: 0).last).pose.offset * sign, 0, "\(from) → \(to)")
+-                let reversed = try roll(from, to, reversed: true)
+-                XCTAssertLessThan(try XCTUnwrap(moving(reversed, at: 0).last).pose.offset * sign, 0, "\(from) → \(to)")
+-                XCTAssertEqual(reversed.glyphs(at: finish).map(\.text).joined(), to)
+-            }
+-        }
+-        var label = LoomCounterRoll(try line("١٫٩٫", count: "١٫٩"))
+-        label.change(to: try line("٢٫", count: "٢"), reversed: false, at: 0)
+-        XCTAssertGreaterThan(try XCTUnwrap(moving(label, at: 0).last).pose.offset, 0)
+-        for prefix in ["٫", "A −٫"] {
+-            var count = LoomCounterRoll(try line(prefix + "٩", count: "٩"))
+-            count.change(to: try line(prefix + "١٠", count: "١٠"), reversed: false, at: 0)
+-            XCTAssertGreaterThan(try XCTUnwrap(moving(count, at: 0).last).pose.offset, 0)
+-        }
+-    }
+-
+-    func testMatchKeepsTheEndsAndPairsTheRestFromTheRight() {
+-        let grow = plan("99", "100")
+-        XCTAssertEqual(grow.steps, [.enter(replacing: nil), .enter(replacing: 0), .enter(replacing: 1)])
+-        let shrink = plan("1,000", "999")
+-        XCTAssertEqual(shrink.steps, [.enter(replacing: 2), .enter(replacing: 3), .enter(replacing: 4)])
+-        XCTAssertEqual(shrink.removed, [0, 1])
+-        XCTAssertEqual(plan("123", "13").steps, [.keep(0), .keep(2)])
+-    }
+-
+-    func testAMinusBeforeACurrencySymbolMakesTheCountNegative() {
+-        for (smaller, larger) in [("-$6", "-$5"), ("\u{2212}€12", "\u{2212}€11"), ("Balance -$7", "Balance $1")] {
+-            XCTAssertTrue(grows(smaller, larger), "\(smaller) -> \(larger)")
+-            XCTAssertFalse(grows(larger, smaller), "\(larger) -> \(smaller)")
+-        }
+-    }
+-
+-    private func plan(_ old: String, _ new: String, oldCount: String? = nil, newCount: String? = nil) -> LoomCounterRoll.Plan {
+-        func glyphs(_ text: String, _ count: String?) -> [LoomCounterRoll.Plan.Glyph] {
+-            LoomCounterText.segments(text, count: count ?? text).map { .init(segment: $0, position: .zero) }
+-        }
+-        return .init(from: glyphs(old, oldCount), leaving: [], to: glyphs(new, newCount), animated: false, reversed: false)
+-    }
+-
+-    private func grows(_ old: String, _ new: String) -> Bool {
+-        plan(old, new).direction == 1
+-    }
+-
+-    func testOnlyDifferentDigitsMoveInTheDirectionOfTheChange() throws {
+-        for (from, to, reversed, direction) in [("1,234", "1,235", false, 1.0), ("1,235", "1,234", false, -1), ("0:09", "0:08", true, 1), ("-5", "-4", false, 1)] {
+-            let roll = try roll(from, to, reversed: reversed)
+-            let start = moving(roll, at: 0)
+-            XCTAssertEqual(start.map(\.text), [String(to.suffix(1))], to)
+-            XCTAssertEqual(start[0].pose, LoomContentPose(offset: 0.6 * direction, scale: 0.3, opacity: 0), to)
+-            let half = moving(roll, at: middle)
+-            XCTAssertEqual(half.map(\.text), [String(from.suffix(1)), String(to.suffix(1))], to)
+-            XCTAssertLessThan(half[0].pose.offset * direction, 0, to)
+-            XCTAssertGreaterThan(half[1].pose.offset * direction, 0, to)
+-            XCTAssertEqual(half[0].pose.opacity + half[1].pose.opacity, 1, accuracy: 1e-9)
+-            XCTAssertTrue(roll.isRunning(at: middle))
+-            XCTAssertFalse(roll.isRunning(at: finish))
+-            XCTAssertEqual(roll.glyphs(at: finish).map(\.text).joined(), to)
+-            XCTAssertTrue(moving(roll, at: finish).isEmpty)
+-        }
+-    }
+-
+-    func testKeptCharactersGlideToTheirNewPlaces() throws {
+-        var roll = LoomCounterRoll(try line("9 new", count: "9", origin: 45))
+-        roll.change(to: try line("10 new", count: "10", origin: 40), reversed: false, at: 0)
+-        func place(_ time: Double) throws -> Double { try XCTUnwrap(roll.glyphs(at: time).first { $0.text == " new" }).x }
+-        XCTAssertEqual(try place(0) + 40, 45 + 10, accuracy: 1e-9)
+-        XCTAssertTrue((15.0..<20).contains(try place(0.15)))
+-        XCTAssertEqual(try place(finish), 20, accuracy: 1e-9)
+-    }
+-
+-    func testAChangeDuringARollContinuesFromTheShownPose() throws {
+-        var roll = try roll("18", "19")
+-        let before = moving(roll, at: middle)
+-        roll.change(to: try line("18"), reversed: false, at: middle)
+-        let after = moving(roll, at: middle)
+-        XCTAssertEqual(Dictionary(uniqueKeysWithValues: before.map { ($0.text, $0.pose) }), Dictionary(uniqueKeysWithValues: after.map { ($0.text, $0.pose) }))
+-        XCTAssertEqual(roll.glyphs(at: middle + finish).map(\.text).joined(), "18")
+-
+-        var quick = try self.roll("18", "19")
+-        let arriving = try XCTUnwrap(moving(quick, at: middle).last)
+-        quick.change(to: try line("20"), reversed: false, at: middle)
+-        let replaced = try XCTUnwrap(moving(quick, at: middle).last)
+-        XCTAssertEqual(replaced.text, "0")
+-        XCTAssertEqual(replaced.pose, arriving.pose)
+-        XCTAssertEqual(quick.glyphs(at: middle + finish).map(\.text).joined(), "20")
+-    }
+-
+-    func testAnEmptyCounterDoesNotRollIn() throws {
+-        var roll = LoomCounterRoll(try line(""))
+-        roll.change(to: try line("5"), reversed: false, at: 0)
+-        XCTAssertFalse(roll.isRunning(at: 0))
+-        XCTAssertEqual(roll.glyphs(at: 0).map(\.pose), [.rest])
+-        roll.change(to: try line(""), reversed: false, at: 1)
+-        XCTAssertEqual(roll.glyphs(at: 1).map(\.text), ["5"])
+-        XCTAssertTrue(roll.glyphs(at: 2).isEmpty)
+-    }
+ }
+diff --git a/Tests/LoomTests/LinearGlideTests.swift b/Tests/LoomTests/LinearGlideTests.swift
+deleted file mode 100644
+index b54a0e07a..000000000
+--- a/Tests/LoomTests/LinearGlideTests.swift
++++ /dev/null
+@@ -1,107 +0,0 @@
+-import LoomCore
+-import XCTest
+-
+-final class LinearGlideTests: XCTestCase {
+-    private let linear = LoomCurve(kind: .timing("linear"), duration: 0.4, delay: 0), knob = CGSize(width: 10, height: 6)
+-
+-    private func parts(_ value: CGFloat, width: CGFloat = 200, height: CGFloat = 20, _ options: [String: Value] = [:], insets: Insets = Insets(), knob: CGSize? = nil) -> LoomLinearParts {
+-        var geometry = LoomLinearGeometry()
+-        geometry.options = LoomLinearOptions(.record(options))
+-        geometry.insets = insets
+-        return geometry.parts(at: value, in: CGRect(x: 0, y: 0, width: width, height: height), scale: 2, scrubber: knob)
+-    }
+-
+-    func testOneValueGivesEveryPart() {
+-        let options: [String: Value] = ["align": .string("center"), "fetching": .double(0.7), "preview": .double(0.6),
+-                                        "ranges": .list([.list([.double(0.4), .double(0.8)]), .list([.double(0.9), .double(1)])])]
+-        let shown = parts(0.503, options, insets: Insets(top: 0, leading: 20, bottom: 0, trailing: 30), knob: knob)
+-        XCTAssertEqual(shown.container, CGRect(x: 20, y: 8, width: 150, height: 4))
+-        XCTAssertEqual(shown.fetching, CGRect(x: 0, y: 0, width: 105, height: 4))
+-        XCTAssertEqual(shown.ranges.map(\.minX), [60])
+-        XCTAssertEqual(shown.preview, CGRect(x: 0, y: 0, width: 90, height: 4))
+-        XCTAssertEqual(shown.progress, CGRect(x: 0, y: 0, width: 75, height: 4))
+-        XCTAssertEqual(shown.scrubber, CGRect(x: 90, y: 7, width: 10, height: 6))
+-        let later = parts(0.6, options)
+-        XCTAssertTrue(later.preview == nil && later.scrubber == nil)
+-    }
+-
+-    func testAPlayedBarReachesBothEndsWithHalfOfItsScrubberOutside() {
+-        let shown = parts(0.5, insets: Insets(top: 0, leading: 20, bottom: 0, trailing: 30), knob: knob)
+-        for (fraction, width, x) in [(0, 0, 15), (0.5, 75, 90), (1, 150, 165)] as [(CGFloat, CGFloat, CGFloat)] {
+-            let played = shown.played(fraction)
+-            XCTAssertEqual(played.progress, CGRect(x: 0, y: 0, width: width, height: 4))
+-            XCTAssertEqual(played.scrubber, CGRect(x: x, y: 7, width: 10, height: 6))
+-            XCTAssertEqual(played.container, shown.container)
+-        }
+-    }
+-
+-    func testOnlyAChangeWithACurveFromAShownBarGlides() {
+-        XCTAssertNil(LoomLinearGlide(from: nil, to: parts(0.8), curve: linear, at: 0))
+-        XCTAssertNil(LoomLinearGlide(from: parts(0.2), to: parts(0.8), curve: nil, at: 0))
+-        XCTAssertNil(LoomLinearGlide(from: parts(0.2, knob: knob), to: parts(0.2, ["fetching": .double(1)], knob: knob), curve: linear, at: 0))
+-        XCTAssertNotNil(LoomLinearGlide(from: parts(0.2), to: parts(0.8), curve: linear, at: 0))
+-    }
+-
+-    func testTheWidthFollowsTheCurveAndTheScrubberIsThereAfterAFifthOfASecond() throws {
+-        let end = parts(0.8, height: 40, knob: knob), glide = try XCTUnwrap(LoomLinearGlide(from: parts(0.2, knob: knob), to: end, curve: linear, at: 5))
+-        for (time, width, x, y) in [(5, 40, 35, 7), (5.1, 70, 95, 12), (5.2, 100, 155, 17), (5.4, 160, 155, 17)] as [(Double, CGFloat, CGFloat, CGFloat)] {
+-            let shown = glide.place(end, at: time)
+-            XCTAssertEqual(shown.progress.width, width, accuracy: 1e-6)
+-            XCTAssertEqual(shown.scrubber?.minX ?? 0, x, accuracy: 1e-6)
+-            XCTAssertEqual(shown.scrubber?.minY ?? 0, y, accuracy: 1e-6)
+-        }
+-        XCTAssertFalse(glide.isOver(at: 5.39))
+-        XCTAssertTrue(glide.isOver(at: 5.41))
+-    }
+-
+-    func testAShortOrLateCurveWaitsForBothParts() throws {
+-        func over(_ curve: LoomCurve, knob: CGSize? = nil) throws -> LoomLinearGlide {
+-            try XCTUnwrap(LoomLinearGlide(from: parts(0.2, knob: knob), to: parts(0.8, knob: knob), curve: curve, at: 0))
+-        }
+-        let short = LoomCurve(kind: .timing("linear"), duration: 0.1, delay: 0), late = LoomCurve(kind: .timing("linear"), duration: 0.1, delay: 0.3)
+-        XCTAssertTrue(try over(short).isOver(at: 0.11))
+-        XCTAssertFalse(try over(short, knob: knob).isOver(at: 0.19))
+-        XCTAssertTrue(try over(short, knob: knob).isOver(at: 0.21))
+-        XCTAssertFalse(try over(late, knob: knob).isOver(at: 0.39))
+-        XCTAssertTrue(try over(late, knob: knob).isOver(at: 0.41))
+-    }
+-
+-    func testAChangeInTheMiddleStartsFromWhatIsOnTheScreen() throws {
+-        let end = parts(0.8, knob: knob), first = try XCTUnwrap(LoomLinearGlide(from: parts(0.2, knob: knob), to: end, curve: linear, at: 0))
+-        let next = parts(0.1, knob: knob), second = try XCTUnwrap(LoomLinearGlide(from: first.place(end, at: 0.1), to: next, curve: linear, at: 0.1))
+-        XCTAssertEqual(second.place(next, at: 0.1).progress.width, 70, accuracy: 1e-6)
+-        XCTAssertEqual(second.place(next, at: 0.1).scrubber?.minX ?? 0, 95, accuracy: 1e-6)
+-        XCTAssertEqual(second.place(next, at: 0.3).progress.width, 45, accuracy: 1e-6)
+-        XCTAssertEqual(second.place(next, at: 0.6).progress.width, 20)
+-    }
+-
+-    func testABarThatChangesItsOwnWidthKeepsTheTrackItIsGiven() throws {
+-        let end = parts(0.8, width: 100), glide = try XCTUnwrap(LoomLinearGlide(from: parts(0.4), to: end, curve: linear, at: 0))
+-        XCTAssertNil(glide.width)
+-        let shown = glide.place(parts(0.8, width: 150), at: 0.2)
+-        XCTAssertEqual(shown.container.width, 150)
+-        XCTAssertEqual(shown.progress.width, 80)
+-    }
+-
+-    func testTheScrubberKeepsNamedAndBezierTimingAndIsLinearForASpring() throws {
+-        func curves(_ kind: LoomCurve.Kind) throws -> (width: LoomCurve?, scrubber: LoomCurve?) {
+-            let glide = try XCTUnwrap(LoomLinearGlide(from: parts(0.2, knob: knob), to: parts(0.8, knob: knob), curve: LoomCurve(kind: kind, duration: 1, delay: 0.5), at: 0))
+-            return (glide.width, glide.scrubber)
+-        }
+-        for (kind, slide) in [(.timing("easeOut"), .timing("easeOut")), (.bezier(0.1, 0, 0.8, 1), .bezier(0.1, 0, 0.8, 1)),
+-                              (.spring(mass: 1, stiffness: 80, damping: 7), .timing("linear"))] as [(LoomCurve.Kind, LoomCurve.Kind)] {
+-            XCTAssertEqual(try curves(kind).width, LoomCurve(kind: kind, duration: 1, delay: 0.5))
+-            XCTAssertEqual(try curves(kind).scrubber, LoomCurve(kind: slide, duration: 0.2, delay: 0))
+-        }
+-        let still = try XCTUnwrap(LoomLinearGlide(from: parts(0.01, knob: knob), to: parts(0.02, knob: knob), curve: linear, at: 0))
+-        XCTAssertNil(still.scrubber)
+-        XCTAssertEqual(still.place(still.to, at: 0).scrubber?.minX, 0)
+-    }
+-
+-    func testASpringThatSwingsPastTheStartLeavesNoNegativeWidth() throws {
+-        let spring = LoomCurve.spring(response: 0.4, bounce: 0.6), end = parts(0)
+-        let glide = try XCTUnwrap(LoomLinearGlide(from: parts(0.5), to: end, curve: spring, at: 0))
+-        let widths = (0...40).map { glide.place(end, at: Double($0) / 40 * spring.duration).progress.size.width }
+-        XCTAssertTrue(widths.allSatisfy { $0 >= 0 } && widths.contains(0) && widths[0] == 100)
+-    }
+-}
+diff --git a/Tests/LoomTests/TextMorphStepsTests.swift b/Tests/LoomTests/TextMorphStepsTests.swift
+index 5a826a901..91c2537bd 100644
+--- a/Tests/LoomTests/TextMorphStepsTests.swift
++++ b/Tests/LoomTests/TextMorphStepsTests.swift
+@@ -15,63 +15,6 @@ final class TextMorphStepsTests: XCTestCase {
+         try XCTUnwrap(LoomTextMorph(from: old, to: new, sameInk: true, shift: shift, curve: curve, interrupting: running, at: time))
+     }
+ 
+-    func testLettersSkipSpacesAndCountBytesAndUnits() {
+-        let letters = LoomTextMorph.letters(of: "a é👍🏽б")
+-        XCTAssertEqual(letters.map(\.bytes), [0..<1, 2..<4, 4..<12, 12..<14])
+-        XCTAssertEqual(letters.map(\.units), [0..<1, 2..<3, 3..<7, 7..<8])
+-        XCTAssertTrue(LoomTextMorph.letters(of: " \n").isEmpty)
+-    }
+-
+-    func testKeptLettersStayVisibleWhileOnlyTheNewOnesFadeIn() throws {
+-        let morph = try morph(text("Follow"), text("Following"), shift: CGPoint(x: 12, y: 0))
+-        let start = morph.steps(at: 0)
+-        XCTAssertEqual(start.map(\.letter), [0, 1, 2, 3, 4, 5])
+-        XCTAssertTrue(start.allSatisfy { $0.isNew && $0.pose == LoomTextMorph.Pose(x: 12) })
+-        let middle = morph.steps(at: 0.15)
+-        XCTAssertEqual(middle.map(\.letter), Array(0..<9))
+-        XCTAssertTrue(middle.prefix(6).allSatisfy { $0.pose.opacity == 1 && $0.pose.x > 0 && $0.pose.x < 12 })
+-        XCTAssertTrue(middle.suffix(3).allSatisfy { $0.pose.opacity > 0 && $0.pose.opacity < 1 && $0.pose.y > 0 && $0.pose.scale < 1 })
+-        XCTAssertTrue(morph.isRunning(at: 0.31))
+-        XCTAssertFalse(morph.isRunning(at: 0.33))
+-        XCTAssertTrue(morph.steps(at: 0.33).allSatisfy { $0.isNew && $0.pose == .rest })
+-    }
+-
+-    func testRemovedLettersLeaveFromTheirOldPlace() throws {
+-        let morph = try morph(text("Following"), text("Follow"), shift: CGPoint(x: -6, y: 4))
+-        let leaving = morph.steps(at: 0).filter { !$0.isNew }
+-        XCTAssertEqual(leaving.map(\.letter), [6, 7, 8])
+-        XCTAssertTrue(leaving.allSatisfy { $0.pose == LoomTextMorph.Pose(x: -6, y: 4) })
+-        XCTAssertTrue(morph.steps(at: 0.06).filter { !$0.isNew }.allSatisfy { $0.pose.y < 4 && $0.pose.scale < 1 && $0.pose.opacity < 1 })
+-        XCTAssertTrue(morph.steps(at: 0.12).allSatisfy(\.isNew))
+-    }
+-
+-    func testALetterOfAnotherStyleCrossfadesOnItsWay() throws {
+-        let steps = try morph(text("a"), text("a", x: 20, style: 1)).steps(at: 0.05)
+-        XCTAssertEqual(steps.map(\.isNew), [false, true])
+-        XCTAssertEqual(steps[0].pose.opacity + steps[1].pose.opacity, 1, accuracy: 1e-9)
+-        XCTAssertEqual(steps[0].pose.x - 20, steps[1].pose.x, accuracy: 1e-9)
+-    }
+-
+-    func testDelayedLinesAndRestyledLettersKeepTheirOwnTimingAndOrder() throws {
+-        func lines(_ string: String, style: Int) -> LoomTextMorph.Text {
+-            var value = LoomTextMorph.Text(string)
+-            for (index, letter) in LoomTextMorph.letters(of: string).enumerated() {
+-                let line = index / 2
+-                let frame = CGRect(x: index % 2 * 10, y: line * 20, width: 10, height: 20)
+-                value.add(letter, line: line, frame: frame, baseline: frame.maxY - 5, style: style)
+-            }
+-            return value
+-        }
+-        let curve = LoomCurve(kind: .bezier(0.22, 1, 0.36, 1), duration: 0.32 * 0.35, delay: 0.05)
+-        let change = try morph(lines("ab cd ef", style: 0), lines("xy cd uv", style: 1), curve: curve)
+-        let restyled = try morph(text("cd"), text("cd", style: 1), curve: curve)
+-        let steps = change.steps(at: 0.125)
+-        XCTAssertEqual(steps.map(\.letter), [4, 5, 2, 3, 2, 3, 0, 1])
+-        XCTAssertEqual(steps.map(\.isNew), [false, false, false, false, true, true, true, true])
+-        XCTAssertEqual(steps.dropFirst(2).prefix(4).map(\.pose), restyled.steps(at: 0.125).map(\.pose))
+-        XCTAssertEqual(change.steps(at: 0.18).map(\.letter), [2, 3, 0, 1, 4, 5])
+-    }
+-
+     func testAnInterruptedMorphGoesOnFromTheShownLetters() throws {
+         let first = try morph(text("Follow"), text("Following"), shift: CGPoint(x: 12, y: 0))
+         let shown = first.steps(at: 0.12)
+@@ -91,47 +34,6 @@ final class TextMorphStepsTests: XCTestCase {
+         XCTAssertEqual(next.steps(at: 0.12), try morph(old, new, at: 0.12).steps(at: 0.12))
+     }
+ 
+-    func testTheAnimationOfTheViewMovesTheLetters() throws {
+-        let curve = LoomCurve(kind: .timing("linear"), duration: 0.4, delay: 0.1)
+-        let morph = try morph(text("ab"), text("ab c"), shift: CGPoint(x: 10, y: 0), curve: curve)
+-        XCTAssertEqual(morph.steps(at: 0.1)[0].pose.x, 10)
+-        XCTAssertEqual(morph.steps(at: 0.3)[0].pose.x, 5, accuracy: 1e-9)
+-        XCTAssertTrue(morph.isRunning(at: 0.49))
+-        XCTAssertFalse(morph.isRunning(at: 0.51))
+-    }
+-
+-    func testEmptyAndVeryLongTextsDoNotMorph() {
+-        func starts(_ old: String, _ new: String) -> Bool { LoomTextMorph(from: text(old), to: text(new), sameInk: true, shift: .zero, curve: nil, at: 0) != nil }
+-        XCTAssertFalse(starts("", "a"))
+-        XCTAssertFalse(starts("a", " "))
+-        XCTAssertTrue(starts(String(repeating: "a", count: 300), String(repeating: "a", count: 300)))
+-        XCTAssertFalse(starts(String(repeating: "a", count: 300), String(repeating: "a", count: 301)))
+-    }
+-
+-    func testOnlyTheWindowOfALongTextChanges() throws {
+-        let side = String(repeating: "a", count: 700), texts = ("\(side) one \(side)", "\(side) sixth \(side)")
+-        let window = LoomTextMorph.Window(from: texts.0, to: texts.1)
+-        XCTAssertEqual([window.old, window.new], [701..<704, 701..<706])
+-        func letters(_ string: String, _ range: Range<Int>) -> LoomTextMorph.Text {
+-            var text = LoomTextMorph.Text(string)
+-            for letter in LoomTextMorph.letters(of: string, in: range, from: range.lowerBound) {
+-                text.add(letter, line: 3, frame: CGRect(x: letter.units.lowerBound * 10, y: 60, width: 10, height: 20), baseline: 75, style: 0)
+-            }
+-            return text
+-        }
+-        let kept = [(0..<700, CGPoint(x: 0, y: 4)), (707..<1407, CGPoint(x: -20, y: 4))].map { LoomTextMorph.Part(LoomTextMorph.Letter(bytes: $0.0, units: $0.0), from: $0.1) }
+-        let morph = try XCTUnwrap(LoomTextMorph(from: letters(texts.0, window.old), to: letters(texts.1, window.new), keeping: kept, around: window, shift: CGPoint(x: 0, y: 4), curve: nil, at: 0))
+-        XCTAssertEqual(morph.steps(at: 0).map(\.isNew), [false, false, false, true, true])
+-        for time in [0, 0.1, 1] {
+-            let parts = morph.steps(at: time).filter { $0.isNew && $0.letter > 4 }
+-            XCTAssertEqual(parts.map { morph.new.letters[$0.letter].bytes }, [0..<700, 707..<1407])
+-            XCTAssertTrue(parts.allSatisfy { $0.pose.opacity == 1 })
+-        }
+-        XCTAssertEqual(morph.steps(at: 0).suffix(2).map(\.pose), [LoomTextMorph.Pose(y: 4), LoomTextMorph.Pose(x: -20, y: 4)])
+-        XCTAssertEqual(morph.steps(at: 1).map(\.pose), Array(repeating: .rest, count: 7))
+-        XCTAssertFalse(morph.isRunning(at: 1))
+-    }
+-
+     func testLinesLeaveAndEnterFromTheTop() {
+         func lines(_ count: Int) -> LoomTextMorph.Text {
+             var text = LoomTextMorph.Text(String(repeating: "a", count: count))
+diff --git a/Tests/LoomTests/TextRollTests.swift b/Tests/LoomTests/TextRollTests.swift
+index 14ec2abda..9c293a80d 100644
+--- a/Tests/LoomTests/TextRollTests.swift
++++ b/Tests/LoomTests/TextRollTests.swift
+@@ -30,12 +30,6 @@ final class TextRollTests: XCTestCase {
+         XCTAssertEqual(playback.phase(spec(["at": .double(11), "duration": .double(0)]), at: 11, media: 11, on: { $0 }), .text)
+     }
+ 
+-    func testTheStartIsReadOnTheClockOfTheView() {
+-        var playback = TextRollPlayback()
+-        XCTAssertEqual(playback.phase(spec(["at": .double(100)]), at: 1.5, media: 100.5, on: { $0 - 99 }), .rolling(0.25))
+-        XCTAssertEqual(playback.phase(spec(["at": .double(50)]), at: 1.5, media: 100.5, on: { _ in 1.5 }), .text)
+-    }
+-
+     func testOnlySeparateDigitsRoll() {
+         func found(_ text: String, _ pictures: [Range<Int>] = []) -> [[Int]] {
+             TextRollModel.digits(in: text, outside: pictures).map { [$0.value, $0.byte, $0.unit] }
+diff --git a/rust/motion/src/counter_roll.rs b/rust/motion/src/counter_roll.rs
+index f7245e52a..2a09b0056 100644
+--- a/rust/motion/src/counter_roll.rs
++++ b/rust/motion/src/counter_roll.rs
+@@ -395,7 +395,7 @@ mod tests {
+         let segments = split(text, count);
+         let mut edges = vec![0.];
+         for segment in &segments {
+-            edges.push(edges[edges.len() - 1] + 10. * segment.text.chars().count() as f64);
++            edges.push(edges[edges.len() - 1] + 10. * loom_strings::characters(&segment.text).count() as f64);
+         }
+         CounterLine::new(segments, edges, origin).unwrap()
+     }
+@@ -439,6 +439,7 @@ mod tests {
+             assert_eq!(start[0].0, last(to));
+             assert_eq!(start[0].1, ContentPose { offset: 0.6 * direction, scale: 0.3, opacity: 0. });
+             let half = moving(&roll, MIDDLE);
++            assert_eq!(half.len(), 2, "{from} {to}");
+             assert_eq!([&half[0].0, &half[1].0], [&last(from), &last(to)]);
+             assert!(half[0].1.offset * direction < 0.);
+             assert!(half[1].1.offset * direction > 0.);
+@@ -479,6 +480,23 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn localized_counts_keep_their_glyphs_and_roll_like_ascii_digits() {
++        for (high, low) in [("١٣", "١٢"), ("۱۳", "۱۲"), ("１３", "１２")] {
++            let mut label = CounterRoll::new(line(&format!("Items: {high}!"), high, 0.));
++            label.change(line(&format!("Items: {low}!"), low, 0.), false, 0.);
++            assert!(moving(&label, MIDDLE).last().unwrap().1.offset < 0.);
++            for (from, to, sign) in [(high, low, -1.), (low, high, 1.)] {
++                let animation = roll(from, to, false);
++                let glyphs = moving(&animation, MIDDLE);
++                assert_eq!(glyphs.len(), 2, "{from} {to}");
++                assert_eq!([&glyphs[0].0, &glyphs[1].0], [&last(from), &last(to)]);
++                assert!(glyphs[1].1.offset * sign > 0.);
++                assert_eq!(text(&animation, FINISH), to);
++            }
++        }
++    }
++
+     #[test]
+     fn a_localized_decimal_separator_keeps_the_direction() {
+         for (low, high) in [
+@@ -500,6 +518,9 @@ mod tests {
+                 assert_eq!(text(&reversed, FINISH), to);
+             }
+         }
++        let mut label = CounterRoll::new(line("١٫٩٫", "١٫٩", 0.));
++        label.change(line("٢٫", "٢", 0.), false, 0.);
++        assert!(moving(&label, 0.).last().unwrap().1.offset > 0.);
+         for prefix in ["٫", "A −٫"] {
+             let mut count = CounterRoll::new(line(&format!("{prefix}٩"), "٩", 0.));
+             count.change(line(&format!("{prefix}١٠"), "١٠", 0.), false, 0.);
+@@ -521,6 +542,7 @@ mod tests {
+     fn a_change_during_a_roll_continues_from_the_shown_pose() {
+         let sorted = |mut found: Vec<(String, ContentPose)>| {
+             found.sort_by(|a, b| a.0.cmp(&b.0));
++            assert!(found.windows(2).all(|pair| pair[0].0 != pair[1].0));
+             found
+         };
+         let mut back = roll("18", "19", false);
+@@ -545,7 +567,7 @@ mod tests {
+         assert!(!roll.is_running(0.));
+         assert_eq!(roll.glyphs(0.).map(|g| g.pose).collect::<Vec<_>>(), [ContentPose::REST]);
+         roll.change(whole(""), false, 1.);
+-        assert_eq!(text(&roll, 1.), "5");
++        assert_eq!(roll.glyphs(1.).map(|g| g.text).collect::<Vec<_>>(), ["5"]);
+         assert!(roll.glyphs(2.).next().is_none());
+     }
+ 
+diff --git a/rust/motion/src/counter_text.rs b/rust/motion/src/counter_text.rs
+index cbc346c02..a34f9bdca 100644
+--- a/rust/motion/src/counter_text.rs
++++ b/rust/motion/src/counter_text.rs
+@@ -339,18 +339,16 @@ impl CounterMatch {
+ #[cfg(test)]
+ pub(crate) mod tests {
+     use super::*;
++    use crate::counter_roll::{Plan, Planned, Step};
+ 
+     pub(crate) fn split(text: &str, count: &str) -> Vec<CounterSegment> {
+         let mut breaks = Vec::new();
+-        let mut joined = false;
+-        let mut last = ' ';
+-        for (at, c) in text.char_indices() {
+-            let extends = matches!(c, '\u{200d}' | '\u{fe0f}' | '\u{20e3}') || last == '\r' && c == '\n';
+-            if at > 0 && !extends && !joined {
++        let mut at = 0;
++        for character in loom_strings::characters(text) {
++            if at > 0 {
+                 breaks.push(at);
+             }
+-            joined = c == '\u{200d}';
+-            last = c;
++            at += character.len();
+         }
+         segments(text, count, &breaks)
+     }
+@@ -359,14 +357,29 @@ pub(crate) mod tests {
+         segments.iter().map(|s| s.text.as_str()).collect()
+     }
+ 
+-    fn grows(old: &str, new: &str) -> bool {
+-        is_nondecreasing(&split(old, old), &split(new, new))
++    fn plan(old: &[CounterSegment], new: &[CounterSegment]) -> Plan {
++        let glyphs = |parts: &[CounterSegment]| {
++            parts
++                .iter()
++                .cloned()
++                .map(|segment| Planned {
++                    segment,
++                    x: 0.,
++                    y: 0.,
++                    animates: false,
++                })
++                .collect::<Vec<_>>()
++        };
++        Plan::new(&glyphs(old), &[], &glyphs(new), false, false)
+     }
+ 
+     fn ordered(pairs: &[(&str, &str)]) {
+         for (smaller, larger) in pairs {
+-            assert!(grows(smaller, larger), "{smaller} -> {larger}");
+-            assert!(!grows(larger, smaller), "{larger} -> {smaller}");
++            let (low, high) = (split(smaller, smaller), split(larger, larger));
++            assert!(is_nondecreasing(&low, &high), "{smaller} -> {larger}");
++            assert!(!is_nondecreasing(&high, &low), "{larger} -> {smaller}");
++            assert_eq!(plan(&low, &high).direction, 1., "{smaller} -> {larger}");
++            assert_eq!(plan(&high, &low).direction, -1., "{larger} -> {smaller}");
+         }
+     }
+ 
+@@ -471,10 +484,13 @@ pub(crate) mod tests {
+             ("999B", "1.1T"),
+             ("1.5K", "1M"),
+             ("\u{2212}1M", "\u{2212}999K"),
++            ("2K", "3K"),
+         ]);
+         let (old, new) = (split("999 views", "999"), split("1K views", "1K"));
+         assert!(is_nondecreasing(&old, &new));
+         assert!(!is_nondecreasing(&new, &old));
++        assert_eq!(plan(&old, &new).direction, 1.);
++        assert_eq!(plan(&new, &old).direction, -1.);
+     }
+ 
+     #[test]
+@@ -505,5 +521,12 @@ pub(crate) mod tests {
+         assert_eq!(shrink.removed, [0, 1]);
+         let shorter = CounterMatch::new(&["1", "2", "3"], &["1", "3"]);
+         assert_eq!([0, 1].map(|j| shorter.kept(j)), [Some(0), Some(2)]);
++
++        let change = |a: &str, b: &str| plan(&split(a, a), &split(b, b));
++        assert_eq!(change("99", "100").steps, [Step::Enter(None), Step::Enter(Some(0)), Step::Enter(Some(1))]);
++        let shrink = change("1,000", "999");
++        assert_eq!(shrink.steps, [Step::Enter(Some(2)), Step::Enter(Some(3)), Step::Enter(Some(4))]);
++        assert_eq!(shrink.removed, [0, 1]);
++        assert_eq!(change("123", "13").steps, [Step::Keep(0), Step::Keep(2)]);
+     }
+ }
+diff --git a/rust/motion/src/letter_morph.rs b/rust/motion/src/letter_morph.rs
+index 6d4d8a803..e7e7d310c 100644
+--- a/rust/motion/src/letter_morph.rs
++++ b/rust/motion/src/letter_morph.rs
+@@ -453,14 +453,14 @@ mod tests {
+         assert_eq!(start.len(), 6);
+         assert!(start.iter().enumerate().all(|(i, step)| step.shown == Shown::New(i) && step.pose == moved(12., 0.)));
+         let middle = at(&plan, 0.15);
+-        assert_eq!(middle.len(), 9);
++        assert!(middle.iter().map(|step| step.shown).eq((0..9).map(Shown::New)));
+         assert!(middle[..6].iter().all(|step| step.pose.opacity == 1. && step.pose.x > 0. && step.pose.x < 12.));
+         assert!(middle[6..].iter().all(|step| {
+             let Pose { y, scale, opacity, .. } = step.pose;
+             opacity > 0. && opacity < 1. && y > 0. && scale < 1.
+         }));
+-        assert!((0.31..0.33).contains(&plan.duration()));
+-        assert!(at(&plan, 0.33).iter().all(|step| step.pose == Pose::REST));
++        assert!(0.31 < plan.duration() && plan.duration() < 0.33);
++        assert!(plan.steps(0.33).all(|step| matches!(step.shown, Shown::New(_)) && step.pose == Pose::REST));
+     }
+ 
+     #[test]
+@@ -492,29 +492,26 @@ mod tests {
+     #[test]
+     fn a_letter_of_another_style_crossfades_on_its_way() {
+         let steps = at(&morph(&text("a", 0., 0), &text("a", 20., 1), &[Some(0)], Change::default()), 0.05);
+-        assert_eq!([steps[0].shown, steps[1].shown], [Shown::Old(0), Shown::New(0)]);
++        assert!(steps.iter().map(|step| step.shown).eq([Shown::Old(0), Shown::New(0)]));
+         assert!(close(steps[0].pose.opacity + steps[1].pose.opacity, 1.));
+         assert!(close(steps[0].pose.x - 20., steps[1].pose.x));
+     }
+ 
+     #[test]
+     fn delayed_lines_and_restyled_letters_keep_their_own_timing_and_order() {
+-        let lines = |style| -> Vec<_> {
+-            (0..6)
+-                .map(|index| Letter {
+-                    line: index / 2,
+-                    left: (index % 2 * 10) as f64,
+-                    width: 10.,
+-                    height: 20.,
+-                    baseline: (index / 2 * 20 + 15) as f64,
+-                    style,
+-                    ..Letter::default()
+-                })
+-                .collect()
++        let lines = |shown, style| {
++            let mut letters = text(shown, 0., style);
++            for (index, letter) in letters.iter_mut().enumerate() {
++                letter.line = index / 2;
++                letter.left = (index % 2 * 10) as f64;
++                letter.center += (letter.line * 20) as f64;
++                letter.baseline += (letter.line * 20) as f64;
++            }
++            letters
+         };
+         let change = Change { curve: Some(ease(0.32 * 0.35, 0.05)), ..Change::default() };
+         let hits = [None, None, Some(2), Some(3), None, None];
+-        let plan = morph(&lines(0), &lines(1), &hits, change);
++        let plan = morph(&lines("ab cd ef", 0), &lines("xy cd uv", 1), &hits, change);
+         let restyled = morph(&text("cd", 0., 0), &text("cd", 0., 1), &first(2, 2), change);
+         let steps = at(&plan, 0.125);
+         let shown: Vec<_> = steps.iter().map(|step| step.shown).collect();
+@@ -565,7 +562,7 @@ mod tests {
+         let plan = morph(&text("ab", 0., 0), &text("ab c", 0., 0), &first(2, 2), change);
+         assert_eq!(at(&plan, 0.1)[0].pose.x, 10.);
+         assert!(close(at(&plan, 0.3)[0].pose.x, 5.));
+-        assert!((0.49..0.51).contains(&plan.duration()));
++        assert!(0.49 < plan.duration() && plan.duration() < 0.51);
+     }
+ 
+     #[test]
+@@ -576,6 +573,8 @@ mod tests {
+         };
+         assert!(!starts(0, 1) && !starts(1, 0) && !starts(300, 301));
+         assert!(starts(300, 300));
++        let same = text(&"a".repeat(300), 0., 0);
++        assert_eq!(morph(&same, &same, &first(300, 300), Change::default()).tracks().len(), 300);
+     }
+ 
+     #[test]
+@@ -593,9 +592,11 @@ mod tests {
+             Step { shown: Shown::Kept(1), pose: moved(-20., 4.) },
+         ]);
+         for elapsed in [0., 0.1, 1.] {
+-            let steps = at(&plan, elapsed);
+-            let kept = steps.iter().filter(|step| matches!(step.shown, Shown::Kept(_)));
+-            assert_eq!(kept.filter(|step| step.pose.opacity == 1.).count(), 2);
++            let parts = plan.steps(elapsed).filter_map(|step| match step.shown {
++                Shown::Kept(index) => Some((kept[index].bytes.clone(), step.pose.opacity)),
++                _ => None,
++            });
++            assert_eq!(parts.collect::<Vec<_>>(), [(0..700, 1.), (707..1407, 1.)]);
+         }
+         assert_eq!(at(&plan, 1.).len(), 7);
+         assert!(at(&plan, 1.).iter().all(|step| step.pose == Pose::REST) && plan.duration() < 1.);
+diff --git a/rust/motion/tests/linear.rs b/rust/motion/tests/linear.rs
+index 56e8900b8..20d22e075 100644
+--- a/rust/motion/tests/linear.rs
++++ b/rust/motion/tests/linear.rs
+@@ -56,6 +56,9 @@ fn one_value_gives_every_part() {
+     assert_eq!(shown.scrubber, Some(Rect::new(90.0, 7.0, 10.0, 6.0)));
+     let later = geometry.parts(0.6, &bounds, 2.0, None);
+     assert!(later.preview.is_none() && later.scrubber.is_none());
++    let full = LinearGeometry { insets: Insets::default(), ..geometry };
++    let later = full.parts(0.6, &bounds, 2.0, None);
++    assert!(later.preview.is_none() && later.scrubber.is_none());
+ }
+ 
+ #[test]
+@@ -78,6 +81,10 @@ fn only_a_change_with_a_curve_from_a_shown_bar_glides() {
+     assert!(LinearGlide::new(None, &to, Some(linear()), 0.0).is_none());
+     assert!(LinearGlide::new(Some(&from), &to, None, 0.0).is_none());
+     assert!(LinearGlide::new(Some(&from), &fetched, Some(linear()), 0.0).is_none());
++    let mut bar = LinearGeometry::default();
++    bar.options.fetching = 1.0;
++    let full = bar.parts(0.2, &Rect::new(0.0, 0.0, 200.0, 20.0), 2.0, KNOB);
++    assert!(LinearGlide::new(Some(&parts(0.2, KNOB)), &full, Some(linear()), 0.0).is_none());
+     assert!(LinearGlide::new(Some(&from), &to, Some(linear()), 0.0).is_some());
+ }
+ 
+diff --git a/rust/render/src/text_pairs.rs b/rust/render/src/text_pairs.rs
+index 3c2390474..bf2de7120 100644
+--- a/rust/render/src/text_pairs.rs
++++ b/rust/render/src/text_pairs.rs
+@@ -119,14 +119,21 @@ impl<'a> Edit<'a> {
+ mod tests {
+     use super::*;
+     fn links(a: &str, b: &str) -> Vec<Option<usize>> {
+-        let ranges = |s: &str| {
+-            s.char_indices()
+-                .filter(|(_, c)| !c.is_whitespace())
+-                .map(|(i, c)| i..i + c.len_utf8())
+-                .collect::<Vec<_>>()
+-        };
+-        pairs(a, &ranges(a), b, &ranges(b))
++        pairs(a, &letters(a).unwrap(), b, &letters(b).unwrap())
+     }
++
++    #[test]
++    fn matches_for_letter_motion() {
++        assert!(links("Follow", "Following").into_iter().eq((0..6).map(Some)));
++        assert!(links("Following", "Follow").into_iter().eq((0..6).map(Some).chain([None; 3])));
++        assert_eq!(links("a", "a"), [Some(0)]);
++        assert_eq!(links("ab cd ef", "xy cd uv"), [None, None, Some(2), Some(3), None, None]);
++        assert_eq!(links("cd", "cd"), [Some(0), Some(1)]);
++        assert_eq!(links("ab", "ab c"), [Some(0), Some(1)]);
++        let same = "a".repeat(300);
++        assert!(links(&same, &same).into_iter().eq((0..300).map(Some)));
++    }
++
+     #[test]
+     fn text_morph_pairs_keep_edges_and_require_half_of_an_edited_word() {
+         assert_eq!(links("125", "456"), [None, None, None]);
+@@ -141,7 +148,15 @@ mod tests {
+ 
+     #[test]
+     fn letters_skip_spaces_and_count_whole_signs() {
+-        assert_eq!(letters("a \u{e9}\u{1f44d}\u{1f3fd}\u{431}").unwrap(), [0..1, 2..4, 4..12, 12..14]);
++        let text = "a \u{e9}\u{1f44d}\u{1f3fd}\u{431}";
++        let bytes = letters(text).unwrap();
++        assert_eq!(bytes, [0..1, 2..4, 4..12, 12..14]);
++        assert_eq!(starts(text, &bytes), [0, 2, 3, 7]);
++        let units: Vec<_> = text.encode_utf16().collect();
++        let found = clusters(&units, 0..units.len());
++        assert!(found.into_iter().map(|(range, _)| range).eq([0..1, 1..2, 2..3, 3..7, 7..8]));
++        assert_eq!(letters("").unwrap(), []);
++        assert_eq!(letters(" ").unwrap(), []);
+         assert_eq!(letters(" \n").unwrap(), []);
+         assert_eq!(letters(&"a".repeat(MAX_LETTERS)).unwrap().len(), MAX_LETTERS);
+         assert!(letters(&"a".repeat(MAX_LETTERS + 1)).is_none());
+diff --git a/rust/runtime/src/display/text_roll.rs b/rust/runtime/src/display/text_roll.rs
+index c75a73c1d..f50a831ae 100644
+--- a/rust/runtime/src/display/text_roll.rs
++++ b/rust/runtime/src/display/text_roll.rs
+@@ -247,6 +247,14 @@ mod tests {
+         assert!(!rolls.tick(Stage::at(1.6), &ViewClocks::default(), &Tree::default()) && !rolls.moving);
+     }
+ 
++    #[test]
++    fn the_start_is_read_on_the_clock_of_the_view() {
++        let mut track = Track { spec: Some(spec(100., 0., false)), ..Track::default() };
++        assert_eq!(track.at(100.5, 0., |time| time - 99.).unwrap().progress, 0.25);
++        track.spec = Some(spec(50., 0., false));
++        assert!(track.at(100.5, 0., |_| 1.5).is_none());
++    }
++
+     #[test]
+     fn a_roll_goes_on_from_where_its_clock_is_moved_to() {
+         let mut rolls = TextRolls::default();
