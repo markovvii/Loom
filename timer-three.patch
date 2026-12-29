@@ -1,0 +1,81 @@
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index 6ba44c956..e525cab9c 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -1162,6 +1162,47 @@ mod tests {
+         assert!(crate::free(id));
+     }
+ 
++    #[test]
++    fn a_wheel_step_names_the_view_and_both_offsets_only_once() {
++        use Input::{Bool, Double, Int, List, Null, Text};
++
++        let id = hosted(r#"ScrollView { Rect().frame(width: 200, height: 1000) }.id("list").frame(width: 200, height: 100)"#);
++        let steps = || super::super::queries::query(id, &[Text("wheelSteps")]).unwrap();
++        let wheel = |time, dy| {
++            let surface = [Int(200), Int(100), Double(time), Int(1), Int(1), Int(0), Null, Int(0)];
++            let turn = [Int(3), Int(50), Int(50), Int(0), Int(dy), Int(0), Int(0), Bool(true), Int(0), Bool(false)];
++            hosted_input(id, &surface, 50., 50., &[List(&turn)]).unwrap();
++            let data = steps();
++            let mut row = data.as_slice();
++            assert_eq!(count(&mut row), 1);
++            assert_eq!(row.split_off_first(), Some(&6));
++            assert_eq!(count(&mut row), 3);
++            let result = (value(&mut row), value(&mut row), value(&mut row));
++            assert!(row.is_empty());
++            assert_eq!(steps(), 0u32.to_le_bytes());
++            result
++        };
++        let (place, node, first) = wheel(0.01, -30);
++        assert_eq!(first, "before=0 after=30 precise=true");
++        assert_eq!(wheel(0.02, -20), (place.clone(), node.clone(), "before=30 after=50 precise=true".to_owned()));
++
++        let surface = [Int(200), Int(100), Double(0.03), Int(1), Int(1), Int(0), Null, Int(0)];
++        let turn = |dy, precise| [Int(3), Int(50), Int(50), Int(0), Int(dy), Int(0), Int(0), Bool(precise), Int(0), Bool(false)];
++        hosted_input(id, &surface, 50., 50., &[List(&turn(-10, true)), List(&turn(-1, false))]).unwrap();
++        let data = steps();
++        let mut row = data.as_slice();
++        assert_eq!(count(&mut row), 2);
++        for precise in [true, false] {
++            assert_eq!(row.split_off_first(), Some(&6));
++            assert_eq!(count(&mut row), 3);
++            assert_eq!(value(&mut row), place);
++            assert_eq!(value(&mut row), node);
++            assert!(value(&mut row).ends_with(&format!("precise={precise}")));
++        }
++        assert!(row.is_empty());
++        assert!(crate::free(id));
++    }
++
+     #[test]
+     fn hosted_wheel_takes_the_lift_of_an_invisible_pull_only_while_the_host_bounces() {
+         use Input::{Bool, Double, Int, List, Null};
+@@ -1191,7 +1232,10 @@ mod tests {
+             assert_eq!(frame(0.04, false), (0, 0.));
+             assert_eq!(wheel(0.04, false, 0., 8), (0, 0.));
+             assert_eq!(wheel(0.05, true, 60., 0).1, -4.);
++            let steps = || super::super::queries::query(id, &[Input::Text("wheelSteps")]).unwrap();
++            assert_ne!(steps(), 0u32.to_le_bytes());
+             assert_eq!(frame(0.06, false), (0, 0.));
++            assert_eq!(steps(), 0u32.to_le_bytes());
+             assert_eq!(wheel(0.06, true, 0., 8), (0, 0.));
+             assert!(crate::free(id));
+         }
+diff --git a/rust/bridge/src/scroll.rs b/rust/bridge/src/scroll.rs
+--- a/rust/bridge/src/scroll.rs
++++ b/rust/bridge/src/scroll.rs
+@@ -2029,6 +2029,14 @@ fn live_events_follow_only_the_claimed_vertical_list() {
+     assert_eq!(live_event(1, true, false, true, 0., 0.), 0);
+ }
+ 
++#[test]
++fn removing_the_last_observer_still_closes_the_active_gesture() {
++    assert_eq!(live_event(1, true, false, false, 0., 0.), 0);
++    assert_eq!(live_event(2, true, false, true, 10., 0.), 0);
++    assert_eq!(live_event(3, true, false, true, 10., 0.), 3);
++    assert_eq!(live_event(3, true, false, false, 10., 0.), 0);
++}
++
+ use loom_runtime::{
+     controls::segments_wheel::{Route as SegmentRoute, SegmentsWheel, WheelEvent},
+     identity::InstanceId,
