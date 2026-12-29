@@ -1,0 +1,158 @@
+diff --git a/Devkit/gpui/src/desktop/window.rs b/Devkit/gpui/src/desktop/window.rs
+index 8f6a99a43..18a1fe286 100644
+--- a/Devkit/gpui/src/desktop/window.rs
++++ b/Devkit/gpui/src/desktop/window.rs
+@@ -3315,6 +3315,10 @@ pub(crate) mod tests {
+             }
+             measurements.push(2);
+         }
++        measured_config(scale, flags, measurements)
++    }
++
++    pub(super) fn measured_config(scale: f64, flags: u8, measurements: Vec<u8>) -> Vec<u8> {
+         [
+             b"LPI1\x06\x04\0\0\0\x06\x08\0\0\0".to_vec(),
+             [200., 100., 10., scale, scale].iter().flat_map(|n: &f64| [vec![4], n.to_le_bytes().to_vec()].concat()).collect(),
+@@ -3324,9 +3328,12 @@ pub(crate) mod tests {
+     }
+ 
+     fn measured_page(document: &str, scale: f64, flags: u8, text_sizes: &[(i64, f64, f64, f64)]) -> u64 {
+-        let config = page_config(scale, flags, text_sizes);
++        open_configured_page(document, 0, &page_config(scale, flags, text_sizes))
++    }
++
++    pub(super) fn open_configured_page(document: &str, trust: u32, config: &[u8]) -> u64 {
+         let document: Vec<_> = (0..document.len()).step_by(2).map(|at| u8::from_str_radix(&document[at..at + 2], 16).unwrap()).collect();
+-        let page = loom_bridge::loom_page_open(document.as_ptr(), document.len(), 0, config.as_ptr(), config.len());
++        let page = loom_bridge::loom_page_open(document.as_ptr(), document.len(), trust, config.as_ptr(), config.len());
+         assert_eq!(page.state, 0);
+         page.id
+     }
+diff --git a/Devkit/gpui/src/desktop/window/step_tests.rs b/Devkit/gpui/src/desktop/window/step_tests.rs
+index cc73ebec4..b0238d3f8 100644
+--- a/Devkit/gpui/src/desktop/window/step_tests.rs
++++ b/Devkit/gpui/src/desktop/window/step_tests.rs
+@@ -2483,6 +2483,7 @@ const MIXED_SPIN: &str = "4c4f4f4d04000300092332303830323066660a746f704c65616469
+ 
+ #[derive(Clone, Copy, Debug)]
+ struct Page {
++    open: fn(&str, f64, u8) -> u64,
+     document: &'static str,
+     at: [f32; 4],
+     radius: f64,
+@@ -2492,7 +2493,7 @@ struct Page {
+     is_behind: bool,
+ }
+ 
+-const PAGE: Page = Page { document: SPIN, at: [0., 0., 1., 1.], radius: 0., back: 0, is_dark: false, is_late: false, is_behind: false };
++const PAGE: Page = Page { open: super::tests::open_page_with, document: SPIN, at: [0., 0., 1., 1.], radius: 0., back: 0, is_dark: false, is_late: false, is_behind: false };
+ 
+ thread_local! {
+     static SPINS: Cell<Option<(u64, Page)>> = const { Cell::new(None) };
+@@ -2533,7 +2534,7 @@ struct PageStand(Stand);
+ 
+ impl PageStand {
+     fn new(page: Page, scale: f32) -> Self {
+-        SPINS.set(Some((super::tests::open_page_with(page.document, scale.into(), u8::from(page.is_dark) | if page.is_behind { 64 } else { 0 }), page)));
++        SPINS.set(Some(((page.open)(page.document, scale.into(), u8::from(page.is_dark) | if page.is_behind { 64 } else { 0 }), page)));
+         Self(Stand::of(draw_page, scale))
+     }
+ 
+@@ -2850,3 +2851,97 @@ fn narrowing_window_before_restage_does_not_stage_old_width() {
+     let at = (20 * 80 + 70) * 4;
+     assert_eq!(&pixels[at..at + 4], &[0, 0, 255, 255]);
+ }
++
++const CLOCK: &str = "4c4f4f4d06000c000468616e6401780179056375727665086475726174696f6e0672657065617408726f746174696f6e0573696e63650574696d6573066c696e6561720a746f704c656164696e6702020203060405060708090000000000030400071d0005010a0003160b0003162c0004000000000000e03f2d0004000000000000f83f5500080004000000000000e03f04000000000000e03f48000801050a030c020602030003d0050302060203000302000400071d0005010a0003180b0003182c0003002d0003025500080004000000000000e03f04000000000000e03f48000801050a0302020602030003d0050302060203000302000200050200050b0a00031c0b00031c2c000400000000002044402d00040000000000403440020001020000070000";
++const SENDING: Page = Page { document: CLOCK, open: open_clock::<2>, ..PAGE };
++
++fn open_clock<const TRUST: u32>(document: &str, scale: f64, flags: u8) -> u64 {
++    let int = |n: i64| [vec![3], n.to_le_bytes().to_vec()].concat();
++    let hand = [vec![6, 1, 0, 0, 0, 6, 4, 0, 0, 0], int(1), vec![5, 4, 0, 0, 0], b"hand".to_vec(), int(24), int(24)].concat();
++    super::tests::open_configured_page(document, TRUST, &super::tests::measured_config(scale, flags, hand))
++}
++
++struct HandImage;
++
++impl HandImage {
++    fn install() -> Self {
++        extern "C" fn image(
++            _: safer_ffi::prelude::char_p::Raw, _: safer_ffi::prelude::char_p::Raw,
++            _: f64, _: f64, _: f64, _: u32,
++        ) -> media::named_pictures::HostPicture {
++            let mut pixels = [0u8; 24 * 24 * 4];
++            for y in 2..14 {
++                let left = (y * 24 + 11) * 4;
++                pixels[left..left + 8].fill(255);
++            }
++            let made = media::loom_image_derive(pixels.as_slice().into(), 24);
++            media::named_pictures::HostPicture { id: made.id, ticket: made.ticket, width: 24., height: 24., ..Default::default() }
++        }
++        media::named_pictures::loom_host_page_image_source(Some(image));
++        Self
++    }
++}
++
++impl Drop for HandImage {
++    fn drop(&mut self) {
++        REFUSES.set(false);
++        media::named_pictures::loom_host_page_image_source(None);
++    }
++}
++
++#[test]
++fn both_hands_of_the_sending_clock_turn_without_advancing_the_page() {
++    let _guard = exclusive();
++    let _image = HandImage::install();
++    let page = Page { at: [3.25, 1., 1., 1.], ..SENDING };
++    let mut stand = PageStand::new(page, 2.);
++    stand.0.pass(10.125);
++    let before = (STAGED.get(), ADVANCED.get());
++    let times = [10.25, 10.501, 10.9599, 11., 11.0401, 11.125, 12.125, 17.125];
++    let frames = times.map(|t| {
++        stand.0.pass(t);
++        stand.0.pixels()
++    });
++    let calls = (STAGED.get() - before.0, ADVANCED.get() - before.1);
++    drop(stand);
++    assert!(frames[0] != frames[1], "the fast hand");
++    assert!(frames[5] != frames[6], "the slow hand");
++    assert!(frames[5] == frames[7], "the common period");
++    for (time, shown) in times.into_iter().zip(frames) {
++        assert!(page_without_turns(page, 2., time) == shown, "pair at {time}");
++    }
++    assert_eq!(calls, (0, 0), "page frames and advances");
++}
++
++#[test]
++fn the_sending_clock_keeps_time_when_a_repaint_moves_and_resizes_the_page() {
++    let _guard = exclusive();
++    let _image = HandImage::install();
++    let mut stand = PageStand::new(SENDING, 2.);
++    stand.0.pass(10.125);
++    let moments = [(10.25, 1.25), (10.501, 1.5), (10.9999, 1.25), (11., 1.5), (11.0001, 1.), (11.125, 1.25), (12., 1.3), (12.125, 0.7)];
++    let frames = moments.map(|(time, zoom)| {
++        let page = Page { at: [3.25, 1., zoom, 1.], ..SENDING };
++        stand.change(|p| { p.is_late = true; p.at = page.at; });
++        TEST_TIME.set(Some(time));
++        stand.0.repaint();
++        (page, stand.0.pixels())
++    });
++    drop(stand);
++    for ((time, zoom), (page, shown)) in moments.into_iter().zip(frames) {
++        assert!(page_without_turns(page, 2., time) == shown, "zoom {zoom} at {time}");
++    }
++}
++
++#[test]
++fn a_user_picture_still_obeys_the_limit_on_repeats() {
++    let _guard = exclusive();
++    let _image = HandImage::install();
++    let mut stand = PageStand::new(Page { open: open_clock::<0>, ..SENDING }, 1.);
++    stand.0.pass(moment(1));
++    let before = ADVANCED.get();
++    for step in 2..12 {
++        stand.0.pass(moment(step));
++    }
++    assert!(ADVANCED.get() > before);
++}
