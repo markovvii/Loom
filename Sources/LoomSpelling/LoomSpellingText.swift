@@ -36,42 +36,11 @@ public enum LoomSpellingScript: Hashable, Sendable, CaseIterable {
     }
 
     public init?(tag: String) {
-        let parts = tag.lowercased().split { $0 == "-" || $0 == "_" }
-        guard let language = parts.first else { return nil }
-        if parts.contains("latn") || parts.contains("latin") {
-            self = .latin
-        } else if parts.contains("cyrl") {
-            self = .cyrillic
-        } else if parts.contains("arab") {
-            self = .arabic
-        } else if parts.contains("mong") {
-            return nil
-        } else {
-            self.init(language: String(language))
-        }
+        self.init(code: tag.withCString { loom_spelling_script($0, tag.utf8.count, true) })
     }
 
     public init?(language: String) {
-        switch language.lowercased() {
-        case "el": self = .greek
-        case "ru", "uk", "be", "bg", "mk", "sr", "kk", "ky", "tg", "tt", "mn", "ba", "cv", "os", "sah", "rue", "ce", "kv", "udm": self = .cyrillic
-        case "hy": self = .armenian
-        case "he", "iw", "yi": self = .hebrew
-        case "ar", "fa", "ur", "ug", "ps", "ckb", "sd": self = .arabic
-        case "hi", "mr", "ne", "sa", "bho", "mai": self = .devanagari
-        case "bn", "as": self = .bengali
-        case "pa": self = .gurmukhi
-        case "gu": self = .gujarati
-        case "ta": self = .tamil
-        case "te": self = .telugu
-        case "kn": self = .kannada
-        case "ml": self = .malayalam
-        case "si": self = .sinhala
-        case "ka": self = .georgian
-        case "ko": self = .hangul
-        case "th", "lo", "km", "my", "bo", "ja", "zh": return nil
-        default: self = .latin
-        }
+        self.init(code: language.withCString { loom_spelling_script($0, language.utf8.count, false) })
     }
 }
 

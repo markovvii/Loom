@@ -1,5 +1,37 @@
 use loom_spelling::{Script, finished, surroundings, words};
 
+#[test]
+fn languages_of_the_system_dictionaries() {
+    use Script::*;
+    for (languages, script) in [
+        ("en EN xyz Hİ", Latin),
+        ("el", Greek),
+        ("ru uk be bg mk sr kk ky tg tt mn ba cv os sah rue ce kv udm", Cyrillic),
+        ("hy", Armenian),
+        ("he iw yi", Hebrew),
+        ("ar fa ur ug ps ckb sd", Arabic),
+        ("hi mr ne sa bho mai", Devanagari),
+        ("bn as", Bengali),
+        ("pa", Gurmukhi),
+        ("gu", Gujarati),
+        ("ta", Tamil),
+        ("te", Telugu),
+        ("kn", Kannada),
+        ("ml", Malayalam),
+        ("si", Sinhala),
+        ("ka", Georgian),
+        ("ko", Hangul),
+    ] {
+        for language in languages.split_whitespace() {
+            assert_eq!(Script::language(language), Some(script), "{language}");
+            assert_eq!(Script::language(&language.to_uppercase()), Some(script), "{language}");
+        }
+    }
+    for language in ["th", "lo", "km", "my", "bo", "ja", "zh"] {
+        assert_eq!(Script::language(language), None, "{language}");
+    }
+}
+
 fn shown(text: &str) -> Vec<String> {
     let letters: Vec<u16> = text.encode_utf16().collect();
     words(&letters, 0..letters.len())

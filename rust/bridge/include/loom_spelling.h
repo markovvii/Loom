@@ -5,6 +5,7 @@
 
 typedef struct { size_t start; size_t end; bool ok; } LoomSpellingRange;
 
+uint8_t loom_spelling_script(const char *_Nonnull text, size_t length, bool tag);
 LoomBridgeAnswer loom_spelling_words(const uint16_t *_Nonnull text, size_t length);
 LoomBridgeAnswer loom_spelling_scan(const uint16_t *_Nonnull text, size_t length, size_t start, size_t end);
 LoomSpellingRange loom_spelling_surroundings(const uint16_t *_Nonnull text, size_t length, size_t start, size_t end);

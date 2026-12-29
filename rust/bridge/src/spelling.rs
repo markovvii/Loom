@@ -332,6 +332,29 @@ fn push_header(word: &Word, parts: usize, joined: usize, out: &mut Vec<u8>) {
     push_utf8_u16(&word.letters, out);
 }
 
+pub(crate) fn script(text: &str, tag: bool) -> u8 {
+    let script = if !tag {
+        Script::language(text)
+    } else if text.is_ascii() {
+        Script::from_tag_parts(text.split(['-', '_']))
+    } else {
+        let mut rest = text;
+        Script::from_tag_parts(std::iter::from_fn(|| {
+            if rest.is_empty() {
+                return None;
+            }
+            let length = loom_strings::characters(rest)
+                .take_while(|c| !matches!(*c, "-" | "_"))
+                .map(str::len)
+                .sum();
+            let (part, tail) = rest.split_at(length);
+            rest = tail.get(1..).unwrap_or_default();
+            Some(part)
+        }))
+    };
+    script.map_or(u8::MAX, script_code)
+}
+
 fn script_code(script: Script) -> u8 {
     match script {
         Script::Latin => 0,

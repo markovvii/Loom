@@ -604,6 +604,11 @@ extern "C" fn loom_wire_bytes_json(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn loom_spelling_script(text: *const c_char, length: usize, tag: bool) -> u8 {
+    guard(u8::MAX, || code_text(text.cast(), length, u8::MAX, |text| spelling::script(text, tag)))
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn loom_spelling_words(text: *const u16, length: usize) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || lend(text, length, spelling::words))
 }
@@ -9077,6 +9082,28 @@ extern "C" fn loom_reel_released(numbers: *mut u64, count: usize) -> usize {
 mod spelling_tests {
     use super::*;
     use std::ptr::{null, null_mut};
+
+    #[test]
+    fn dictionary_tags_choose_one_script_and_preserve_character_boundaries() {
+        let read = |s: &str, tag| loom_spelling_script(s.as_ptr().cast(), s.len(), tag);
+        assert_eq!(read("sR-LATIN-rs", true), 0);
+        assert_eq!(read("el_Mong_Cyrl_Arab_Latn", true), 0);
+        assert_eq!(read("el_Mong_Arab_cyrL", true), 2);
+        assert_eq!(read("el_Mong_Arab", true), 5);
+        assert_eq!(read("mn-Mong", true), u8::MAX);
+        assert_eq!(read("___el--GR", true), 1);
+        assert_eq!(read("ru-\u{301}", true), 0);
+        assert_eq!(read("ru-🇺🇸", true), 2);
+        assert_eq!(read("Ko", true), 16);
+        assert_eq!(read("sr-Cyrl", false), 0);
+        assert_eq!(read("sr-Cyrl", true), 2);
+        assert_eq!(read("zh", false), u8::MAX);
+        assert_eq!(read("-_", true), u8::MAX);
+        assert_eq!(read("", true), u8::MAX);
+        assert_eq!(read("", false), 0);
+        assert_eq!(loom_spelling_script(null(), 1, false), u8::MAX);
+        assert_eq!(loom_spelling_script([0xff_u8].as_ptr().cast(), 1, true), u8::MAX);
+    }
 
     #[test]
     fn spelling_c_entry_points_refuse_null_and_round_trip() {

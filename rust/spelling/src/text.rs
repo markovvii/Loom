@@ -27,6 +27,62 @@ pub enum Script {
 }
 
 impl Script {
+    pub fn from_tag_parts<'a>(parts: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let mut parts = parts.filter(|part| !part.is_empty());
+        let language = parts.next()?;
+        let mut cyrillic = false;
+        let mut arabic = false;
+        let mut mongolian = false;
+        for part in std::iter::once(language).chain(parts) {
+            if part.eq_ignore_ascii_case("latn") || part.eq_ignore_ascii_case("latin") {
+                return Some(Self::Latin);
+            }
+            cyrillic |= part.eq_ignore_ascii_case("cyrl");
+            arabic |= part.eq_ignore_ascii_case("arab");
+            mongolian |= part.eq_ignore_ascii_case("mong");
+        }
+        if cyrillic {
+            Some(Self::Cyrillic)
+        } else if arabic {
+            Some(Self::Arabic)
+        } else if mongolian {
+            None
+        } else {
+            Self::language(language)
+        }
+    }
+
+    pub fn language(language: &str) -> Option<Self> {
+        let lower;
+        let language = if language.bytes().all(|c| c.is_ascii_lowercase()) {
+            language
+        } else {
+            lower = language.to_lowercase();
+            &lower
+        };
+        Some(match language {
+            "el" => Self::Greek,
+            "ru" | "uk" | "be" | "bg" | "mk" | "sr" | "kk" | "ky" | "tg" | "tt" | "mn" | "ba" | "cv" | "os"
+            | "sah" | "rue" | "ce" | "kv" | "udm" => Self::Cyrillic,
+            "hy" => Self::Armenian,
+            "he" | "iw" | "yi" => Self::Hebrew,
+            "ar" | "fa" | "ur" | "ug" | "ps" | "ckb" | "sd" => Self::Arabic,
+            "hi" | "mr" | "ne" | "sa" | "bho" | "mai" => Self::Devanagari,
+            "bn" | "as" => Self::Bengali,
+            "pa" => Self::Gurmukhi,
+            "gu" => Self::Gujarati,
+            "ta" => Self::Tamil,
+            "te" => Self::Telugu,
+            "kn" => Self::Kannada,
+            "ml" => Self::Malayalam,
+            "si" => Self::Sinhala,
+            "ka" => Self::Georgian,
+            "ko" => Self::Hangul,
+            "th" | "lo" | "km" | "my" | "bo" | "ja" | "zh" => return None,
+            _ => Self::Latin,
+        })
+    }
+
     pub fn of(letter: u16) -> Option<Self> {
         Some(match letter {
             0x41..=0x5A | 0x61..=0x7A | 0xAA | 0xBA => Self::Latin,
