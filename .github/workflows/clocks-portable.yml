@@ -1,0 +1,67 @@
+name: Keep the playback clock cases in Rust
+on:
+  push:
+    branches: [codex/qa28-clocks-portable]
+permissions:
+  contents: read
+env:
+  SOURCE: 8ec1f9e49c4a9503826c374d4d0ee27883a5242f
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+          sparse-checkout: |
+            rust
+            Tests/Fixtures
+            Tests/LoomTests
+            scripts
+      - name: Verify the two Swift files and run the unchanged motion tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo '4418d4a4d17589ef00ae30b705548893b28b0d99eaf7cad485b193e7ae39b2d6  ../checks/clocks.patch' | sha256sum --check
+          git apply --whitespace=error --check ../checks/clocks.patch
+          rustup default stable
+          rustc --version
+          cargo --version
+          cd rust
+          cargo test --locked -p loom-motion --lib --tests -- --test-threads=3
+      - name: Verify that only tests changed and run the motion tests again
+        run: |
+          set -euo pipefail
+          git apply --whitespace=error ../checks/clocks.patch
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          git diff --stat
+          test "$(git diff --name-only -- '*.swift' | wc -l)" = 2
+          git show HEAD:rust/motion/src/media_clock.rs | sed '/^#\[cfg(test)\]/,$d' > "$RUNNER_TEMP/unchanged"
+          sed '/^#\[cfg(test)\]/,$d' rust/motion/src/media_clock.rs | cmp - "$RUNNER_TEMP/unchanged"
+          cd rust
+          cargo test --locked -p loom-motion --lib --tests -- --test-threads=3
+          cargo test --release --locked -p loom-motion --lib media_clock::tests
+          cargo test --release --locked -p loom-motion --test linear
