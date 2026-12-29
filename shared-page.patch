@@ -1,0 +1,324 @@
+diff --git a/Sources/LoomCore/ListOps.swift b/Sources/LoomCore/ListOps.swift
+index d4a1951dc..82d7fdf3d 100644
+--- a/Sources/LoomCore/ListOps.swift
++++ b/Sources/LoomCore/ListOps.swift
+@@ -480,29 +480,18 @@ public enum LoomListMerge {
+     ) -> [LoomListOp] {
+         if result.removed.isEmpty && result.inserted.isEmpty && result.updated.isEmpty { return [] }
+         return left.withBuffer { lp in
+-            var removedSet = Set<Int>(minimumCapacity: result.removed.count)
+-            for r in result.removed { removedSet.insert(r) }
+-
+-            var movedOld = Set<Int>()
+-            for (_, _, oldIdx) in result.inserted {
+-                if let oldIdx, removedSet.contains(oldIdx) { movedOld.insert(oldIdx) }
+-            }
+-
+-            var pureDeletes: [Int] = []
+-            pureDeletes.reserveCapacity(result.removed.count - movedOld.count)
+-            for r in result.removed where !movedOld.contains(r) {
+-                pureDeletes.append(r)
+-            }
++            var movedOld = Set(result.inserted.compactMap { $0.oldIndex })
++            if !movedOld.isEmpty { movedOld.formIntersection(result.removed) }
+ 
+             var ops: [LoomListOp] = []
+-            ops.reserveCapacity(pureDeletes.count + result.inserted.count + result.updated.count)
++            ops.reserveCapacity(result.removed.count - movedOld.count + result.inserted.count + result.updated.count)
+ 
+-            for r in pureDeletes.reversed() {
++            for r in result.removed.reversed() where !movedOld.contains(r) {
+                 ops.append(.remove(key: key(lp[r]), at: r + indexOffset))
+             }
+ 
+             var planner = movedOld.isEmpty ? nil : MovePlanner(removed: result.removed, moved: movedOld)
+-            var movedUpdates: [(newIndex: Int, item: T, oldIdx: Int)] = []
++            var movedUpdates: [(newIndex: Int, item: T, oldIndex: Int)] = []
+ 
+             for (placed, insertion) in result.inserted.enumerated() {
+                 let (newIdx, item, previousIndex) = insertion
+@@ -514,33 +503,24 @@ public enum LoomListMerge {
+                     if from != target {
+                         ops.append(.move(key: key(lp[oldIdx]), to: target + indexOffset, from: from + indexOffset))
+                     }
+-                    movedUpdates.append((newIndex: newIdx, item: item, oldIdx: oldIdx))
++                    movedUpdates.append((newIndex: newIdx, item: item, oldIndex: oldIdx))
+                 } else {
+                     ops.append(.insert(at: target + indexOffset, record: record(item)))
+                 }
+             }
+ 
+             @inline(__always)
+-            func appendUpdate(newIdx: Int, item: T, oldIdx: Int) {
+-                let k = key(item)
+-                if let patch, let op = patch(lp[oldIdx], item, k, newIdx + indexOffset) {
++            func appendUpdate(_ change: (newIndex: Int, item: T, oldIndex: Int)) {
++                let k = key(change.item)
++                let at = change.newIndex + indexOffset
++                if let op = patch?(lp[change.oldIndex], change.item, k, at)
++                    ?? LoomListMerge.diffUpdateOp(key: k, old: record(lp[change.oldIndex]), new: record(change.item), at: at) {
+                     ops.append(op)
+-                } else {
+-                    let oldRec = record(lp[oldIdx])
+-                    let newRec = record(item)
+-                    if let op = LoomListMerge.diffUpdateOp(key: k, old: oldRec, new: newRec, at: newIdx + indexOffset) {
+-                        ops.append(op)
+-                    }
+                 }
+             }
+ 
+-            for (newIdx, item, oldIdx) in movedUpdates {
+-                appendUpdate(newIdx: newIdx, item: item, oldIdx: oldIdx)
+-            }
+-
+-            for (newIdx, item, oldIdx) in result.updated {
+-                appendUpdate(newIdx: newIdx, item: item, oldIdx: oldIdx)
+-            }
++            for update in movedUpdates { appendUpdate(update) }
++            for update in result.updated { appendUpdate(update) }
+ 
+             return ops
+         }
+@@ -549,22 +529,15 @@ public enum LoomListMerge {
+     public static func diffUpdateOp(key: Value, old: Value, new: Value, at index: Int) -> LoomListOp? {
+         if LazyEdit.same(old, new) { return nil }
+         if case let .record(oldRec) = old, case let .record(newRec) = new {
+-            if oldRec.sameStorage(as: newRec) { return nil }
+             let changed = LoomRuntime.changedKeys(oldRec, newRec)
+             if changed.isEmpty { return nil }
+             if changed.count <= 12 && changed.count * 2 < newRec.count {
+-                var fields: [String: Value] = [:]
+-                fields.reserveCapacity(changed.count)
+-                var allPresent = true
++                var fields = Dictionary<String, Value>(minimumCapacity: changed.count)
+                 for f in changed {
+-                    if let v = newRec[f] {
+-                        fields[f] = v
+-                    } else {
+-                        allPresent = false
+-                        break
+-                    }
++                    guard let value = newRec[f] else { return .update(key: key, record: new, at: index) }
++                    fields[f] = value
+                 }
+-                if allPresent { return .patch(key: key, fields: fields, at: index) }
++                return .patch(key: key, fields: fields, at: index)
+             }
+         }
+         return .update(key: key, record: new, at: index)
+diff --git a/Sources/LoomCore/ListTable.swift b/Sources/LoomCore/ListTable.swift
+index 2873c0c4d..8050bf95b 100644
+--- a/Sources/LoomCore/ListTable.swift
++++ b/Sources/LoomCore/ListTable.swift
+@@ -16,60 +16,48 @@ public struct LoomReversedListIndex {
+         if count < Int32.max, upper &- lower >= 0, upper &- lower < count * 2 + 64 {
+             base = lower
+             indices = [Int32](repeating: -1, count: upper - lower + 1)
+-            for (index, key) in keys.enumerated() {
+-                indices[key - lower] = Int32(index)
+-            }
+         } else {
+             sparse.reserveCapacity(count)
+-            for (index, key) in keys.enumerated() {
+-                sparse[key] = index
+-            }
+         }
++        index(keys, at: 0)
+     }
+ 
+-    public subscript(key: Int) -> Int? {
+-        let orderIndex: Int
++    @inline(__always)
++    private mutating func index(_ keys: some Collection<Int>, at start: Int) {
+         if indices.isEmpty {
+-            guard let stored = sparse[key] else { return nil }
+-            orderIndex = stored
++            for (offset, key) in keys.enumerated() {
++                sparse[key] = start + offset
++            }
+         } else {
+-            let offset = key &- base
+-            guard indices.indices.contains(offset) else { return nil }
+-            let stored = indices[offset]
+-            guard stored >= 0 else { return nil }
+-            orderIndex = Int(stored)
++            for (offset, key) in keys.enumerated() {
++                indices[key &- base] = Int32(start + offset)
++            }
+         }
+-        return count - 1 - orderIndex
++    }
++
++    public subscript(key: Int) -> Int? {
++        if indices.isEmpty { return sparse[key].map { count - 1 - $0 } }
++        let offset = key &- base
++        guard indices.indices.contains(offset), indices[offset] >= 0 else { return nil }
++        return count - 1 - Int(indices[offset])
+     }
+ 
+     public mutating func applyInsert(at insertionIndex: Int, inserted: ArraySlice<Int>, tail: ArraySlice<Int>, total: Int) -> Bool {
+         guard count > 0, total < Int32.max, total == count + inserted.count, insertionIndex >= 0, insertionIndex == count - tail.count else { return false }
+-        if indices.isEmpty {
+-            for (offset, key) in inserted.enumerated() {
+-                sparse[key] = insertionIndex + offset
++        if !indices.isEmpty {
++            var neededUpper = base + (indices.count - 1)
++            for key in inserted {
++                if key < base { return false }
++                if key > neededUpper { neededUpper = key }
+             }
+-            for (offset, key) in tail.enumerated() {
+-                sparse[key] = insertionIndex + inserted.count + offset
++            let newSpan = (neededUpper &- base) &+ 1
++            guard newSpan > 0, newSpan < total * 2 + 64, tail.allSatisfy({ indices.indices.contains($0 &- base) }) else { return false }
++            if newSpan > indices.count {
++                indices.append(contentsOf: repeatElement(-1, count: newSpan - indices.count))
+             }
+-            count = total
+-            return true
+-        }
+-        var neededUpper = base + (indices.count - 1)
+-        for key in inserted {
+-            if key < base { return false }
+-            if key > neededUpper { neededUpper = key }
+-        }
+-        let newSpan = (neededUpper &- base) &+ 1
+-        guard newSpan > 0, newSpan < total * 2 + 64, tail.allSatisfy({ indices.indices.contains($0 &- base) }) else { return false }
+-        if newSpan > indices.count {
+-            indices.append(contentsOf: repeatElement(-1, count: newSpan - indices.count))
+-        }
+-        for (offset, key) in inserted.enumerated() {
+-            indices[key - base] = Int32(insertionIndex + offset)
+-        }
+-        for (offset, key) in tail.enumerated() {
+-            indices[key - base] = Int32(insertionIndex + inserted.count + offset)
+         }
++        index(inserted, at: insertionIndex)
++        index(tail, at: total - tail.count)
+         count = total
+         return true
+     }
+@@ -84,22 +72,13 @@ public struct LoomReversedListIndex {
+             for key in removed {
+                 sparse.removeValue(forKey: key)
+             }
+-            for (offset, key) in tail.enumerated() {
+-                sparse[key] = removalIndex + offset
+-            }
+-            count = total
+-            return true
+-        }
+-        guard indices.count <= total * 2 + 64, tail.allSatisfy({ indices.indices.contains($0 &- base) }) else { return false }
+-        for key in removed {
+-            let offset = key &- base
+-            if offset >= 0, offset < indices.count {
+-                indices[offset] = -1
++        } else {
++            guard indices.count <= total * 2 + 64, tail.allSatisfy({ indices.indices.contains($0 &- base) }) else { return false }
++            for key in removed where indices.indices.contains(key &- base) {
++                indices[key &- base] = -1
+             }
+         }
+-        for (offset, key) in tail.enumerated() {
+-            indices[key - base] = Int32(removalIndex + offset)
+-        }
++        index(tail, at: removalIndex)
+         count = total
+         return true
+     }
+@@ -193,8 +172,12 @@ extension LoomTestPage: LoomListPublisher {
+ 
+ public extension LoomListPublisher {
+     func publishList(_ slot: String, updates: [LoomListOp]?, count: Int, fallback: () -> [Value]) -> (rows: [Value], incremental: Bool) {
++        let session: LoomRustSession? = if count >= 64, updates?.count == 1, case .update? = updates?.first {
++            (self as? LoomRuntime)?.pageSession ?? (self as? LoomTestPage)?.pageSession
++        } else { nil }
++        var previous = session?.publishedList
+         if count <= VM.collectionLimit, let updates, applyListOps(slot, updates),
+-           let applied = value(of: slot)?.asList, applied.count == count {
++           let applied = session?.changedList(slot, from: &previous) ?? value(of: slot)?.asList, applied.count == count {
+             return (applied, true)
+         }
+         let rows = fallback()
+diff --git a/Sources/LoomCore/RustPacket.swift b/Sources/LoomCore/RustPacket.swift
+index 2e9eb8b94..e86ef068d 100644
+--- a/Sources/LoomCore/RustPacket.swift
++++ b/Sources/LoomCore/RustPacket.swift
+@@ -263,6 +263,7 @@ package struct LoomRustReader {
+ 
+     package init(_ bytes: [UInt8], start: Int = 0, count: Int? = nil) { self.bytes = bytes; at = start < 0 ? bytes.count : start; end = max(0, min(count ?? bytes.count, bytes.count)) }
+     package var firstFlag: Bool { at < end && bytes[at] != 0 }
++    var byteCount: Int { end }
+     package var isAtEnd: Bool { at >= end }
+     package mutating func slice(_ n: Int) -> LoomRustReader? { guard n >= 0, n <= end - at else { return nil }; defer { at += n }; return LoomRustReader(bytes, start: at, count: at + n) }
+ 
+diff --git a/Sources/LoomCore/RustSession.swift b/Sources/LoomCore/RustSession.swift
+index 32483bb22..b0abfb937 100644
+--- a/Sources/LoomCore/RustSession.swift
++++ b/Sources/LoomCore/RustSession.swift
+@@ -476,6 +476,25 @@ package final class LoomRustSession {
+     }
+     package func listCount(_ slot: Int) -> Int? { value([.string("listCount"), .int(slot)]).asInt }
+     package func read(_ slot: Int) -> Value { value([.string("read"), .int(slot)]) }
++    typealias ListRead = (slot: Int, revision: Int, rows: [Value], byteBound: Int)
++    private(set) var publishedList: ListRead?
++    func changedList(_ name: String, from previous: inout ListRead?) -> [Value]? {
++        guard trust == .app, (runtime?.pageSession ?? page?.pageSession) === self, let slot = document?.slot(named: name) else { return nil }
++        let known = previous.flatMap { $0.slot == slot ? $0.revision : nil } ?? 0
++        guard var reply = request([.string("changed"), .int(slot), .list([.int(known)])]),
++              let tag = reply.byte(), let revision = reply.integer(8).flatMap(Int.init(exactly:)) else { return nil }
++        if tag == 1, let rows = reply.value()?.asList, reply.isAtEnd {
++            publishedList = (slot, revision, rows, reply.byteCount)
++        } else if tag == 2, known != 0, let index = reply.count(), previous?.rows.indices.contains(index) == true,
++                  reply.count() == index + 1, reply.count() == 1, let row = reply.value(depth: 1), reply.isAtEnd {
++            previous?.rows[index] = row
++            previous?.revision = revision
++            // Keep the full read's wire limit even when each edit itself fits.
++            previous?.byteBound += reply.byteCount
++            publishedList = previous.flatMap { $0.byteBound <= 32 << 20 ? $0 : nil }
++        } else { return nil }
++        return publishedList?.rows
++    }
+     package func evaluate(_ expression: Int32, _ locals: [Value]) -> Value { value([.string("eval"), .int(Int(expression)), .list(locals)]) }
+     @discardableResult package func send(_ event: [Value]) -> [Int] {
+         if event.first == .int(10) { dirty = true }
+@@ -642,6 +661,7 @@ package final class LoomRustSession {
+         guard reply != nil || reader.isAtEnd else { return nil }
+         failure = nil
+         if command.first != .string("send"), activated || !changed.isEmpty && command.dropFirst().first?.asList?.first?.asInt.map({ $0 == 0 || $0 == 1 }) == true { runtime?.countUserAction() }
++        if let slot = publishedList?.slot, changed.contains(slot) { publishedList = nil }
+         if !changed.isEmpty { dirty = true; changesFromRender = command.first == .string("render") }
+         schedule(deadline)
+         runtime?.pageChanged(changed, fields: fields, animation: Double(ms) / 1000, previous: previous)
+diff --git a/Tests/LoomTests/ListTableTests.swift b/Tests/LoomTests/ListTableTests.swift
+index d6f6553c2..ffd41dc2b 100644
+--- a/Tests/LoomTests/ListTableTests.swift
++++ b/Tests/LoomTests/ListTableTests.swift
+@@ -48,6 +48,27 @@ final class ListTableTests: XCTestCase {
+         XCTAssertEqual(runtime.value(of: "rows")?.asList, [.int(1)])
+     }
+ 
++    func testPublishedUpdatesFollowThePageWhenRowsAreReordered() throws {
++        var rows = (0 ..< 300).map { LoomTableRow.row(height: 40, key: $0, revision: 0) }
++        let document = try LoomCompiler.compile("state rows = []\nList { for row in rows key row.k { Text(str(row.r)) } }")
++        let runtime = LoomTestPage(document: document, initialState: ["rows": .list(rows)], trust: .app)
++        func update(_ revision: Int, at index: Int) -> [Value] {
++            rows[index] = LoomTableRow.row(height: 40, key: 0, revision: revision)
++            let result = runtime.publishList("rows", updates: [.update(key: .int(0), record: rows[index], at: revision == 2 ? 1 : 0)], count: rows.count) { [] }
++            XCTAssertEqual(result.rows, rows)
++            return result.rows
++        }
++        let first = update(1, at: 0), second = update(2, at: 0)
++        guard case let .record(a)? = first.last, case let .record(b)? = second.last else { return XCTFail() }
++        XCTAssertTrue(a.sameStorage(as: b))
++        rows.swapAt(0, 1)
++        runtime.set("rows", .list(rows))
++        let reordered = update(3, at: 1)
++        XCTAssertEqual(reordered, runtime.value(of: "rows")?.asList)
++        runtime.set("rows", .list([]))
++        XCTAssertNil(runtime.pageSession?.publishedList)
++    }
++
+     func testCompactRowsRetainExactIntegerKeysAndFallbackForFractionalHeights() {
+         let packed = LoomTableRow.compact(height: 2097151, key: 4294967295, revision: 3)
+         XCTAssertEqual(packed, .int(9007199254740991))
