@@ -1,0 +1,119 @@
+diff --git a/Sources/LoomUI/Renderer/RustHostedPage.swift b/Sources/LoomUI/Renderer/RustHostedPage.swift
+index 34ebb4db1..668575fd6 100644
+--- a/Sources/LoomUI/Renderer/RustHostedPage.swift
++++ b/Sources/LoomUI/Renderer/RustHostedPage.swift
+@@ -24,7 +24,6 @@ final class RustHostedPage: ElementBodies, HostTextCache {
+     private var holdsTab = false { didSet { if holdsTab != oldValue { TabGroup.holdHand(holdsTab) } } }
+     private let swipes: RowSwipes
+     private(set) var usesSwipes = false, holdsSwipes = true, isSwiping = false
+-    private var held: LoomRustSwipe.Held?
+     var rowRules = RowRules() { didSet { if rowRules != oldValue { sendRowRules() } } }
+ 
+     private let clock: Clock
+@@ -401,20 +400,14 @@ final class RustHostedPage: ElementBodies, HostTextCache {
+         return (ask([.string(name)]) ?? []).compactMap(LoomRustSwipe.Call.init).compactMap { call in element(call.id, call.node).map { ($0, call.argument) } }
+     }
+ 
+-    func takeSwipes() {
++    func takeSwipes(wake: (() -> Void)? = nil) {
+         guard usesSwipes, !holdsSwipes else { return }
+-        guard isSwiping || !swipes.isEmpty else { holdsSwipes = true; return }
++        let follows = wake != nil
++        guard follows || isSwiping || !swipes.isEmpty else { holdsSwipes = true; return }
+         guard let read = ask([.string("swipes")]).flatMap(LoomRustSwipe.read) else { return }
+-        (holdsSwipes, held) = (true, read.held)
+-        swipes.take(read.rows, held: held, root: runtime?.root) { element($0, $1) }
+-    }
+-
+-    func followSwipes(wake: () -> Void) {
+-        guard usesSwipes, !holdsSwipes, let read = ask([.string("swipes")]).flatMap(LoomRustSwipe.read) else { return }
+-        held = read.held
+-        if read.rows.allSatisfy(swipes.holds) {
+-            swipes.take(read.rows, held: held, root: nil) { _, _ in nil }
+-        } else { wake() }
++        if let wake, !read.rows.allSatisfy(swipes.holds) { return wake() }
++        if !follows { holdsSwipes = true }
++        swipes.take(read.rows, held: read.held, root: follows ? nil : runtime?.root) { follows ? nil : element($0, $1) }
+     }
+ 
+     private func giveSwipes() -> Bool {
+@@ -492,7 +485,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
+         (session, self.surface) = (nil, surface)
+         (pins, pinEntriesRead, pinTable) = ([:], nil, nil)
+         (slides, ghosts, hasTurned, drafts, raised, found, uncovered) = ([], [:], false, [], [], [], [:])
+-        (usesSwipes, isSwiping, held, followed) = (runtime.document.uses(.reveal, .onSwipe), false, nil, nil)
++        (usesSwipes, isSwiping, followed) = (runtime.document.uses(.reveal, .onSwipe), false, nil)
+         let glass = ["glassBase": nil, "glassBaseLight": "light", "glassBaseDark": "dark"].compactMapValues { palette.baseGlassTint($0) }
+         (colors, wallpaper) = (.record(palette.colors.merging(glass) { $1 }.mapValues { ink in .list([ink.r, ink.g, ink.b, ink.a].map { .double(min(1, max(0, $0))) }) }), (nil, 0))
+         (concealed, hasAirborne, holds) = ([], false, [])
+@@ -945,7 +938,7 @@ extension Screen {
+         physicsSimulation?.sync()
+         #endif
+         if !painter.swipes.isEmpty || held.isSwiping {
+-            held.followSwipes { held.wake { relayout() } }
++            held.takeSwipes { held.wake { self.relayout() } }
+             if held.holdsSwipes { _ = held.settle() }
+             painter.swipes.playIcons()
+         }
+diff --git a/Sources/LoomUI/Renderer/Screen.swift b/Sources/LoomUI/Renderer/Screen.swift
+index 5c25f3b39..dbd1cbb2e 100644
+--- a/Sources/LoomUI/Renderer/Screen.swift
++++ b/Sources/LoomUI/Renderer/Screen.swift
+@@ -115,6 +115,11 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         } else if let reason = updateHostedPage(size, scale: scale, time: time) { return decline(reason) }
+         else if let handle = hostedPage?.handle { page = (handle, []) }
+         else { return decline("hosted page lost") }
++        if let list = documentLiveScroll {
++            if let y = hostedPage?.scrollOffsets(of: list)?.shown.y { list.settleScroll(at: y) }
++            if liveScrollRests { endLiveScroll() } else { followLiveScroll() }
++            if runtime.hasPendingChanges, let reason = updateHostedPage(size, scale: scale, time: time) { return decline(reason) }
++        }
+         #endif
+         (painter.time, rustPageTime) = (time, (time, clock.uptime()))
+         if rustWheelMoves {
+@@ -372,7 +377,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         if begins { glideOwner = .page }
+         (rustWheelMoves, rustWheelPoint, rustRollPoint) = (true, begins && precise ? p : nil, precise ? nil : p)
+         if hostedPage?.usesSwipes == true {
+-            hostedPage?.followSwipes { wakeHostedPage() }
++            hostedPage?.takeSwipes { self.wakeHostedPage() }
+             if painter.swipes.tracksReveal { claimedWheel?(p, HostWheel(dx: dx, dy: dy, precise: precise)) }
+         }
+         if begins, precise, answer.consumed || answer.moved {
+@@ -419,7 +424,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+     private func dropRustSwipe() {
+         guard drawsRustPage, let hostedPage, hostedPage.settle(), let page = rustPagePlace else { return }
+         _ = inputRustPage(page.handle, page.size, scale: page.scale, at: .zero, events: [[.int(14)]])
+-        hostedPage.followSwipes { wakeHostedPage() }
++        hostedPage.takeSwipes { self.wakeHostedPage() }
+         loom_host_redraw()
+     }
+     #else
+@@ -446,6 +451,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+     private func hostedMove(_ p: CGPoint, held: Bool, modifiers: UInt32) -> Bool { false }
+     private func followCursor(_ p: CGPoint) {}
+     func lookAfterRustScroll(_ p: CGPoint) {}
++    func turnRustPage(_ p: CGPoint, dx: Double, dy: Double, precise: Bool) -> Bool? { nil }
+     @discardableResult func rollRustWheel(stopping: Bool = false) -> Bool { false }
+     @discardableResult func endRustWheel(_ phase: Int, velocity: CGPoint = .zero) -> Bool { false }
+     func stretchRustPage(_ p: CGPoint, by delta: Double, vertical: Bool) -> Bool { false }
+@@ -2921,9 +2927,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+             wheelPath = WheelPath()
+         }
+         if top.painter.menu != nil { return true }
+-        #if LOOM_PORTABLE && !os(Android)
+         if !runtime.scrollHandlers, let moved = turnRustPage(p, dx: dx, dy: dy, precise: precise) { return moved }
+-        #endif
+         if precise, pullEdge(p, dx: dx, dy: dy) { return false }
+         if painter.swipes.tracks, swipe(p, dx: dx, dy: dy, precise: precise) { return true }
+         var topHit: Element?
+@@ -2981,9 +2985,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+             return true
+         }
+         if receiver != nil, container == nil, wheelPath.owner != nil { return false }
+-        #if LOOM_PORTABLE && !os(Android)
+         if runtime.scrollHandlers, let moved = turnRustPage(p, dx: dx, dy: dy, precise: precise) { return moved }
+-        #endif
+         if let e = tokens {
+             apply(ScrollStep(to: e.clampedScrollOffset(e.scrollOffset.y - CGFloat(dy)), of: e), to: e)
+             glideOwner = GlideOwner(e, .scroll)
