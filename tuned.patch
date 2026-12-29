@@ -1,0 +1,279 @@
+diff --git a/Sources/LoomCore/ListTable.swift b/Sources/LoomCore/ListTable.swift
+index 2873c0c4d..3d0f2f4ac 100644
+--- a/Sources/LoomCore/ListTable.swift
++++ b/Sources/LoomCore/ListTable.swift
+@@ -193,8 +193,12 @@ extension LoomTestPage: LoomListPublisher {
+ 
+ public extension LoomListPublisher {
+     func publishList(_ slot: String, updates: [LoomListOp]?, count: Int, fallback: () -> [Value]) -> (rows: [Value], incremental: Bool) {
++        let session: LoomRustSession? = if count >= 64, updates?.count == 1, case .update? = updates?.first,
++                                          let runtime = self as? LoomRuntime, runtime.trust == .app { runtime.pageSession }
++        else { nil }
++        var previous = session?.publishedList
+         if count <= VM.collectionLimit, let updates, applyListOps(slot, updates),
+-           let applied = value(of: slot)?.asList, applied.count == count {
++           let applied = session?.changedList(slot, from: &previous) ?? value(of: slot)?.asList, applied.count == count {
+             return (applied, true)
+         }
+         let rows = fallback()
+diff --git a/Sources/LoomCore/Runtime.swift b/Sources/LoomCore/Runtime.swift
+index 08e09ce61..08418df4a 100644
+--- a/Sources/LoomCore/Runtime.swift
++++ b/Sources/LoomCore/Runtime.swift
+@@ -4224,34 +4224,20 @@ public final class LoomRuntime {
+             let node = nodes[Int(e.node)]
+             let before = structuralValue(e, node, .items)
+             evaluateProps(e, node: node, changed: changed, localsChanged: localsChanged)
+-            do {
+-                let after = structuralValue(e, node, .items)
+-                if LazyEdit.identical(before, after) {
+-                    itemsChanged = false
+-                } else if case let .list(old) = before, case let .list(new) = after {
+-                    if LazyEdit.sameListStorage(old, new) {
+-                        itemsChanged = false
+-                    } else if e.isLazy, e.offsetsValid, e.displayOrder == nil, !old.isEmpty, !new.isEmpty, e.rowCount == old.count {
+-                        let edit = LazyEdit.find(old, new)
+-                        if edit.oldEnd == edit.start && edit.newEnd == edit.start {
+-                            itemsChanged = false
+-                        } else {
+-                            itemsChanged = true
+-                            previousItems = old
+-                            if (edit.oldEnd - edit.start) * 2 <= old.count && (edit.newEnd - edit.start) * 2 <= new.count {
+-                                precomputedEdit = edit
+-                            } else {
+-                                wholeList = true
+-                            }
+-                        }
+-                    } else {
+-                        itemsChanged = old != new
+-                        if itemsChanged { previousItems = old }
++            let after = structuralValue(e, node, .items)
++            if !LazyEdit.identical(before, after) {
++                if case let .list(old) = before, case let .list(new) = after, e.isLazy,
++                   e.offsetsValid, e.displayOrder == nil, !old.isEmpty, !new.isEmpty, e.rowCount == old.count {
++                    let edit = LazyEdit.find(old, new)
++                    itemsChanged = edit.oldEnd != edit.start || edit.newEnd != edit.start
++                    if itemsChanged {
++                        wholeList = (edit.oldEnd - edit.start) * 2 > old.count || (edit.newEnd - edit.start) * 2 > new.count
++                        if !wholeList { precomputedEdit = edit }
+                     }
+                 } else {
+                     itemsChanged = after != before
+-                    if itemsChanged, case let .list(l) = before { previousItems = l }
+                 }
++                if itemsChanged { previousItems = before.asList }
+             }
+         }
+         switch e.kind {
+@@ -4269,7 +4255,7 @@ public final class LoomRuntime {
+                 recomputeUp(e)
+                 return
+             }
+-        case .forEach where itemsChanged:
++        case .forEach where itemsChanged || (own && rowKeysChanged(e, changed: changed, localsChanged: localsChanged)):
+             if e.isLazyGrid { rememberGridOffset(e) }
+             let node = nodes[Int(e.node)]
+             let ordered = e.displayOrder == nil
+@@ -4282,17 +4268,6 @@ public final class LoomRuntime {
+             recomputeUp(e)
+             if let old = previousItems, old.count >= LazyEdit.discardMinimum { LazyEdit.discard(old) }
+             return
+-        case .forEach where own && rowKeysChanged(e, changed: changed, localsChanged: localsChanged):
+-            if e.isLazyGrid { rememberGridOffset(e) }
+-            let node = nodes[Int(e.node)]
+-            resetDisplayOrder(e, node: node)
+-            let savedLocal = localPatchLocal
+-            localPatchLocal = -1
+-            reconcile(e, node: node, changed: changed, localsChanged: localsChanged)
+-            localPatchLocal = savedLocal
+-            refreshRowHeights(e, node: node, changed: changed, localsChanged: localsChanged)
+-            recomputeUp(e)
+-            return
+         case .forEach where e.isLazy:
+             let node = nodes[Int(e.node)]
+             if own { refreshRowHeights(e, node: node, changed: changed, localsChanged: localsChanged, items: reflectedItems) }
+@@ -4553,13 +4528,14 @@ public final class LoomRuntime {
+         }
+     }
+ 
+-    private func patchRows(of e: Element, _ updates: RowUpdates, itemSlot: Int, changed: SlotSet, others: Bool) {
++    @inline(__always)
++    private func patchRows(of e: Element, _ updates: RowUpdates, itemSlot: Int, changed: SlotSet, inserted: Set<ObjectIdentifier>? = nil) {
+         for row in updates.rows where row.parent === e {
+             updateRowWithPatch(row, itemSlot: itemSlot, fields: nil, changed: changed)
+         }
+-        guard others else { return }
++        guard !changed.isEmpty else { return }
+         Element.withEach(e.children) { row in
+-            if !updates.contains(row) && row.subtreeDeps.intersects(changed) {
++            if !updates.contains(row) && row.subtreeDeps.intersects(changed) && inserted?.contains(ObjectIdentifier(row)) != true {
+                 let before = stats.evaluations
+                 updateElement(row, changed: changed, localsChanged: false, force: false)
+                 if stats.evaluations != before { stats.rowUpdates += 1 }
+@@ -4575,10 +4551,8 @@ public final class LoomRuntime {
+         guard st.lazyRows?.count == oldCount, st.rowHeights.count == oldCount, st.rowOffsets.count == oldCount else { return false }
+         if batch.ops.count * 2 > oldCount && batch.ops.count > 64 { return false }
+ 
+-        let base = Int(node.locals)
+-        let itemSlot = base
+-        let indexSlot = base + 1
+-        let otherChanged = !changed.isEmpty
++        let itemSlot = Int(node.locals)
++        let indexSlot = itemSlot + 1
+ 
+         let oldSpan = e.realizedSpan
+         let oldFirst = oldSpan?.lowerBound ?? Int.max
+@@ -4626,6 +4600,10 @@ public final class LoomRuntime {
+                 shiftLo = Swift.min(shiftLo, idx + 1)
+                 shiftHi = Int.max
+             }
++            if insertedLo <= insertedHi {
++                if idx <= insertedLo { insertedLo += 1 }
++                if idx <= insertedHi { insertedHi += 1 }
++            }
+             if !removedStash.isEmpty {
+                 let k = rowKey(node, locals: rowLocals(e, node: node, item: item, index: idx), item: item)
+                 if var bucket = removedStash[k], !bucket.isEmpty {
+@@ -4635,17 +4613,9 @@ public final class LoomRuntime {
+                     shiftLo = Swift.min(shiftLo, idx)
+                     shiftHi = Int.max
+                     updates.record(match.row)
+-                    if insertedLo <= insertedHi {
+-                        if idx <= insertedLo { insertedLo += 1 }
+-                        if idx <= insertedHi { insertedHi += 1 }
+-                    }
+                     return (match.row, match.height)
+                 }
+             }
+-            if insertedLo <= insertedHi {
+-                if idx <= insertedLo { insertedLo += 1 }
+-                if idx <= insertedHi { insertedHi += 1 }
+-            }
+             insertedLo = Swift.min(insertedLo, idx)
+             insertedHi = Swift.max(insertedHi, idx)
+             return (nil, hintedHeight(e, item))
+@@ -4805,7 +4775,7 @@ public final class LoomRuntime {
+             }
+         }
+ 
+-        patchRows(of: e, updates, itemSlot: itemSlot, changed: changed, others: otherChanged)
++        patchRows(of: e, updates, itemSlot: itemSlot, changed: changed)
+ 
+         if dirtyLo <= newCount {
+             e.requestReflow(from: dirtyLo, through: dirtyHi, countChanged: newCount != oldCount)
+@@ -4831,10 +4801,8 @@ public final class LoomRuntime {
+         guard case let .list(items) = structuralValue(e, node, .items) else { return false }
+         if trust < .app && items.count > eager(items, node, holding: e.children.count).count { return false }
+ 
+-        let base = Int(node.locals)
+-        let itemSlot = base
+-        let indexSlot = base + 1
+-        let otherChanged = !changed.isEmpty
++        let itemSlot = Int(node.locals)
++        let indexSlot = itemSlot + 1
+ 
+         var children = e.children
+         var removedStash: [Value: [Element]] = [:]
+@@ -4910,20 +4878,7 @@ public final class LoomRuntime {
+         }
+ 
+         e.children = children
+-        for row in updates.rows {
+-            guard row.parent === e else { continue }
+-            updateRowWithPatch(row, itemSlot: itemSlot, fields: nil, changed: changed)
+-        }
+-        if otherChanged {
+-            Element.withEach(e.children) { row in
+-                let id = ObjectIdentifier(row)
+-                if !updates.contains(row) && row.subtreeDeps.intersects(changed) && !insertedRows.contains(id) {
+-                    let before = stats.evaluations
+-                    updateElement(row, changed: changed, localsChanged: false, force: false)
+-                    if stats.evaluations != before { stats.rowUpdates += 1 }
+-                }
+-            }
+-        }
++        patchRows(of: e, updates, itemSlot: itemSlot, changed: changed, inserted: insertedRows)
+         mark(e, .children)
+         recomputeUp(e)
+         return true
+diff --git a/Sources/LoomCore/RustPacket.swift b/Sources/LoomCore/RustPacket.swift
+index 2e9eb8b94..e86ef068d 100644
+--- a/Sources/LoomCore/RustPacket.swift
++++ b/Sources/LoomCore/RustPacket.swift
+@@ -263,6 +263,7 @@ package struct LoomRustReader {
+ 
+     package init(_ bytes: [UInt8], start: Int = 0, count: Int? = nil) { self.bytes = bytes; at = start < 0 ? bytes.count : start; end = max(0, min(count ?? bytes.count, bytes.count)) }
+     package var firstFlag: Bool { at < end && bytes[at] != 0 }
++    var byteCount: Int { end }
+     package var isAtEnd: Bool { at >= end }
+     package mutating func slice(_ n: Int) -> LoomRustReader? { guard n >= 0, n <= end - at else { return nil }; defer { at += n }; return LoomRustReader(bytes, start: at, count: at + n) }
+ 
+diff --git a/Sources/LoomCore/RustSession.swift b/Sources/LoomCore/RustSession.swift
+index f83306018..292be11b0 100644
+--- a/Sources/LoomCore/RustSession.swift
++++ b/Sources/LoomCore/RustSession.swift
+@@ -453,6 +453,24 @@ package final class LoomRustSession {
+     }
+     package func listCount(_ slot: Int) -> Int? { value([.string("listCount"), .int(slot)]).asInt }
+     package func read(_ slot: Int) -> Value { value([.string("read"), .int(slot)]) }
++    typealias ListRead = (slot: Int, revision: Int, rows: [Value], byteBound: Int)
++    private(set) var publishedList: ListRead?
++    func changedList(_ name: String, from previous: inout ListRead?) -> [Value]? {
++        guard runtime?.pageSession === self, let slot = document?.slot(named: name) else { return nil }
++        let known = previous.flatMap { $0.slot == slot ? $0.revision : nil } ?? 0
++        guard var reply = request([.string("changed"), .int(slot), .list([.int(known)])]),
++              let tag = reply.byte(), let revision = reply.integer(8).flatMap(Int.init(exactly:)) else { return nil }
++        if tag == 1, let rows = reply.value()?.asList, reply.isAtEnd {
++            publishedList = (slot, revision, rows, reply.byteCount)
++        } else if tag == 2, known != 0, let index = reply.count(), previous?.rows.indices.contains(index) == true,
++                  reply.count() == index + 1, reply.count() == 1, let row = reply.value(depth: 1), reply.isAtEnd {
++            previous?.rows[index] = row
++            previous?.revision = revision
++            previous?.byteBound += reply.byteCount
++            publishedList = previous.flatMap { $0.byteBound <= 32 << 20 ? $0 : nil }
++        } else { return nil }
++        return publishedList?.rows
++    }
+     package func evaluate(_ expression: Int32, _ locals: [Value]) -> Value { value([.string("eval"), .int(Int(expression)), .list(locals)]) }
+     @discardableResult package func send(_ event: [Value]) -> [Int] {
+         if event.first == .int(10) { dirty = true }
+@@ -617,6 +635,7 @@ package final class LoomRustSession {
+         guard reply != nil || reader.isAtEnd else { return nil }
+         failure = nil
+         if command.first != .string("send"), activated || !changed.isEmpty && command.dropFirst().first?.asList?.first?.asInt.map({ $0 == 0 || $0 == 1 }) == true { runtime?.countUserAction() }
++        if let slot = publishedList?.slot, changed.contains(slot) { publishedList = nil }
+         if !changed.isEmpty { dirty = true; changesFromRender = command.first == .string("render") }
+         schedule(deadline)
+         runtime?.pageChanged(changed, fields: fields, animation: Double(ms) / 1000, previous: previous)
+diff --git a/Tests/LoomTests/ListTableTests.swift b/Tests/LoomTests/ListTableTests.swift
+index d6f6553c2..fb4a48c6f 100644
+--- a/Tests/LoomTests/ListTableTests.swift
++++ b/Tests/LoomTests/ListTableTests.swift
+@@ -48,6 +48,27 @@ final class ListTableTests: XCTestCase {
+         XCTAssertEqual(runtime.value(of: "rows")?.asList, [.int(1)])
+     }
+ 
++    func testPublishedUpdatesFollowThePageWhenRowsAreReordered() throws {
++        var rows = (0 ..< 300).map { LoomTableRow.row(height: 40, key: $0, revision: 0) }
++        let document = try LoomCompiler.compile("state rows = []\nList { for row in rows key row.k { Text(str(row.r)) } }")
++        let runtime = LoomRuntime(document: document, initialState: ["rows": .list(rows)], trust: .app)
++        func update(_ revision: Int, at index: Int) -> [Value] {
++            rows[index] = LoomTableRow.row(height: 40, key: 0, revision: revision)
++            let result = runtime.publishList("rows", updates: [.update(key: .int(0), record: rows[index], at: revision == 2 ? 1 : 0)], count: rows.count) { [] }
++            XCTAssertEqual(result.rows, rows)
++            return result.rows
++        }
++        let first = update(1, at: 0), second = update(2, at: 0)
++        guard case let .record(a)? = first.last, case let .record(b)? = second.last else { return XCTFail() }
++        XCTAssertTrue(a.sameStorage(as: b))
++        rows.swapAt(0, 1)
++        runtime.set("rows", .list(rows))
++        let reordered = update(3, at: 1)
++        XCTAssertEqual(reordered, runtime.value(of: "rows")?.asList)
++        runtime.set("rows", .list([]))
++        XCTAssertNil(runtime.pageSession?.publishedList)
++    }
++
+     func testCompactRowsRetainExactIntegerKeysAndFallbackForFractionalHeights() {
+         let packed = LoomTableRow.compact(height: 2097151, key: 4294967295, revision: 3)
+         XCTAssertEqual(packed, .int(9007199254740991))
