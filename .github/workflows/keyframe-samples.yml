@@ -1,0 +1,69 @@
+name: Check keyframe sampling, curves and settling on the engine
+on:
+  push:
+    branches: [codex/qa28-keyframe-samples]
+permissions:
+  contents: read
+env:
+  SOURCE: e7204e2d5b22cfcc7f320aff5cc61624e2c2de96
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+          sparse-checkout: |
+            rust
+            Tests/Fixtures
+            Tests/LoomTests
+            scripts
+      - name: Verify the three Swift suites and run the unmodified tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo '141ee67a57d41fdbc345a5bc78b877f224826ab401a7749ed1de23456d5eebe6  ../checks/sample-cases.patch' | sha256sum --check
+          git apply --whitespace=error --check ../checks/sample-cases.patch
+          rustup default stable
+          rustc --version
+          cargo --version
+          cd rust
+          cargo test --locked -p loom-runtime -p loom-motion --lib --test keyframes -- --test-threads=3
+      - name: Verify that only tests changed and run the motion tests again
+        run: |
+          set -euo pipefail
+          git apply --whitespace=error ../checks/sample-cases.patch
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          git diff --stat
+          test "$(git diff --name-only -- '*.swift' | wc -l)" = 3
+          test "$(git diff --name-only --diff-filter=D -- '*.swift' | wc -l)" = 3
+          test "$(git diff --name-only | wc -l)" = 7
+          ! git diff --unified=0 -- rust/runtime/src | grep -E '^-[^-]'
+          git diff --unified=0 -- rust/runtime/src | grep -E '^\+[^+]' | grep -E '^\+((pub.* )?fn |#|mod )'
+          cd rust
+          cargo test --locked -p loom-runtime -p loom-motion --lib --test keyframes -- --test-threads=3
+          cargo test --release --locked -p loom-motion --test keyframes
+          cargo test --release --locked -p loom-runtime --lib -- display::keyframes:: display::motion::a_turn_settles_from_the_angle_on_screen
