@@ -1,0 +1,16 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppScrollTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppScrollTests.swift
+index 61c209053..bd16ae405 100644
+--- a/Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppScrollTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppScrollTests.swift
+@@ -88,6 +88,11 @@ final class RustHostedAppScrollTests: DesktopStageTestCase {
+             result.append(answer())
+             screen.endGlide()
+             result.append(answer())
++            var phases = [Bool]()
++            view.addLiveScrollObserver { _, began in phases.append(began) }
++            screen.scroll(point, dx: 0, dy: -10, precise: true)
++            screen.frame(size, scale: 1, time: 1.5)
++            XCTAssertEqual(phases, [true, false])
+             return result
+         }
+         XCTAssertEqual(heard, [.touched, .still, .gliding(60), .gliding(60), .gliding(90), .still])
