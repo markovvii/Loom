@@ -1,0 +1,228 @@
+QA-29-FADE action follows=true step=initial ordinary=0.25 list=0.25 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE action follows=true step=t=0.0 ordinary=0.25 list=0.25 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE action follows=true step=t=0.25 ordinary=0.2793937 list=0.2793937 ordinaryOwn=0.8109309345874451 listOwn=0.8109309345874451
+QA-29-FADE action follows=true step=t=0.5 ordinary=0.27698836 list=0.27698836 ordinaryOwn=0.6576784062862696 listOwn=0.6576784062862696
+QA-29-FADE action follows=true step=t=0.75 ordinary=0.26059112 list=0.26059112 ordinaryOwn=0.5467323253594124 listOwn=0.5467323253594124
+QA-29-FADE action follows=true step=t=1.25 ordinary=0.25 list=0.25 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE action follows=true step=reused ordinary=0.25 list=0.25 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE action follows=false step=initial ordinary=1.0 list=1.0 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE action follows=false step=t=0.0 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE action follows=false step=t=0.25 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE action follows=false step=t=0.5 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE action follows=false step=t=0.75 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE action follows=false step=t=1.25 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE action follows=false step=reused ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE own follows=true step=initial ordinary=0.25 list=0.25 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE own follows=true step=t=0.0 ordinary=0.25 list=0.25 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE own follows=true step=t=0.25 ordinary=0.21875 list=0.21875 ordinaryOwn=0.875 listOwn=0.875
+QA-29-FADE own follows=true step=t=0.5 ordinary=0.1875 list=0.1875 ordinaryOwn=0.75 listOwn=0.75
+QA-29-FADE own follows=true step=t=0.75 ordinary=0.15625 list=0.15625 ordinaryOwn=0.625 listOwn=0.625
+QA-29-FADE own follows=true step=t=1.25 ordinary=0.125 list=0.125 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE own follows=true step=reused ordinary=0.125 list=0.125 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE own follows=false step=initial ordinary=1.0 list=1.0 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE own follows=false step=t=0.0 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE own follows=false step=t=0.25 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE own follows=false step=t=0.5 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE own follows=false step=t=0.75 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE own follows=false step=t=1.25 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE own follows=false step=reused ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE parent follows=true step=initial ordinary=0.25 list=0.25 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=true step=t=0.0 ordinary=0.25 list=0.25 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=true step=t=0.25 ordinary=0.3125 list=0.3125 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=true step=t=0.5 ordinary=0.375 list=0.375 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=true step=t=0.75 ordinary=0.4375 list=0.4375 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=true step=t=1.25 ordinary=0.5 list=0.5 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=true step=reused ordinary=0.5 list=0.5 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=false step=initial ordinary=1.0 list=1.0 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=false step=t=0.0 ordinary=1.0 list=1.0 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=false step=t=0.25 ordinary=1.0 list=1.0 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=false step=t=0.5 ordinary=1.0 list=1.0 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=false step=t=0.75 ordinary=1.0 list=1.0 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=false step=t=1.25 ordinary=1.0 list=1.0 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE parent follows=false step=reused ordinary=1.0 list=1.0 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE reciprocal follows=true step=initial ordinary=0.25 list=0.25 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE reciprocal follows=true step=t=0.0 ordinary=0.25 list=0.25 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE reciprocal follows=true step=t=0.25 ordinary=0.2734375 list=0.2734375 ordinaryOwn=0.875 listOwn=0.875
+QA-29-FADE reciprocal follows=true step=t=0.5 ordinary=0.28125 list=0.28125 ordinaryOwn=0.75 listOwn=0.75
+QA-29-FADE reciprocal follows=true step=t=0.75 ordinary=0.2734375 list=0.2734375 ordinaryOwn=0.625 listOwn=0.625
+QA-29-FADE reciprocal follows=true step=t=1.25 ordinary=0.25 list=0.25 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE reciprocal follows=true step=reused ordinary=0.25 list=0.25 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE reciprocal follows=false step=initial ordinary=1.0 list=1.0 ordinaryOwn=1.0 listOwn=1.0
+QA-29-FADE reciprocal follows=false step=t=0.0 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE reciprocal follows=false step=t=0.25 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE reciprocal follows=false step=t=0.5 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE reciprocal follows=false step=t=0.75 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE reciprocal follows=false step=t=1.25 ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-29-FADE reciprocal follows=false step=reused ordinary=0.5 list=0.5 ordinaryOwn=0.5 listOwn=0.5
+QA-LIST rows=false follow=false group=0.5 step=0 own=1.0 expected=1.0 received=1.0 layer=1.0 field=-1.0 parent=true red=1536 intensity=391680 delta=0
+QA-LIST rows=false follow=false group=0.5 step=1 own=0.5 expected=0.5 received=0.5 layer=0.5 field=-1.0 parent=true red=1536 intensity=196608 delta=0
+QA-LIST rows=false follow=false group=0.5 step=2 own=0.5 expected=0.5 received=0.5 layer=0.5 field=-1.0 parent=true red=1536 intensity=196608 delta=0
+QA-LIST rows=true follow=false group=0.5 step=0 own=1.0 expected=1.0 received=1.0 layer=1.0 field=1.0 parent=false red=1536 intensity=391680 delta=0
+QA-LIST rows=true follow=false group=0.5 step=1 own=0.5 expected=0.5 received=0.5 layer=0.5 field=1.0 parent=false red=1536 intensity=196608 delta=0
+QA-LIST rows=true follow=false group=0.5 step=2 own=0.5 expected=0.5 received=0.5 layer=0.5 field=1.0 parent=false red=1536 intensity=196608 delta=0
+QA-LIST rows=false follow=false group=1.0 step=0 own=1.0 expected=1.0 received=1.0 layer=1.0 field=-1.0 parent=false red=1536 intensity=391680 delta=0
+QA-LIST rows=false follow=false group=1.0 step=1 own=0.5 expected=0.5 received=0.5 layer=0.5 field=-1.0 parent=false red=1536 intensity=196608 delta=0
+QA-LIST rows=false follow=false group=1.0 step=2 own=0.0 expected=0.0 received=0.0 layer=0.0 field=-1.0 parent=false red=0 intensity=0 delta=0
+QA-LIST rows=false follow=false group=1.0 step=3 own=1.0 expected=1.0 received=1.0 layer=1.0 field=-1.0 parent=false red=1536 intensity=391680 delta=0
+QA-LIST rows=false follow=false group=1.0 step=4 own=0.5 expected=0.5 received=0.5 layer=0.5 field=-1.0 parent=false red=1536 intensity=196608 delta=0
+QA-LIST rows=true follow=false group=1.0 step=0 own=1.0 expected=1.0 received=1.0 layer=1.0 field=1.0 parent=false red=1536 intensity=391680 delta=0
+QA-LIST rows=true follow=false group=1.0 step=1 own=0.5 expected=0.5 received=0.5 layer=0.5 field=1.0 parent=false red=1536 intensity=196608 delta=0
+QA-LIST rows=true follow=false group=1.0 step=2 own=0.0 expected=0.0 received=-1.0 layer=-1.0 field=-1.0 parent=false red=0 intensity=0 delta=0
+QA-LIST rows=true follow=false group=1.0 step=3 own=1.0 expected=1.0 received=1.0 layer=1.0 field=1.0 parent=false red=1536 intensity=391680 delta=0
+QA-LIST rows=true follow=false group=1.0 step=4 own=0.5 expected=0.5 received=0.5 layer=0.5 field=1.0 parent=false red=1536 intensity=196608 delta=0
+QA-LIST rows=false follow=true group=0.5 step=0 own=1.0 expected=0.5 received=1.0 layer=0.5 field=-1.0 parent=true red=1536 intensity=196608 delta=0
+QA-LIST rows=false follow=true group=0.5 step=1 own=0.5 expected=0.25 received=0.5 layer=0.25 field=-1.0 parent=true red=1536 intensity=98304 delta=0
+QA-LIST rows=true follow=true group=0.5 step=0 own=1.0 expected=0.5 received=1.0 layer=0.5 field=1.0 parent=false red=1536 intensity=196608 delta=0
+QA-LIST rows=true follow=true group=0.5 step=1 own=0.5 expected=0.25 received=0.5 layer=0.25 field=1.0 parent=false red=1536 intensity=98304 delta=0
+QA-LIST rows=false follow=true group=0.5 step=0 own=0.5 expected=0.25 received=0.5 layer=0.25 field=-1.0 parent=true red=1536 intensity=98304 delta=0
+QA-LIST rows=false follow=true group=0.5 step=1 own=0.5 expected=0.25 received=0.5 layer=0.25 field=-1.0 parent=true red=1536 intensity=98304 delta=0
+QA-LIST rows=true follow=true group=0.5 step=0 own=0.5 expected=0.25 received=0.5 layer=0.25 field=1.0 parent=false red=1536 intensity=98304 delta=0
+QA-LIST rows=true follow=true group=0.5 step=1 own=0.5 expected=0.25 received=0.5 layer=0.25 field=1.0 parent=false red=1536 intensity=98304 delta=0
+QA-OVERLAP follows-opaque scale=1 own=1.0 parent=1.0 ordinary=[255, 0, 0, 255] list=[255, 0, 0, 255] different=0
+QA-OVERLAP-GROUP follows-opaque scale=1 own=1.0 parent=1.0 appkit=[255, 0, 0, 255] ordinaryDiff=0 listDiff=0
+QA-OVERLAP follows-opaque scale=2 own=1.0 parent=1.0 ordinary=[255, 0, 0, 255] list=[255, 0, 0, 255] different=0
+QA-OVERLAP-GROUP follows-opaque scale=2 own=1.0 parent=1.0 appkit=[255, 0, 0, 255] ordinaryDiff=0 listDiff=0
+QA-OVERLAP follows-parent scale=1 own=1.0 parent=0.5 ordinary=[128, 0, 64, 192] list=[128, 0, 64, 192] different=0
+QA-OVERLAP-GROUP follows-parent scale=1 own=1.0 parent=0.5 appkit=[128, 0, 0, 128] ordinaryDiff=1536 listDiff=1536
+QA-OVERLAP follows-parent scale=2 own=1.0 parent=0.5 ordinary=[128, 0, 64, 192] list=[128, 0, 64, 192] different=0
+QA-OVERLAP-GROUP follows-parent scale=2 own=1.0 parent=0.5 appkit=[128, 0, 0, 128] ordinaryDiff=6144 listDiff=6144
+QA-OVERLAP follows-product scale=1 own=0.5 parent=0.5 ordinary=[64, 0, 96, 160] list=[64, 0, 96, 160] different=0
+QA-OVERLAP-GROUP follows-product scale=1 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=1536 listDiff=1536
+QA-OVERLAP follows-product scale=2 own=0.5 parent=0.5 ordinary=[64, 0, 96, 160] list=[64, 0, 96, 160] different=0
+QA-OVERLAP-GROUP follows-product scale=2 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=6144 listDiff=6144
+QA-OVERLAP follows-return scale=1 own=0.5 parent=0.5 ordinary=[64, 0, 96, 160] list=[64, 0, 96, 160] different=0
+QA-OVERLAP-GROUP follows-return scale=1 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=1536 listDiff=1536
+QA-OVERLAP follows-return scale=2 own=0.5 parent=0.5 ordinary=[64, 0, 96, 160] list=[64, 0, 96, 160] different=0
+QA-OVERLAP-GROUP follows-return scale=2 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=6144 listDiff=6144
+QA-OVERLAP hosted-opaque scale=1 own=1.0 parent=1.0 ordinary=[255, 0, 0, 255] list=[255, 0, 0, 255] different=0
+QA-OVERLAP-GROUP hosted-opaque scale=1 own=1.0 parent=1.0 appkit=[255, 0, 0, 255] ordinaryDiff=0 listDiff=0
+QA-OVERLAP hosted-opaque scale=2 own=1.0 parent=1.0 ordinary=[255, 0, 0, 255] list=[255, 0, 0, 255] different=0
+QA-OVERLAP-GROUP hosted-opaque scale=2 own=1.0 parent=1.0 appkit=[255, 0, 0, 255] ordinaryDiff=0 listDiff=0
+QA-OVERLAP hosted-parent scale=1 own=1.0 parent=0.5 ordinary=[128, 0, 0, 128] list=[128, 0, 0, 128] different=0
+QA-OVERLAP-GROUP hosted-parent scale=1 own=1.0 parent=0.5 appkit=[128, 0, 0, 128] ordinaryDiff=0 listDiff=0
+QA-OVERLAP hosted-parent scale=2 own=1.0 parent=0.5 ordinary=[128, 0, 0, 128] list=[128, 0, 0, 128] different=0
+QA-OVERLAP-GROUP hosted-parent scale=2 own=1.0 parent=0.5 appkit=[128, 0, 0, 128] ordinaryDiff=0 listDiff=0
+QA-OVERLAP hosted-product scale=1 own=0.5 parent=0.5 ordinary=[64, 0, 64, 128] list=[64, 0, 64, 128] different=0
+QA-OVERLAP-GROUP hosted-product scale=1 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=0 listDiff=0
+QA-OVERLAP hosted-product scale=2 own=0.5 parent=0.5 ordinary=[64, 0, 64, 128] list=[64, 0, 64, 128] different=0
+QA-OVERLAP-GROUP hosted-product scale=2 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=0 listDiff=0
+QA-OVERLAP hosted-return scale=1 own=0.5 parent=0.5 ordinary=[64, 0, 64, 128] list=[64, 0, 64, 128] different=0
+QA-OVERLAP-GROUP hosted-return scale=1 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=0 listDiff=0
+QA-OVERLAP hosted-return scale=2 own=0.5 parent=0.5 ordinary=[64, 0, 64, 128] list=[64, 0, 64, 128] different=0
+QA-OVERLAP-GROUP hosted-return scale=2 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=0 listDiff=0
+QA-OVERLAP independent-opaque scale=1 own=1.0 parent=1.0 ordinary=[255, 0, 0, 255] list=[255, 0, 0, 255] different=0
+QA-OVERLAP-GROUP independent-opaque scale=1 own=1.0 parent=1.0 appkit=[255, 0, 0, 255] ordinaryDiff=0 listDiff=0
+QA-OVERLAP independent-opaque scale=2 own=1.0 parent=1.0 ordinary=[255, 0, 0, 255] list=[255, 0, 0, 255] different=0
+QA-OVERLAP-GROUP independent-opaque scale=2 own=1.0 parent=1.0 appkit=[255, 0, 0, 255] ordinaryDiff=0 listDiff=0
+QA-OVERLAP independent-parent scale=1 own=1.0 parent=0.5 ordinary=[255, 0, 0, 255] list=[255, 0, 0, 255] different=0
+QA-OVERLAP-GROUP independent-parent scale=1 own=1.0 parent=0.5 appkit=[128, 0, 0, 128] ordinaryDiff=1536 listDiff=1536
+QA-OVERLAP independent-parent scale=2 own=1.0 parent=0.5 ordinary=[255, 0, 0, 255] list=[255, 0, 0, 255] different=0
+QA-OVERLAP-GROUP independent-parent scale=2 own=1.0 parent=0.5 appkit=[128, 0, 0, 128] ordinaryDiff=6144 listDiff=6144
+QA-OVERLAP independent-product scale=1 own=0.5 parent=0.5 ordinary=[128, 0, 64, 192] list=[128, 0, 64, 192] different=0
+QA-OVERLAP-GROUP independent-product scale=1 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=1536 listDiff=1536
+QA-OVERLAP independent-product scale=2 own=0.5 parent=0.5 ordinary=[128, 0, 64, 192] list=[128, 0, 64, 192] different=0
+QA-OVERLAP-GROUP independent-product scale=2 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=6144 listDiff=6144
+QA-OVERLAP independent-return scale=1 own=0.5 parent=0.5 ordinary=[128, 0, 64, 192] list=[128, 0, 64, 192] different=0
+QA-OVERLAP-GROUP independent-return scale=1 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=1536 listDiff=1536
+QA-OVERLAP independent-return scale=2 own=0.5 parent=0.5 ordinary=[128, 0, 64, 192] list=[128, 0, 64, 192] different=0
+QA-OVERLAP-GROUP independent-return scale=2 own=0.5 parent=0.5 appkit=[64, 0, 64, 128] ordinaryDiff=6144 listDiff=6144
+QA-RGBA hosted-opaque scale=1 path=list own=1.0 parent=1.0 expected=1.0 red=1536 different=0
+QA-RGBA hosted-opaque scale=2 path=list own=1.0 parent=1.0 expected=1.0 red=6144 different=0
+QA-RGBA hosted-swipe scale=1 path=list own=1.0 parent=0.5 expected=0.5 red=1536 different=0
+QA-RGBA hosted-swipe scale=2 path=list own=1.0 parent=0.5 expected=0.5 red=6144 different=0
+QA-RGBA hosted-product scale=1 path=list own=0.5 parent=0.5 expected=0.25 red=1536 different=0
+QA-RGBA hosted-product scale=2 path=list own=0.5 parent=0.5 expected=0.25 red=6144 different=0
+QA-RGBA hosted-scroll scale=1 path=list own=0.5 parent=0.5 expected=0.25 red=1536 different=0
+QA-RGBA hosted-scroll scale=2 path=list own=0.5 parent=0.5 expected=0.25 red=6144 different=0
+QA-RGBA hosted-return scale=1 path=list own=0.5 parent=0.5 expected=0.25 red=1536 different=0
+QA-RGBA hosted-return scale=2 path=list own=0.5 parent=0.5 expected=0.25 red=6144 different=0
+QA-RGBA hosted-own scale=1 path=list own=0.5 parent=1.0 expected=0.5 red=1536 different=0
+QA-RGBA hosted-own scale=2 path=list own=0.5 parent=1.0 expected=0.5 red=6144 different=0
+QA-RGBA hosted-remount scale=1 path=list own=0.5 parent=1.0 expected=0.5 red=1536 different=0
+QA-RGBA hosted-remount scale=2 path=list own=0.5 parent=1.0 expected=0.5 red=6144 different=0
+QA-RGBA hosted-restored scale=1 path=list own=1.0 parent=1.0 expected=1.0 red=1536 different=0
+QA-RGBA hosted-restored scale=2 path=list own=1.0 parent=1.0 expected=1.0 red=6144 different=0
+QA-RGBA prefixed-opaque scale=1 path=list own=1.0 parent=1.0 expected=1.0 red=1536 different=0
+QA-RGBA prefixed-opaque scale=2 path=list own=1.0 parent=1.0 expected=1.0 red=6144 different=0
+QA-RGBA prefixed-swipe scale=1 path=list own=1.0 parent=0.5 expected=0.5 red=1536 different=0
+QA-RGBA prefixed-swipe scale=2 path=list own=1.0 parent=0.5 expected=0.5 red=6144 different=0
+QA-RGBA prefixed-product scale=1 path=list own=0.5 parent=0.5 expected=0.25 red=1536 different=0
+QA-RGBA prefixed-product scale=2 path=list own=0.5 parent=0.5 expected=0.25 red=6144 different=0
+QA-RGBA prefixed-scroll scale=1 path=list own=0.5 parent=0.5 expected=0.25 red=1536 different=0
+QA-RGBA prefixed-scroll scale=2 path=list own=0.5 parent=0.5 expected=0.25 red=6144 different=0
+QA-RGBA prefixed-return scale=1 path=list own=0.5 parent=0.5 expected=0.25 red=1536 different=0
+QA-RGBA prefixed-return scale=2 path=list own=0.5 parent=0.5 expected=0.25 red=6144 different=0
+QA-RGBA prefixed-own scale=1 path=list own=0.5 parent=1.0 expected=0.5 red=1536 different=0
+QA-RGBA prefixed-own scale=2 path=list own=0.5 parent=1.0 expected=0.5 red=6144 different=0
+QA-RGBA prefixed-remount scale=1 path=list own=0.5 parent=1.0 expected=0.5 red=1536 different=0
+QA-RGBA prefixed-remount scale=2 path=list own=0.5 parent=1.0 expected=0.5 red=6144 different=0
+QA-RGBA prefixed-restored scale=1 path=list own=1.0 parent=1.0 expected=1.0 red=1536 different=0
+QA-RGBA prefixed-restored scale=2 path=list own=1.0 parent=1.0 expected=1.0 red=6144 different=0
+QA-RGBA independent-opaque scale=1 path=ordinary own=1.0 parent=1.0 expected=1.0 red=1536 different=0
+QA-RGBA independent-opaque scale=1 path=list own=1.0 parent=1.0 expected=1.0 red=1536 different=0
+QA-RGBA independent-opaque scale=2 path=ordinary own=1.0 parent=1.0 expected=1.0 red=6144 different=0
+QA-RGBA independent-opaque scale=2 path=list own=1.0 parent=1.0 expected=1.0 red=6144 different=0
+QA-RGBA independent-swipe scale=1 path=ordinary own=1.0 parent=0.5 expected=1.0 red=1536 different=0
+QA-RGBA independent-swipe scale=1 path=list own=1.0 parent=0.5 expected=1.0 red=1536 different=0
+QA-RGBA independent-swipe scale=2 path=ordinary own=1.0 parent=0.5 expected=1.0 red=6144 different=0
+QA-RGBA independent-swipe scale=2 path=list own=1.0 parent=0.5 expected=1.0 red=6144 different=0
+QA-RGBA independent-product scale=1 path=ordinary own=0.5 parent=0.5 expected=0.5 red=1536 different=0
+QA-RGBA independent-product scale=1 path=list own=0.5 parent=0.5 expected=0.5 red=1536 different=0
+QA-RGBA independent-product scale=2 path=ordinary own=0.5 parent=0.5 expected=0.5 red=6144 different=0
+QA-RGBA independent-product scale=2 path=list own=0.5 parent=0.5 expected=0.5 red=6144 different=0
+QA-RGBA independent-scroll scale=1 path=list own=0.5 parent=0.5 expected=0.5 red=1536 different=0
+QA-RGBA independent-scroll scale=2 path=list own=0.5 parent=0.5 expected=0.5 red=6144 different=0
+QA-RGBA independent-return scale=1 path=ordinary own=0.5 parent=0.5 expected=0.5 red=1536 different=0
+QA-RGBA independent-return scale=1 path=list own=0.5 parent=0.5 expected=0.5 red=1536 different=0
+QA-RGBA independent-return scale=2 path=ordinary own=0.5 parent=0.5 expected=0.5 red=6144 different=0
+QA-RGBA independent-return scale=2 path=list own=0.5 parent=0.5 expected=0.5 red=6144 different=0
+QA-RGBA independent-own scale=1 path=ordinary own=0.5 parent=1.0 expected=0.5 red=1536 different=0
+QA-RGBA independent-own scale=1 path=list own=0.5 parent=1.0 expected=0.5 red=1536 different=0
+QA-RGBA independent-own scale=2 path=ordinary own=0.5 parent=1.0 expected=0.5 red=6144 different=0
+QA-RGBA independent-own scale=2 path=list own=0.5 parent=1.0 expected=0.5 red=6144 different=0
+QA-RGBA independent-remount scale=1 path=ordinary own=0.5 parent=1.0 expected=0.5 red=1536 different=0
+QA-RGBA independent-remount scale=1 path=list own=0.5 parent=1.0 expected=0.5 red=1536 different=0
+QA-RGBA independent-remount scale=2 path=ordinary own=0.5 parent=1.0 expected=0.5 red=6144 different=0
+QA-RGBA independent-remount scale=2 path=list own=0.5 parent=1.0 expected=0.5 red=6144 different=0
+QA-RGBA independent-hidden scale=1 path=ordinary own=0.0 parent=1.0 expected=0.0 red=0 different=0
+QA-RGBA independent-hidden scale=1 path=list own=0.0 parent=1.0 expected=0.0 red=0 different=0
+QA-RGBA independent-hidden scale=2 path=ordinary own=0.0 parent=1.0 expected=0.0 red=0 different=0
+QA-RGBA independent-hidden scale=2 path=list own=0.0 parent=1.0 expected=0.0 red=0 different=0
+QA-RGBA independent-restored scale=1 path=ordinary own=1.0 parent=1.0 expected=1.0 red=1536 different=0
+QA-RGBA independent-restored scale=1 path=list own=1.0 parent=1.0 expected=1.0 red=1536 different=0
+QA-RGBA independent-restored scale=2 path=ordinary own=1.0 parent=1.0 expected=1.0 red=6144 different=0
+QA-RGBA independent-restored scale=2 path=list own=1.0 parent=1.0 expected=1.0 red=6144 different=0
+QA-RGBA reader-opaque scale=1 path=ordinary own=1.0 parent=1.0 expected=1.0 red=256 different=0
+QA-RGBA reader-opaque scale=1 path=list own=1.0 parent=1.0 expected=1.0 red=256 different=0
+QA-RGBA reader-opaque scale=2 path=ordinary own=1.0 parent=1.0 expected=1.0 red=1024 different=0
+QA-RGBA reader-opaque scale=2 path=list own=1.0 parent=1.0 expected=1.0 red=1024 different=0
+QA-RGBA reader-swipe scale=1 path=ordinary own=1.0 parent=0.5 expected=0.5 red=256 different=0
+QA-RGBA reader-swipe scale=1 path=list own=1.0 parent=0.5 expected=0.5 red=256 different=0
+QA-RGBA reader-swipe scale=2 path=ordinary own=1.0 parent=0.5 expected=0.5 red=1024 different=0
+QA-RGBA reader-swipe scale=2 path=list own=1.0 parent=0.5 expected=0.5 red=1024 different=0
+QA-RGBA reader-product scale=1 path=ordinary own=0.5 parent=0.5 expected=0.25 red=256 different=0
+QA-RGBA reader-product scale=1 path=list own=0.5 parent=0.5 expected=0.25 red=256 different=0
+QA-RGBA reader-product scale=2 path=ordinary own=0.5 parent=0.5 expected=0.25 red=1024 different=0
+QA-RGBA reader-product scale=2 path=list own=0.5 parent=0.5 expected=0.25 red=1024 different=0
+QA-RGBA reader-scroll scale=1 path=list own=0.5 parent=0.5 expected=0.25 red=256 different=0
+QA-RGBA reader-scroll scale=2 path=list own=0.5 parent=0.5 expected=0.25 red=1024 different=0
+QA-RGBA reader-return scale=1 path=ordinary own=0.5 parent=0.5 expected=0.25 red=256 different=0
+QA-RGBA reader-return scale=1 path=list own=0.5 parent=0.5 expected=0.25 red=256 different=0
+QA-RGBA reader-return scale=2 path=ordinary own=0.5 parent=0.5 expected=0.25 red=1024 different=0
+QA-RGBA reader-return scale=2 path=list own=0.5 parent=0.5 expected=0.25 red=1024 different=0
+QA-RGBA reader-own scale=1 path=ordinary own=0.5 parent=1.0 expected=0.5 red=256 different=0
+QA-RGBA reader-own scale=1 path=list own=0.5 parent=1.0 expected=0.5 red=256 different=0
+QA-RGBA reader-own scale=2 path=ordinary own=0.5 parent=1.0 expected=0.5 red=1024 different=0
+QA-RGBA reader-own scale=2 path=list own=0.5 parent=1.0 expected=0.5 red=1024 different=0
+QA-RGBA reader-remount scale=1 path=ordinary own=0.5 parent=1.0 expected=0.5 red=256 different=0
+QA-RGBA reader-remount scale=1 path=list own=0.5 parent=1.0 expected=0.5 red=256 different=0
+QA-RGBA reader-remount scale=2 path=ordinary own=0.5 parent=1.0 expected=0.5 red=1024 different=0
+QA-RGBA reader-remount scale=2 path=list own=0.5 parent=1.0 expected=0.5 red=1024 different=0
+QA-RGBA reader-hidden scale=1 path=ordinary own=0.0 parent=1.0 expected=0.0 red=0 different=0
+QA-RGBA reader-hidden scale=1 path=list own=0.0 parent=1.0 expected=0.0 red=0 different=0
+QA-RGBA reader-hidden scale=2 path=ordinary own=0.0 parent=1.0 expected=0.0 red=0 different=0
+QA-RGBA reader-hidden scale=2 path=list own=0.0 parent=1.0 expected=0.0 red=0 different=0
+QA-RGBA reader-restored scale=1 path=ordinary own=1.0 parent=1.0 expected=1.0 red=256 different=0
+QA-RGBA reader-restored scale=1 path=list own=1.0 parent=1.0 expected=1.0 red=256 different=0
+QA-RGBA reader-restored scale=2 path=ordinary own=1.0 parent=1.0 expected=1.0 red=1024 different=0
+QA-RGBA reader-restored scale=2 path=list own=1.0 parent=1.0 expected=1.0 red=1024 different=0
