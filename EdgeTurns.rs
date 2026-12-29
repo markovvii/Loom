@@ -1,0 +1,42 @@
+
+#[test]
+fn the_sending_clock_can_travel_outside_and_back() {
+    let _guard = exclusive();
+    let _image = HandImage::install();
+    let page = Page { document: "4c4f4f4d06000b000468616e6401780179056375727665086475726174696f6e0672657065617408726f746174696f6e0573696e63650574696d6573066c696e65617202020203060405060708090000000000010400051d0005010a0003300b0003305500080004000000000000d0bf030048000801050a0302020602030003d005030206020300030200000000070000", ..SENDING };
+    let mut stand = PageStand::new(page, 2.);
+    stand.0.pass(10.125);
+    let first = STAGED.get();
+    stand.0.pass(10.16);
+    assert_eq!(STAGED.get(), first, "first motion used a whole frame");
+    stand.change(|p| p.is_late = true);
+    let times = [10.375, 10.501, 11., 11.125];
+    let frames = times.map(|t| {
+        TEST_TIME.set(Some(t));
+        stand.0.repaint();
+        stand.0.pixels()
+    });
+    drop(stand);
+    assert!(frames[0] != frames[3]);
+    for (time, shown) in times.into_iter().zip(frames) {
+        assert!(page_without_turns(page, 2., time) == shown, "clip at {time}");
+    }
+}
+
+#[test]
+fn the_sending_clock_respects_a_long_rest_and_finite_repeats() {
+    let _guard = exclusive();
+    let _image = HandImage::install();
+    let pause = Page { document: "4c4f4f4d06000b000468616e6401780179056375727665086475726174696f6e0672657065617408726f746174696f6e0573696e63650574696d6573066c696e65617202020203060405060708090000000000010400051d0005010a0003300b0003305500080004000000000000e03f04000000000000e03f48000801050a0314020603033c033c038c0603020603030004cdccccccccccec3f030200000000070000", ..SENDING };
+    let finite = Page { document: "4c4f4f4d06000b000468616e6401780179056375727665086475726174696f6e0672657065617408726f746174696f6e0573696e63650574696d6573066c696e65617202020203060405060708090000000000010400051d0005010a0003300b0003305500080004000000000000e03f04000000000000e03f48000801050a030203d00f0602030003d005030206020300030200000000070000", ..SENDING };
+    for (page,rest) in [(pause,true), (finite,false)] {
+        let mut stand = PageStand::new(page, 2.);
+        stand.0.pass(11.25);
+        stand.0.pass(11.35);
+        let before = ADVANCED.get();
+        let pixels = stand.0.pixels();
+        for t in [11.45,11.50,11.75,12.25] { stand.0.pass(t); }
+        assert_eq!(before == ADVANCED.get(), rest, "page advances, rest {rest}");
+        if rest { assert!(pixels == stand.0.pixels()); }
+    }
+}
