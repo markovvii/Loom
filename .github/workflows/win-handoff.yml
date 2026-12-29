@@ -1,0 +1,92 @@
+name: Verify the Windows Rust page and presenter separately on 8f968c9d1
+on:
+  push:
+    branches: [codex/qa28-windows-presenter-deadline]
+permissions:
+  contents: read
+env:
+  SOURCE: 8f968c9d13fc27d9e1e1721e3f68cbbd0bfe2214
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  drive:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 56
+    env:
+      LOOM_HOST_AVX2: 0
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LOOM_PORTABLE: 1
+      LOOM_HOST_CAPTURE: 1
+      CARGO_BUILD_JOBS: 4
+      RUST_TEST_THREADS: 1
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Check both regression cases
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          rustup default stable
+          rustc --version
+          git apply --check ../checks/{rust-window,cut-root,deadline-test}.patch
+          git apply ../checks/cut-root.patch ../checks/deadline-test.patch
+      - name: Reproduce the extra host request
+        timeout-minutes: 12
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          if cargo test --locked --lib -p loom-bridge -- inactive_window_pauses_endless_marks_and_asks_for_no_frames > "$RUNNER_TEMP/unchanged.log" 2>&1; then exit 1;fi
+          tail -26 "$RUNNER_TEMP/unchanged.log"
+          grep -q 'inactive_window_pauses_endless_marks_and_asks_for_no_frames ... FAILED' "$RUNNER_TEMP/unchanged.log"
+          grep -q 'left: 1' "$RUNNER_TEMP/unchanged.log"
+          grep -q 'right: 0' "$RUNNER_TEMP/unchanged.log"
+      - name: Reproduce the clipped arc in the presenter
+        working-directory: engine/Devkit/gpui
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          if cargo test --locked --features capture,runtime-render --lib -- a_cut_arc_next > "$RUNNER_TEMP/clipped.log" 2>&1; then exit 1;fi
+          tail -26 "$RUNNER_TEMP/clipped.log"
+          grep -Fq 'pages.wait(handle, time).is_finite()' "$RUNNER_TEMP/clipped.log"
+      - name: Test timing and animation after the change
+        timeout-minutes: 9
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          git apply ../checks/rust-window.patch
+          git diff --check
+          git diff |bash scripts/unsafe-diff.sh -
+          cd rust
+          cargo test --offline --locked --lib -p loom-bridge -- inactive_window_pauses_endless_marks_and_asks_for_no_frames page::motion_tests
+          cargo test --locked -p loom-render --test runtime -- spinner radial_progress endless_keyframe wakes_the_page keyframes_the_display delayed_keyframe
+      - name: Render the clipped and retained cases
+        working-directory: engine/Devkit/gpui
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          cargo test --locked --features capture,runtime-render --lib -- a_cut_arc_next a_rust_page_asks_for a_rust_page_at_rest_asks a_turning_part_does_not only_a_rejected_surface a_redraw_and_a_short_wake a_pointer_redraw_between_animation pointer_input_keeps_the_next_animation a_change_before_the_drawing a_link_that the_software_renderer the_display_link --test-threads=1 --nocapture
+      - name: Verify the host in Release
+        working-directory: engine/rust
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          cargo test --locked --release --lib -p loom-bridge -- inactive_window_pauses_endless_marks_and_asks_for_no_frames page::motion_tests
