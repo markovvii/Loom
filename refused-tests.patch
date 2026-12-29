@@ -1,0 +1,48 @@
+diff --git a/rust/render/desktop_page.rs b/rust/render/desktop_page.rs
+index dbf1ef4c5..1b7f3d80c 100644
+--- a/rust/render/desktop_page.rs
++++ b/rust/render/desktop_page.rs
+@@ -2008,6 +2008,43 @@ mod tests {
+         assert!(loom_bridge::loom_bridge_free(broken) && loom_bridge::loom_bridge_free(parent));
+     }
+ 
++    #[cfg(feature = "capture")]
++    #[test]
++    fn a_cut_arc_next_to_a_blink_still_needs_its_page() {
++        use crate::desktop::window::tests::open_page;
++        let _guard = exclusive();
++        let surface = Surface { width: 200., height: 100., scale: 1., effects: false };
++        let mut delegated = 0;
++        let mut fallback = 0;
++        for (name, doc) in [
++            ("whole", "4c4f4f4d04000300047469636b0a746f704c656164696e67000000000004200004760000770003080a0003500b000350000200020a0003500b00035001001700041d0005010a0003080b0003182c0003a00100020001020005020201020300000700"),
++            ("plain", "4c4f4f4d040002000a746f704c656164696e67000000000003200005760000770003080a0003500b0003502c000310000200040a0003500b000350130003282a000201000200010200050101010200000700"),
++            ("blink", "4c4f4f4d04000300047469636b0a746f704c656164696e67000000000004200005760000770003080a0003500b0003502c000310000200040a0003500b000350130003282a000201001700041d0005010a0003080b0003182c0003a00100020001020005020201020300000700"),
++            ("offset", "4c4f4f4d04000300047469636b0a746f704c656164696e67000000000004200005760000770003080a0003500b0003502c00031a000200030a0003500b0003501300032001001700041d0005010a0003080b0003182c0003a00100020001020005020201020300000700"),
++        ] {
++            let handle = open_page(doc, 1., false, false);
++            let mut pages = DesktopPages::default();
++            for time in [10.1_f64, 10.15, 10.25, 10.3, 10.35, 10.45, 10.85, 11.9] {
++                let tick = [b"LPI0".as_slice(), &time.to_le_bytes()].concat();
++                assert_eq!(loom_bridge::loom_page_advance(handle, tick.as_ptr(), tick.len()).state, 0);
++                pages.frame();
++                pages.begin_at(time);
++                pages.blink("tick", 0xff0000ff, 10., 0.5);
++                pages.draw(handle, surface).unwrap();
++                let presenter = &pages.last().unwrap().presenter;
++                let scene = presenter.scene.as_ref().unwrap();
++                let (arcs, parts) = (scene.arcs().len(), scene.has_parts());
++                let wait = pages.wait(handle, time);
++                eprintln!("TURN {name} t={time:?} arcs={arcs} parts={parts} turns={} wait={wait:?}", presenter.turns);
++                if arcs > 0 && parts && presenter.turns && !wait.is_finite() { delegated += 1; }
++                if arcs == 0 && parts && !presenter.turns && wait.is_finite() { fallback += 1; }
++            }
++            assert!(loom_bridge::loom_bridge_free(handle));
++        }
++        assert!(delegated > 0, "control failed");
++        assert!(fallback > 0, "a blinking element hid the fallback");
++    }
++
+     #[cfg(feature = "capture")]
+     #[test]
+     fn only_a_rejected_surface_can_reuse_the_last_public_scene() {
