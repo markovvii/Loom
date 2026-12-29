@@ -1,0 +1,45 @@
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index ecb5aa9ec..96ca75236 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -3170,23 +3170,34 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn a_page_with_parts_that_only_swift_tells_is_left_to_it() {
++    fn hidden_and_sensitive_roles_control_which_toggles_are_read() {
+         let shown = [("Toggle(true).accessibility(role: \"sensitive\")", 0, 1), ("Toggle(true)", 1, 1), ("Toggle(true).accessibility(role: \"none\")", 0, 0)];
+         for (source, plain, sensitive) in shown {
+             let id = open(source);
+             assert_eq!([false, true].map(|reads| told(id, reads).unwrap().len()), [plain, sensitive], "{source}");
+             assert!(crate::free(id));
+         }
+-        for source in [
+-            r#"Text("Action").onTextAction { }.fillWidth().fillHeight()"#,
+-            r#"ScrollView { Text("Action").onTextAction { }.frame(height: 1000) }.fillWidth().fillHeight()"#,
++    }
++
++    #[test]
++    fn a_text_handler_without_action_ranges_leaves_the_label_readable() {
++        for (source, scrolls) in [
++            (r#"Text("Action").onTextAction { }.fillWidth().fillHeight()"#, false),
++            (r#"ScrollView { Text("Action").onTextAction { }.frame(height: 1000) }.fillWidth().fillHeight()"#, true),
+         ] {
+             let id = hosted(source);
+-            assert_eq!(told(id, false), None, "{source}");
++            let rows = told(id, false).unwrap();
+             assert!(crate::free(id));
++            assert_eq!(rows.len(), if scrolls { 2 } else { 1 }, "{source}");
++            if scrolls {
++                assert_eq!(rows[0][1..3], ["Int(4294967295)", "Int(20)"]);
++            }
++            let label = rows.last().unwrap();
++            assert_eq!(label[1..3], ["Int(0)", "Int(4)"], "{source}");
++            assert_eq!(label[3], format!("Int({})", loom_runtime::access::Allowed::REVEAL.0), "{source}");
++            assert_eq!(label[12], r#"Text("Action")"#, "{source}");
+         }
+     }
+-
+     #[test]
+     fn hosted_fields_tell_their_name_with_and_without_a_scroll_bar() {
+         for (source, scrolls) in [
