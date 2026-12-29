@@ -1,0 +1,172 @@
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index 79d1ac770..addd87c87 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -3170,20 +3170,32 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn a_page_with_parts_that_only_swift_tells_is_left_to_it() {
++    fn hidden_and_sensitive_roles_control_which_toggles_are_read() {
+         let shown = [("Toggle(true).accessibility(role: \"sensitive\")", 0, 1), ("Toggle(true)", 1, 1), ("Toggle(true).accessibility(role: \"none\")", 0, 0)];
+         for (source, plain, sensitive) in shown {
+             let id = open(source);
+             assert_eq!([false, true].map(|reads| told(id, reads).unwrap().len()), [plain, sensitive], "{source}");
+             assert!(crate::free(id));
+         }
+-        for source in [
+-            r#"Text("Action").onTextAction { }.fillWidth().fillHeight()"#,
+-            r#"ScrollView { Text("Action").onTextAction { }.frame(height: 1000) }.fillWidth().fillHeight()"#,
++    }
++
++    #[test]
++    fn a_text_handler_without_action_ranges_leaves_the_label_readable() {
++        for (source, scrolls) in [
++            (r#"Text("Action").onTextAction { }.fillWidth().fillHeight()"#, false),
++            (r#"ScrollView { Text("Action").onTextAction { }.frame(height: 1000) }.fillWidth().fillHeight()"#, true),
+         ] {
+             let id = hosted(source);
+-            assert_eq!(told(id, false), None, "{source}");
++            let rows = told(id, false).unwrap();
+             assert!(crate::free(id));
++            assert_eq!(rows.len(), if scrolls { 2 } else { 1 }, "{source}");
++            if scrolls {
++                assert_eq!(rows[0][1..3], ["Int(4294967295)", "Int(20)"]);
++            }
++            let label = rows.last().unwrap();
++            assert_eq!(label[1..3], ["Int(0)", "Int(4)"], "{source}");
++            assert_eq!(label[3], format!("Int({})", loom_runtime::access::Allowed::REVEAL.0), "{source}");
++            assert_eq!(label[12], r#"Text("Action")"#, "{source}");
+         }
+     }
+ 
+diff --git a/rust/bridge/src/page/state_tests.rs b/rust/bridge/src/page/state_tests.rs
+index 7a9b48664..6430d44c8 100644
+--- a/rust/bridge/src/page/state_tests.rs
++++ b/rust/bridge/src/page/state_tests.rs
+@@ -868,6 +868,9 @@ impl PointerPage {
+         extern "C" fn measure(hit: u64, kind: u32, request: u64, _: usize) {
+             let result = match kind {
+                 host::TEXT | host::PICTURE => list(&[int(80), int(24)]),
++                host::HOSTED_ACTIONS if hit == 3 => list(&[list(&[
++                    text("Copy"), text("code"), int(9), int(1), int(2), int(15), int(10),
++                ])]),
+                 host::TEXT_HIT => {
+                     let link = if hit == 1 || hit == 2 { text("local") } else { vec![0] };
+                     let action = if hit == 3 {
+@@ -1028,6 +1031,115 @@ fn page_pointer_routes_rich_and_selectable_text() {
+     }
+ }
+ 
++fn hosted_action_page(on_text: &str, on_stack: &str) -> PointerPage {
++    PointerPage::with_text(&format!(r#"
++        state seen = []
++        VStack {{
++            Text(spans: [["text": "Copy code", "host": "body", "gen": 1]])
++                .frame(width: 80, height: 24){on_text}
++        }}{on_stack}
++    "#), 3)
++}
++
++#[test]
++fn spoken_text_actions_respect_the_text_and_its_ancestors() {
++    use loom_runtime::{access::Allowed, model::Frame, session::Input};
++    use super::input::{integer, list as items, packet};
++
++    let area = Frame { x: 0., y: 0., width: 100., height: 80. };
++    for (inner, outer, count) in [
++        ("", "", 1),
++        (".disabled(true)", ".onTextAction { }", 2),
++        ("", ".onTextAction { }.busy(true)", 2),
++        ("", ".onTextAction { }.disabled(true)", 2),
++        ("", ".onTextAction { }.preventsCapture()", 0),
++    ] {
++        let page = hosted_action_page(inner, outer);
++        let data = read(super::told(page.0, false, area)).unwrap();
++        packet(&data, |root| {
++            let rows = items(root)?;
++            assert_eq!(rows.len(), count, "{inner} {outer}");
++            if let Some(&link) = rows.get(1) {
++                let link = items(link)?;
++                assert!(matches!(link[4], Input::Bool(false)));
++                assert_eq!(Allowed(integer(link[3])?), Allowed::REVEAL);
++            }
++            Some(())
++        }).unwrap();
++    }
++}
++
++#[test]
++fn a_protected_container_does_not_hide_unrelated_text_or_add_links() {
++    use super::input::{list as items, packet, text as label};
++
++    let page = PointerPage::with_text(r#"
++        VStack {
++            Text("Public")
++            VStack { Text(spans: [["text": "Inside", "host": "body", "gen": 1]]) }
++                .onTextAction { }.preventsCapture()
++        }
++    "#, 3);
++    let area = loom_runtime::model::Frame { x: 0., y: 0., width: 100., height: 80. };
++    for reads in [false, true] {
++        let data = read(super::told(page.0, reads, area)).unwrap();
++        packet(&data, |root| {
++            let rows = items(root)?;
++            assert_eq!(rows.len(), if reads { 2 } else { 1 });
++            assert_eq!(label(items(rows[0])?[12])?, "Public");
++            Some(())
++        }).unwrap();
++    }
++}
++
++fn check_spoken_text_action(on_parent: bool) {
++    use loom_runtime::{access::{Allowed, ToldRole}, model::Frame, session::Input};
++    use super::input::{integer, list as items, packet, text as label};
++
++    let handler = ".onTextAction { seen.append([phase, id, payload]) }";
++    let (on_text, on_stack) = if on_parent { ("", handler) } else { (handler, ".onTextAction { seen.append(0) }") };
++    let page = hosted_action_page(on_text, on_stack);
++    let area = Frame { x: 0., y: 0., width: 100., height: 80. };
++    let mut expected = Vec::new();
++    for (command, phase) in [(0, "tap"), (1, "menu")] {
++        let tree = read(super::accessibility_in(page.0, false, area)).unwrap();
++        let revision = u64::from_le_bytes(tree[..8].try_into().unwrap());
++        let end = 12 + u32::from_le_bytes(tree[8..12].try_into().unwrap()) as usize;
++        let (id, part) = packet(&tree[12..end], |root| {
++            let rows = items(root)?;
++            assert_eq!(rows.len(), 2, "{rows:?}");
++            let body = items(rows[0])?;
++            let link = items(rows[1])?;
++            assert_eq!((label(body[12])?, integer::<u32>(body[2])?), ("Copy code", ToldRole::Text as u32));
++            assert_eq!((label(link[12])?, integer::<u32>(link[2])?), ("Copy", ToldRole::Link as u32));
++            assert!(matches!(link[4], Input::Bool(true)));
++            assert_eq!(Allowed(integer(body[3])?), Allowed::REVEAL);
++            let allowed = Allowed(integer(link[3])?);
++            assert!(allowed.has(Allowed::PRESS) && allowed.has(Allowed::MENU));
++            let id = integer::<usize>(link[0])?;
++            assert_eq!(integer::<usize>(body[0])?, id);
++            let part = integer::<u32>(link[1])?;
++            assert_ne!(integer::<u32>(body[1])?, part);
++            Some((id, part))
++        }).unwrap();
++        let args = list(&[int(id), vec![1], int(command), vec![0], text(""), int(0), int(0), int(100), int(80), int(2)]);
++        let request = [b"LPI1".to_vec(), args].concat();
++        read(super::interaction::accessibility_action(page.0, revision, part, 14, Some(&request))).unwrap();
++        expected.push(list(&[text(phase), text("code"), int(9)]));
++        assert_eq!(ask(page.0, &[text("read"), int(0)]).unwrap(), list(&expected));
++    }
++}
++
++#[test]
++fn spoken_text_action_on_text() {
++    check_spoken_text_action(false);
++}
++
++#[test]
++fn spoken_text_action_on_container() {
++    check_spoken_text_action(true);
++}
++
+ #[test]
+ fn page_pointer_dispatches_only_the_hit_text_and_tracks_hover() {
+     for (hit, cursor, expected) in [
