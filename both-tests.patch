@@ -1,0 +1,137 @@
+diff --git a/rust/bridge/src/mac_display/mod.rs b/rust/bridge/src/mac_display/mod.rs
+--- a/rust/bridge/src/mac_display/mod.rs
++++ b/rust/bridge/src/mac_display/mod.rs
+@@ -3807,6 +3831,53 @@ fn an_outside_shimmer_has_one_square_band_and_a_separate_corner_path() {
+     assert!(crate::free(page));
+ }
+ 
++#[test]
++fn the_media_view_knows_its_own_opacity_and_what_the_display_shows() {
++    use crate::page::motion_tests::test_page;
++    for clip in ["", ".clip()"] {
++        let page = test_page(&format!(r#"
++            ScrollView {{
++                List(spacing: 0) {{
++                    for i in range(20) key i {{
++                        ZStack {{
++                            Media("badge").frame(width: 16, height: 16).opacity(0.5)
++                        }}.frame(height: 32).fillWidth(){clip}.opacity(0.25)
++                    }}.rowHeight(32)
++                }}
++            }}
++        "#));
++        let mut presenter = Presenter::default();
++        let tree = with_page_snapshot(page, |s| presenter.collect(s, 2., &mut None)).flatten().unwrap();
++        let mut media = tree.nodes.iter().map(|(_, node)| &node.style).filter(|style| style.kind == 11).peekable();
++        assert!(media.peek().is_some());
++        for style in media {
++            assert_eq!(style.args[..2], [0.5, 0.125], "{clip}");
++        }
++        assert!(crate::free(page));
++    }
++}
++
++#[test]
++fn a_fade_can_use_the_media_layer_only_when_it_is_the_only_child() {
++    use crate::page::motion_tests::test_page;
++    for sibling in ["", "Rect().fill(.accent).frame(width: 8, height: 8)"] {
++        let page = test_page(&format!(r#"
++            ZStack {{
++                Media("badge").frame(width: 16, height: 16)
++                {sibling}
++            }}.opacity(0.5)
++        "#));
++        let mut presenter = Presenter::default();
++        let tree = with_page_snapshot(page, |s| presenter.collect(s, 2., &mut None)).flatten().unwrap();
++        let styles = || tree.nodes.iter().map(|(_, node)| &node.style);
++        let media = styles().find(|style| style.kind == 11).unwrap();
++        assert_eq!(media.args[..2], [1., 0.5]);
++        assert_eq!(media.args[2], if sibling.is_empty() { 0.5 } else { 1. });
++        assert_eq!(styles().any(|style| style.kind == 5 && style.args[0] == 0.5), !sibling.is_empty());
++        assert!(crate::free(page));
++    }
++}
++
+ #[test]
+ fn animated_media_meters_draw_their_own_progress_without_a_host_control() {
+     use crate::page::{Output, host::tests::hosted_document, motion_tests, step};
+diff --git a/rust/bridge/src/mac_display/places.rs b/rust/bridge/src/mac_display/places.rs
+--- a/rust/bridge/src/mac_display/places.rs
++++ b/rust/bridge/src/mac_display/places.rs
+@@ -161,6 +166,24 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn a_media_view_keeps_its_content_when_an_ancestor_fades() {
++        let mut old = at(11, 1., 4.);
++        old.args = [0.5, 0.5, 0., 0., 0., 2.];
++        let mut next = old.clone();
++        next.args[1] = 0.25;
++        assert!(matches!(old.change(&next), Change::Place));
++        next.args[2] = 0.5;
++        assert!(matches!(old.change(&next), Change::Place));
++        next.frame[0] += 5.;
++        assert!(matches!(old.change(&next), Change::Place));
++        next.args[5] = 1.;
++        assert!(matches!(old.change(&next), Change::Look));
++        next.args[5] = 2.;
++        next.args[0] = 0.25;
++        assert!(matches!(old.change(&next), Change::Look));
++    }
++
+     #[test]
+     fn a_scrolled_list_moves_its_parent_and_not_its_rows() {
+         let old = tree(&[(0, 0, 0., &[1, 2, 3, 4, 6]), (1, 9, 10., &[]), (2, 9, 20., &[]), (3, 28, 30., &[]), (4, 5, 0., &[5]), (5, 9, 40., &[]), (6, 9, 0., &[])]);
+diff --git a/rust/bridge/src/mac_display/loop_tests.rs b/rust/bridge/src/mac_display/loop_tests.rs
+index ed8bf67ad..42403fc3d 100644
+--- a/rust/bridge/src/mac_display/loop_tests.rs
++++ b/rust/bridge/src/mac_display/loop_tests.rs
+@@ -1085,3 +1085,47 @@ fn native_roll_keeps_the_media_start_and_retires_the_digits_together() {
+     assert_eq!(labels(), "€123");
+     assert!(crate::free(display) && crate::free(page));
+ }
++
++#[test]
++fn a_native_list_badge_samples_both_fades_without_retargeting_the_layers() {
++    let page = motion_tests::hosted(motion_tests::test_page(r#"
++        state swapped = false
++        ScrollView {
++            List(spacing: 0) {
++                for i in range(100) key i {
++                    ZStack {
++                        if i == 5 {
++                            ZStack {
++                                Media("badge").frame(width: 64, height: 24).opacity(swapped ? 0.5 : 1)
++                                    .animation(duration: 1, curve: "linear").id("badge")
++                            }.frame(width: 64, height: 24).opacity(swapped ? 1 : 0.5)
++                                .animation(duration: 1, curve: "linear")
++                        }
++                    }.frame(height: 40).fillWidth().opacity(0.5)
++                }.rowHeight(40)
++            }
++        }
++    "#));
++    let display = open().id;
++    let badge = || {
++        let state = crate::find::<Mutex<Presenter>>(display).unwrap();
++        let state = state.lock().unwrap();
++        state.previous.nodes.iter().find(|(_, n)| n.style.kind == 11).unwrap().1.style.args
++    };
++    present(display, page, 2., 0, accept).unwrap();
++    assert_eq!(badge()[1], 0.25);
++    motion_tests::change(page, 10., true);
++    present(display, page, 2., 0, accept).unwrap();
++    assert_eq!(tracks(display).iter().filter(|track| track[0][1] == 0.).count(), 2);
++    for (time, own, product) in [(10., 1., 0.25), (10.25, 0.875, 0.2734375),
++                                 (10.5, 0.75, 0.28125), (10.75, 0.625, 0.2734375), (11.25, 0.5, 0.25)] {
++        if time > 10. { later(page, time); }
++        present(display, page, 2., 0, accept).unwrap();
++        let media = badge();
++        assert_eq!(media[0], 0.5);
++        assert!((media[1] - product).abs() < 1e-6);
++        assert!((media[3] - own).abs() < 1e-6);
++        assert_eq!(present(display, page, 2., 0, accept), Some(0));
++    }
++    assert!(crate::free(display) && crate::free(page));
++}
