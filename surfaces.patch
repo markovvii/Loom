@@ -1,0 +1,75 @@
+diff --git a/rust/bridge/src/page/state_tests.rs b/rust/bridge/src/page/state_tests.rs
+index 4b732c9b3..471e653c5 100644
+--- a/rust/bridge/src/page/state_tests.rs
++++ b/rust/bridge/src/page/state_tests.rs
+@@ -1475,24 +1475,31 @@ fn page_pointer_scroll_bar() {
+ 
+ #[test]
+ fn hosted_scroll_bar_drags_use_the_displayed_thumb_at_each_scale() {
+-    for (backing, offset) in [(1, 61.132075471698116), (2, 60.560747663551396)] {
++    for (native, backing, offset) in [
++        (true, 1, 61.132075471698116),
++        (true, 2, 60.560747663551396),
++        (false, 1, 60.75),
++        (false, 2, 60.75),
++    ] {
+         let page = PointerPage::open(
+             r#"ScrollView { Rect().frame(width: 90, height: 240).id("target") }.fillWidth().fillHeight()"#,
+         );
+-        let surface = list(&[100, 80, 2, 1, backing, 0, 0, 0].map(int));
++        if native { motion_tests::hosted(page.0); }
++        let flags = if native { 0 } else { 4096 };
++        let surface = list(&[100, 80, 2, 1, backing, flags, 0, 0].map(int));
+         ask(page.0, &[text("render"), surface, list(&[])]).unwrap();
+         let start = page.center()[1];
+         let end = [95., 46.75];
+         page.send(0, [95., 26.5], &[int(1)]);
+         page.send(6, end, &[num(3.)]);
+         page.send(1, end, &[list(&end.map(num)), vec![1]]);
+-        assert_eq!(page.center()[1], start - offset, "{backing}x drag");
++        assert_eq!(page.center()[1], start - offset, "native {native}, {backing}x drag");
+         page.send(0, [95., 30.], &[int(1)]);
+         page.send(6, [95., 30.], &[num(3.)]);
+         assert_eq!(
+             page.center()[1],
+             start - offset,
+-            "{backing}x stationary press"
++            "native {native}, {backing}x stationary press"
+         );
+     }
+ }
+@@ -1654,6 +1661,11 @@ fn hosted_drops_keep_empty_text_and_reveal_files_only_on_landing_as_in_swift() {
+ 
+ #[test]
+ fn hosted_scroll_bar_inputs_match_swift() {
++    replay_scroll_bar_inputs(true);
++    replay_scroll_bar_inputs(false);
++}
++
++fn replay_scroll_bar_inputs(native: bool) {
+     let mut lines = include_str!("../../../runtime/tests/fixtures/scroll-bar.txt").lines();
+     let bytes = recorded_document(lines.next().unwrap());
+     let mut counts = [(0, 0); 2];
+@@ -1663,9 +1675,11 @@ fn hosted_scroll_bar_inputs_match_swift() {
+         let count = &mut counts[usize::from(rtl)];
+         count.0 += 1;
+         let mut now = 1.;
+-        let surface = |t| list(&[int(400), int(450), num(t), int(1), int(1), int(if rtl { 2 } else { 0 }), vec![0], int(0)]);
++        let flags = (if native { 0 } else { 4096 }) | if rtl { 2 } else { 0 };
++        let surface = |t| list(&[int(400), int(450), num(t), int(1), int(1), int(flags), vec![0], int(0)]);
+         let page = recorded_page(&bytes, 2, surface(now));
+-        let expected = expected.split_once(" or at 1x ").map_or(expected, |(_, scaled)| scaled);
++        if native { motion_tests::hosted(page.0); }
++        let expected = expected.split_once(" or at 1x ").map_or(expected, |(raw, scaled)| if native { scaled } else { raw });
+         let expected = match expected.split_once(" or on Linux and Windows ") {
+             Some((_, other)) if cfg!(any(target_os = "linux", target_os = "windows")) => other,
+             Some((mac, _)) => mac,
+@@ -1705,7 +1719,7 @@ fn hosted_scroll_bar_inputs_match_swift() {
+                     _ => panic!("{action}"),
+                 };
+             }
+-            assert_eq!(scroll_bar_state(page.0), expected, "rtl {rtl}, {steps}, step {i} ({action})");
++            assert_eq!(scroll_bar_state(page.0), expected, "native {native}, rtl {rtl}, {steps}, step {i} ({action})");
+         }
+     }
+     assert_eq!(counts, [(39, 250); 2]);
