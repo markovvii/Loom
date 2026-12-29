@@ -1,0 +1,35 @@
+diff --git a/rust/render/desktop_page.rs b/rust/render/desktop_page.rs
+index 5c28d5723..64d8d512a 100644
+--- a/rust/render/desktop_page.rs
++++ b/rust/render/desktop_page.rs
+@@ -2013,6 +2013,30 @@ mod tests {
+         assert!(loom_bridge::loom_bridge_free(broken) && loom_bridge::loom_bridge_free(parent));
+     }
+ 
++    #[cfg(feature = "capture")]
++    #[test]
++    fn a_cut_arc_next_to_a_blink_still_needs_its_page() {
++        use crate::desktop::window::tests::open_page;
++        let _guard = exclusive();
++        let handle = open_page(concat!(
++            "4c4f4f4d04000300047469636b0a746f704c656164696e67000000000004200005760000770003080a0003500b000350",
++            "2c000310000200040a0003500b000350130003282a000201001700041d0005010a0003080b0003182c0003a001000200",
++            "01020005020201020300000700",
++        ), 1., false, false);
++        let time = 10.15_f64;
++        let tick = [b"LPI0".as_slice(), &time.to_le_bytes()].concat();
++        assert_eq!(loom_bridge::loom_page_advance(handle, tick.as_ptr(), tick.len()).state, 0);
++        let mut pages = DesktopPages::default();
++        pages.frame();
++        pages.begin_at(time);
++        pages.blink("tick", 0xff0000ff, 10., 0.5);
++        pages.draw(handle, Surface { width: 200., height: 100., scale: 1., effects: false }).unwrap();
++        let scene = pages.last().unwrap().presenter.scene.as_ref().unwrap();
++        assert!(scene.has_parts() && scene.arcs().is_empty());
++        assert!(pages.wait(handle, time).is_finite());
++        assert!(loom_bridge::loom_bridge_free(handle));
++    }
++
+     #[cfg(feature = "capture")]
+     #[test]
+     fn only_a_rejected_surface_can_reuse_the_last_public_scene() {
