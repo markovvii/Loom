@@ -1,0 +1,88 @@
+name: Compare dictionary detection with the direct UTF8 spelling bridge
+on:
+  push:
+    branches: [codex/qa28-spelling-compare]
+permissions:
+  contents: read
+env:
+  SOURCE: 3679f4ddb564db78afd592c7c79b0c5b5f248d56
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 91
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Verify and run the existing bridge and spelling tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo '0d510e734e3a70680416e1802ef1c40dba300dd2f2ef16d0d66141684c6a4782  ../checks/scripts.patch' | sha256sum --check
+          git apply --whitespace=error --check ../checks/scripts.patch
+          rustup default stable
+          rustc --version
+          cargo --version
+          cd rust
+          bash ../../checks/RustMatrix.sh before || echo "CHECK_TEST_DELTA=1" >> "$GITHUB_ENV"
+      - name: Test the new rules through Rust, C and the existing spelling dictionaries
+        run: |
+          set -euo pipefail
+          cp Sources/LoomSpelling/LoomSpellingText.swift ../original.swift
+          git apply --whitespace=error ../checks/scripts.patch
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          git diff --stat
+          cd rust
+          bash ../../checks/RustMatrix.sh after || echo "CHECK_TEST_DELTA=1" >> "$GITHUB_ENV"
+          cargo test --locked --release -p loom-spelling --test text -- --test-threads=3
+          cargo test --locked --release -p loom-bridge --lib spelling -- --test-threads=3
+          cargo build --locked --release -p loom-bridge
+      - name: Check for the installed Swift toolchain
+        run: |
+          if swiftc --version | grep -Eq 'Swift version 6\.[2-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Compare both public initializers and the typing loop
+        run: |
+          set -euo pipefail
+          swiftc --version
+          suffix=
+          lib=rust/target/release/libloom_bridge.a
+          extra=(-Xlinker -ldl -Xlinker -lpthread -Xlinker -lm)
+          if [[ "$RUNNER_OS" = Windows ]]; then
+            suffix=.exe
+            lib=rust/target/release/loom_bridge.lib
+            extra=(-lntdll -luserenv -lws2_32 -ldbghelp)
+          fi
+          test -s "$lib"
+          python -B ../checks/build.py build --src ../original.swift --exe "before$suffix"
+          python -B ../checks/build.py build --src Sources/LoomSpelling/LoomSpellingText.swift --exe "after$suffix" --imports CLoomBridge -- -I rust/bridge/include "$lib" "${extra[@]}"
+          python -B ../checks/build.py compare --before "before$suffix" --after "after$suffix" --rounds 5 --scale 3
+      - name: Require only the pre-existing physics export failure and both new tests
+        run: test -z "${CHECK_TEST_DELTA:-}"
