@@ -1,0 +1,61 @@
+diff --git a/rust/render/gpui.rs b/rust/render/gpui.rs
+index 97f17b24e..eec2f6560 100644
+--- a/rust/render/gpui.rs
++++ b/rust/render/gpui.rs
+@@ -362,7 +362,7 @@ impl Presenter {
+         self.rows.swap(0, 1);
+         let committed = compiled.map(|()| {
+             let next = super::end();
+-            self.turns = !is_refused && (!turns || !next.is_still());
++            self.turns = !is_refused && (!turns || next.frame.as_ref().is_some_and(|f| !f.arcs.is_empty() || !f.cycles.is_empty()));
+             self.exits.commit(list, &next, sources);
+             self.swaps.commit(next.frame.clone(), swapped);
+             let same_environment = compare.is_some() && self.last.is_some_and(|(previous, stamp)| {
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index f1f180f41..bef523be1 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -1291,7 +1291,7 @@ impl<'doc> Page<'doc> {
+     }
+ 
+     pub fn motion_schedule(&self) -> (bool, f64) {
+-        self.schedule_without(false)
++        self.schedule(false)
+     }
+ 
+     pub fn set_host_clock(&mut self, clock: f64) {
+@@ -1325,7 +1325,15 @@ impl<'doc> Page<'doc> {
+     }
+ 
+     pub fn schedule_without(&self, turns: bool) -> (bool, f64) {
+-        let wake = self.display.drawing().and_then(|s| if turns { s.wake } else { s.next_wake() });
++        let (moving, due) = self.schedule(turns);
++        let draws = || self.display.drawing().and_then(|s| s.frame_wake()).is_some_and(|delay| delay <= crate::display::FRAME);
++        (moving || !turns && self.surface.renders_frames && draws(), due)
++    }
++
++    fn schedule(&self, turns: bool) -> (bool, f64) {
++        let scene = self.display.drawing();
++        let wake = scene.and_then(|s| if turns { s.wake } else { s.next_wake() });
++        let this_frame = |delay| delay <= crate::display::FRAME;
+         let immediate = self.layout.charts.waits()
+             || self.layout.content_moving()
+             || self.slides.moving()
+@@ -1341,11 +1349,14 @@ impl<'doc> Page<'doc> {
+                 .as_ref()
+                 .is_some_and(|i| i.controls.steps_move(self.surface.now) || i.edit_menus.moves())
+             || self.session.scene_moving()
+-            || self.display.drawing().is_some_and(|s| s.host_physics_moving())
+-            || wake.is_some_and(|delay| delay <= 0.0 || self.surface.renders_frames && delay <= crate::display::FRAME);
++            || scene.is_some_and(|s| s.host_physics_moving())
++            || wake.is_some_and(|delay| delay <= 0.)
++            || self.surface.renders_frames && scene.is_some_and(|s| {
++                s.wake.is_some_and(this_frame) || !turns && s.field_wake.is_some_and(this_frame)
++            });
+         let due = [
+             if self.host_timers { None } else { self.session.next_deadline() },
+-            self.display.drawing().and_then(|s| s.next(self.surface.now, turns)),
++            scene.and_then(|s| s.next(self.surface.now, turns)),
+             self.tips().and_then(|tips| tips.next_due()),
+             self.layout.row_drag.as_ref().and_then(|drag| drag.due()),
+             self.interaction.as_ref().and_then(|i| i.controls.step_wake(self.surface.now)).map(|wait| self.surface.now + wait),
