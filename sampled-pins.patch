@@ -1,0 +1,487 @@
+diff --git a/Sources/CLoomMacDisplay/Display.m b/Sources/CLoomMacDisplay/Display.m
+index c56d5e2b1..13d7a7628 100644
+--- a/Sources/CLoomMacDisplay/Display.m
++++ b/Sources/CLoomMacDisplay/Display.m
+@@ -1998,6 +1998,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
+         panel->_presentingPage = display->_presentingPage;
+         panel.maskImage = display.maskImage;
+         panel.resourceContent = display.resourceContent;
++        panel.mediaOpacity = display.mediaOpacity;
+         panel.resourceLayer = display.resourceLayer;
+         panel.shaderSource = display.shaderSource;
+         panel.blurLayer = display.blurLayer;
+@@ -2266,6 +2267,10 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
+             return true;
+     }
+     CALayer *layer = getLayer(display->_layers, identifier);
++    if (s->kind == LoomMacResourceMedia && display.mediaOpacity) {
++        id content = event == 8 ? layer.sublayers.firstObject : getObj(display->_prepared, identifier);
++        if ([content isKindOfClass:CALayer.class]) display.mediaOpacity(content, s->args[0], (float)s->args[1], s->args[3]);
++    }
+     BOOL group = (s->kind >= 3 && s->kind <= 8) || s->kind == 14 || s->kind == 18 || s->kind == 19 || s->kind == 21 || s->kind == 23 || s->kind == 33 || s->kind == wallpaperPattern || s->kind == heldRow || s->kind == rowPinned || s->kind == pinScroll || s->kind == captureGroup || (s->kind >= 25 && s->kind <= 27);
+     CGRect bounds = (CGRect){group ? CGPointMake(s->frame[0] + s->inner[0],s->frame[1] + s->inner[1]) : CGPointZero,frame.size};
+     if (s->kind == 6) {
+@@ -2277,6 +2282,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
+             LoomDisplayLayer *dl = (LoomDisplayLayer *)layer;
+             if (!CGPointEqualToPoint(dl->_mPos, frame.origin)) { dl->_mPos = frame.origin; dl.position = frame.origin; }
+             if (group && !CGRectEqualToRect(dl->_mBounds, bounds)) { dl->_mBounds = bounds; dl.bounds = bounds; }
++            if (s->kind == LoomMacResourceMedia) dlSetOpacity(dl, (float)s->args[2]);
+         } else {
+             layer.position = frame.origin;
+             if (group) layer.bounds = bounds;
+@@ -2326,6 +2332,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
+     if (dl) {
+         if (s->kind == 30 && (s->flags & 24)) playLoops(display, dl, &dl->_loops, bytes, length);
+         dlSetBoundsPos(dl, bounds, frame.origin);
++        if (s->kind == LoomMacResourceMedia) dlSetOpacity(dl, (float)s->args[2]);
+     } else {
+         layer.bounds = bounds;
+         layer.position = frame.origin;
+diff --git a/Sources/CLoomMacDisplay/include/CLoomMacDisplay.h b/Sources/CLoomMacDisplay/include/CLoomMacDisplay.h
+index 689f5d934..e05ad4672 100644
+--- a/Sources/CLoomMacDisplay/include/CLoomMacDisplay.h
++++ b/Sources/CLoomMacDisplay/include/CLoomMacDisplay.h
+@@ -59,6 +59,7 @@ id LoomMacPaintGrown(CGFloat scale, CALayerContentsGravity gravity, BOOL clips,
+ @property (nonatomic, copy, nullable) CALayer *_Nullable (^resourceLayer)(LoomMacResource resource, uint64_t identity, uint32_t instance, NSString *name, CGRect frame);
+ @property (nonatomic, copy, nullable) void (^glassPress)(CALayer *layer, CGFloat scale, CGFloat dx, CGFloat dy);
+ @property (nonatomic, copy, nullable) id _Nullable (^resourceContent)(LoomMacResource resource, uint64_t identity, uint32_t instance, CGRect frame, uint32_t textFlags);
++@property (nonatomic, copy, nullable) void (^mediaOpacity)(CALayer *layer, CGFloat own, float shown, CGFloat sampled);
+ @property (nonatomic, copy, nullable) void (^loopChanged)(CALayer *layer, BOOL playing);
+ @property (nonatomic, copy, nullable) BOOL (^protectLayer)(CALayer *layer, BOOL active);
+ @property (nonatomic, copy, nullable) void (^detachInline)(id slot);
+diff --git a/Sources/LoomCore/DetachedElement.swift b/Sources/LoomCore/DetachedElement.swift
+index 8881a6b4a..357b5e51c 100644
+--- a/Sources/LoomCore/DetachedElement.swift
++++ b/Sources/LoomCore/DetachedElement.swift
+@@ -92,6 +92,11 @@ extension Element {
+         touched = true; uniformPaint = false; dirty = [.layout, .paint]
+     }
+ 
++    package func setMediaOpacity(_ value: CGFloat) {
++        updateStyle { $0.opacity = value }
++        styleStamp &+= 1
++    }
++
+     package func place(_ size: CGSize) {
+         frame = CGRect(origin: .zero, size: size)
+         (needsLayout, subtreeNeedsLayout) = (false, false)
+diff --git a/Sources/LoomUI/Layers.swift b/Sources/LoomUI/Layers.swift
+index 61489a4a9..087ecea4b 100644
+--- a/Sources/LoomUI/Layers.swift
++++ b/Sources/LoomUI/Layers.swift
+@@ -633,6 +633,7 @@ enum LoomParticleColors {
+ final class FieldLayer: LoomLayer, LoomInkedField {
+     var editor: Value?
+     var inputFrame: CGRect?
++    var mediaLevel: Float?
+     struct Key: Equatable {
+         let text: String
+         let placeholder: String
+diff --git a/Sources/LoomUI/Mac/LoomView.swift b/Sources/LoomUI/Mac/LoomView.swift
+index 98c6899c9..aad0734c4 100644
+--- a/Sources/LoomUI/Mac/LoomView.swift
++++ b/Sources/LoomUI/Mac/LoomView.swift
+@@ -1452,11 +1452,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+         return true
+     }
+ 
+-    func settleLazyRowsForRustWake() {
+-        let removed = settleLazyRows()
+-        if !removed.isEmpty { runtime.parkDetachedLazyRows(removed) }
+-    }
+-
+     func withSwiftScrollSync<R>(_ body: () -> R) -> R {
+         wakeSwiftLayout()
+         defer { rustPage?.flushPendingSync() }
+@@ -1511,12 +1506,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+     func publishSettlingGeometry() -> Bool { runtime.publishGeometry(feedback: .heldFor(seconds: 0.25, now: ProcessInfo.processInfo.systemUptime)) }
+ 
+     private weak var placedForInput: LoomRuntime?
+-    private func layoutPage(_ size: CGSize, _ caller: StaticString = #function) {
+-        syncRustPage(.update)
+-        if rustPage?.adoptOpeningFrames() == true { placedForInput = runtime }
+-    }
+-
+-    private func layoutShapingInParallel(_ size: CGSize) { layoutPage(size) }
+ 
+     func syncNativesAfterPluginMove() { if !natives.isEmpty || !fields.isEmpty { syncFields(resizeOnly: true) } }
+ 
+@@ -1570,7 +1559,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+         } else if natives.isEmpty, rustDeferredLayout { nativeOrder = rustPage?.mediaOrder }
+         defer { nativeOrder = nil }
+         var presentedChanged = !resizeOnly
+-        var representatives: [ObjectIdentifier: Element] = [:]
+         if !renderer.scrollRaised.isEmpty || mediaContainers.values.contains(where: { $0.document.raised != nil }) { syncScrollRaised(animation: animation) }
+         if !pressedGlass.isEmpty { dropReleasedGlass() }
+         for (id, e) in controlElements where nativeKinds.contains(e.kind) {
+@@ -1628,6 +1616,10 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+             }
+             if control is LoomNativeSnapshotControl { syncNativeSnapshot(control, e, id: id) }
+             if let animated = control as? LoomNativeAnimatedControl { syncControlTimeline(animated, e, id: id) }
++            let level = placed != nil && runtime.hasOpacity && control.followsAncestorOpacity ? rustPage?.inputLayer(e)?.mediaLevel : nil
++            if level != nil || created && !(control is LoomHostFramedControl) {
++                if control.followsAncestorOpacity { followStaticOpacity(control, e, container?.view, level: level) } else { followedOpacity.reset(control.view) }
++            }
+             let frame = control.frame(for: rect)
+             if let framed = control as? LoomHostFramedControl {
+                 if !nativeExits.isEmpty { nativeExits[id] = nil }
+@@ -1651,10 +1643,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+             } else if !nativeExits.isEmpty {
+                 nativeExits[id] = nil
+             }
+-            if created {
+-                if control.followsAncestorOpacity { followStaticOpacity(control, e, container?.view) } else { followedOpacity.reset(control.view) }
+-                if !control.followsAncestorMotion, let layer = control.view.layer { followedTargets.apply(LoomFollowedAnimations(), to: layer, ownsFilters: layer is LoomLayer) }
+-            }
++            if created, !control.followsAncestorMotion, let layer = control.view.layer { followedTargets.apply(LoomFollowedAnimations(), to: layer, ownsFilters: layer is LoomLayer) }
+             let entrance = LoomHostedEntrance(isCommitted: committed, isSuppressed: nativeAppearSuppressed, isQuiet: renderer.quietAppears, holdsStill: holdsStill)
+             if let motion, entrance.plays(created: created, wasAdopted: adoptedNativeIds.contains(id), isShown: container == nil || LoomView.drawsAppear(e), wasLive: lastLiveNatives.contains(id),
+                                           isShared: natives.contains(where: { $0.key != id && $0.value.view === control.view })) {
+@@ -1712,13 +1701,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+             }
+             followFast[id] = nil
+         }
+-        for (scrollId, e) in representatives where !placedContainers.contains(scrollId) {
+-            if mediaContainer(for: e, placed: &placedContainers) == nil {
+-                followFast = followFast.filter { $0.value != scrollId }
+-                syncFields(animation: 0)
+-                return
+-            }
+-        }
+         if presentedChanged, !renderer.presentations.isEmpty { orderPresentedNatives() }
+         if !renderer.cubeSettles.isEmpty { renderer.cubeSettles.removeAll() }
+         if !cubeFollowers.isEmpty { cubeFollowers.formIntersection(liveNative) }
+@@ -3944,7 +3926,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+             removed += r.removed
+             let t1 = CACurrentMediaTime()
+             let pins = alignment == nil ? capturePins(limit: 1, only: only, excluding: excludingAnchors) : []
+-            layoutPage(bounds.size)
++            syncRustPage(.update)
++            if rustPage?.adoptOpeningFrames() == true { placedForInput = runtime }
+             if applyPins(pins) { prefetchNear = true }
+             if let alignment, let target = alignment.nextOffset {
+                 setAnchoredOffset(alignment.scroll, target)
+diff --git a/Sources/LoomUI/Mac/RustPage.swift b/Sources/LoomUI/Mac/RustPage.swift
+index 863f84b72..ead30b63d 100644
+--- a/Sources/LoomUI/Mac/RustPage.swift
++++ b/Sources/LoomUI/Mac/RustPage.swift
+@@ -410,6 +410,19 @@ final class LoomRustPage: LoomRustSessionHost, LoomSegmentsWheelTarget, LoomPage
+             LoomGlassMemberPress.apply(to: pane, in: tier, transform: transform, spring: .pressScale)
+         }
+         display.resourceContent = { [weak self] kind, identity, instance, frame, textFlags in self?.resource(kind, identity, instance, frame, textFlags) }
++        display.mediaOpacity = { [weak self] layer, own, shown, sampled in
++            guard let self, let field = layer as? FieldLayer, field.hosted == nil, let element = field.owner,
++                  field.mediaLevel != shown || element.style.opacity != own || sampled != own else { return }
++            let follower = self.view.nativeControl(for: element).flatMap { $0.followsAncestorOpacity ? $0 : nil }
++            let level = follower == nil ? own : sampled
++            field.mediaLevel = shown
++            if element.style.opacity != level {
++                element.setMediaOpacity(level)
++                inputsChanged = true
++            } else if let follower {
++                self.view.followStaticOpacity(follower, element, nil, level: shown)
++            }
++        }
+         if !loomRustControls { root.show = { [weak self] in self?.flushPendingSync() } }
+     }
+ 
+diff --git a/Sources/LoomUI/NativeFollow.swift b/Sources/LoomUI/NativeFollow.swift
+index 51bf4ff36..a811e63d7 100644
+--- a/Sources/LoomUI/NativeFollow.swift
++++ b/Sources/LoomUI/NativeFollow.swift
+@@ -3,12 +3,6 @@ import LoomCore
+ import LoomCoreAnimation
+ 
+ extension LoomLayer {
+-    func noteMatchedMove() {
+-        guard animation(forKey: LoomNativeFollow.matchedPositionKey) != nil else { return }
+-        followStamps[LoomNativeFollow.matchedPositionKey] = LoomNativeFollow.stamp()
+-        followHub?.note(self)
+-    }
+-
+     func noteFollowable(_ role: LoomNativeFollow.Role, forKey key: String) {
+         switch role {
+         case .still:
+@@ -263,7 +257,7 @@ extension LoomView {
+         while let element = x {
+             if let stop, ObjectIdentifier(element) == stop { break }
+             x = element.parent
+-            let level = readsOpacity ? Float(element.style.opacity) : 1
++            let level = readsOpacity ? (element.renderObject as? FieldLayer)?.mediaLevel ?? Float(element.style.opacity) : 1
+             guard let source = element.renderObject as? LoomLayer else {
+                 levels.add(level)
+                 continue
+diff --git a/Tests/LoomUITests/RustPageChangeTests.swift b/Tests/LoomUITests/RustPageChangeTests.swift
+index ab66299e3..12a53949f 100644
+--- a/Tests/LoomUITests/RustPageChangeTests.swift
++++ b/Tests/LoomUITests/RustPageChangeTests.swift
+@@ -587,26 +587,29 @@ final class RustPageChangeTests: XCTestCase {
+     }
+ 
+     func testConditionalMediaOnlyNeedsAHostWhenItsRustRowAppears() throws {
+-        let source = "state ready = false\nstate shown = false\nScrollView { List(spacing: 0) { for i in range(200) key i { ZStack { if shown && i == 5 { Media(ready ? \"test\" : \"next\").frame(width: 70, height: 30).id(\"slot\") } }.frame(height: 40).fillWidth() }.rowHeight(40) } }"
++        let source = "state ready = false\nstate shown = false\nstate dimmed = true\nScrollView { List(spacing: 0) { for i in range(200) key i { ZStack { if shown && i == 5 { Media(ready ? \"test\" : \"next\").frame(width: 70, height: 30).opacity(ready ? 1 : 0.5).id(\"slot\") } }.opacity(ready || !dimmed ? 1 : 0.5).frame(height: 40).fillWidth() }.rowHeight(40) } }"
+         var available = true, ready: Value?
+-        let (view, _) = try makeHostedView(source, state: [:], size: CGSize(width: 200, height: 120), media: { _, _ in available ? EmptyControl() : nil })
++        let (view, _) = try makeHostedView(source, state: [:], size: CGSize(width: 200, height: 120), media: { _, _ in available ? EmptyControl(layerBacked: true, followsOpacity: true) : nil })
+         view.onUpdate = { [weak view] _ in ready = view?.value(of: "ready") }
+         view.set("ready", .bool(true)); view.updateNow(); flush(view)
+         XCTAssertEqual(ready, .bool(true))
+         let scroll = try XCTUnwrap(view.firstScroll()); scrollAndFlush(view, scroll, to: 200)
+         XCTAssertTrue(view.rustDeferredLayout); XCTAssertEqual(realizedCount(in: view), 0)
+-        func show(_ value: Bool) { view.publish("shown", .bool(value)); view.updateNow(); flush(view) }
+-        show(true)
++        set("shown", .bool(true), in: view)
+         XCTAssertEqual(view.natives.values.first?.view.frame.size, CGSize(width: 70, height: 30)); XCTAssertTrue(view.rustDeferredLayout); XCTAssertEqual(realizedCount(in: view), 0)
+         let control = try XCTUnwrap(view.natives.values.first), slot = try XCTUnwrap(view.element(id: "slot"))
+         view.publish("ready", .bool(false)); view.updateNow(); flush(view)
+         XCTAssertTrue(view.natives.values.first === control); XCTAssertEqual(view.controlElements.values.first?.style.image, "next")
+         XCTAssertTrue(view.nativeView(for: slot) === control.view)
++        XCTAssertEqual(control.view.layer?.opacity, 0.25)
++        set("dimmed", .bool(false), in: view)
++        XCTAssertTrue(view.natives.values.first === control)
++        XCTAssertEqual(control.view.layer?.opacity, 0.5)
+         scrollAndFlush(view, scroll, to: 180)
+         XCTAssertEqual(view.natives.values.first?.view.frame.minY, 25); XCTAssertEqual(realizedCount(in: view), 0)
+-        show(false); XCTAssertTrue(view.natives.isEmpty); XCTAssertNil(view.nativeView(for: slot))
++        set("shown", .bool(false), in: view); XCTAssertTrue(view.natives.isEmpty); XCTAssertNil(view.nativeView(for: slot))
+         view.updateNow(); flush(view); XCTAssertTrue(view.rustDeferredLayout)
+-        available = false; show(true); XCTAssertTrue(view.natives.isEmpty)
++        available = false; set("shown", .bool(true), in: view); XCTAssertTrue(view.natives.isEmpty)
+         available = true; view.updateNow(); flush(view)
+         XCTAssertEqual(view.natives.values.first?.view.frame.minY, 25)
+     }
+diff --git a/rust/bridge/src/mac_display/loop_tests.rs b/rust/bridge/src/mac_display/loop_tests.rs
+index ed8bf67ad..42403fc3d 100644
+--- a/rust/bridge/src/mac_display/loop_tests.rs
++++ b/rust/bridge/src/mac_display/loop_tests.rs
+@@ -1085,3 +1085,47 @@ fn native_roll_keeps_the_media_start_and_retires_the_digits_together() {
+     assert_eq!(labels(), "€123");
+     assert!(crate::free(display) && crate::free(page));
+ }
++
++#[test]
++fn a_native_list_badge_samples_both_fades_without_retargeting_the_layers() {
++    let page = motion_tests::hosted(motion_tests::test_page(r#"
++        state swapped = false
++        ScrollView {
++            List(spacing: 0) {
++                for i in range(100) key i {
++                    ZStack {
++                        if i == 5 {
++                            ZStack {
++                                Media("badge").frame(width: 64, height: 24).opacity(swapped ? 0.5 : 1)
++                                    .animation(duration: 1, curve: "linear").id("badge")
++                            }.frame(width: 64, height: 24).opacity(swapped ? 1 : 0.5)
++                                .animation(duration: 1, curve: "linear")
++                        }
++                    }.frame(height: 40).fillWidth().opacity(0.5)
++                }.rowHeight(40)
++            }
++        }
++    "#));
++    let display = open().id;
++    let badge = || {
++        let state = crate::find::<Mutex<Presenter>>(display).unwrap();
++        let state = state.lock().unwrap();
++        state.previous.nodes.iter().find(|(_, n)| n.style.kind == 11).unwrap().1.style.args
++    };
++    present(display, page, 2., 0, accept).unwrap();
++    assert_eq!(badge()[1], 0.25);
++    motion_tests::change(page, 10., true);
++    present(display, page, 2., 0, accept).unwrap();
++    assert_eq!(tracks(display).iter().filter(|track| track[0][1] == 0.).count(), 2);
++    for (time, own, product) in [(10., 1., 0.25), (10.25, 0.875, 0.2734375),
++                                 (10.5, 0.75, 0.28125), (10.75, 0.625, 0.2734375), (11.25, 0.5, 0.25)] {
++        if time > 10. { later(page, time); }
++        present(display, page, 2., 0, accept).unwrap();
++        let media = badge();
++        assert_eq!(media[0], 0.5);
++        assert!((media[1] - product).abs() < 1e-6);
++        assert!((media[3] - own).abs() < 1e-6);
++        assert_eq!(present(display, page, 2., 0, accept), Some(0));
++    }
++    assert!(crate::free(display) && crate::free(page));
++}
+diff --git a/rust/bridge/src/mac_display/mod.rs b/rust/bridge/src/mac_display/mod.rs
+index 10472783f..3ad127bbe 100644
+--- a/rust/bridge/src/mac_display/mod.rs
++++ b/rust/bridge/src/mac_display/mod.rs
+@@ -242,6 +242,7 @@ struct Presenter {
+     direct_controls: bool,
+     raises_in_scrolls: bool,
+     stamp: Option<(u64, u64, u64, u64)>,
++    media_fades: Vec<(u32, f64)>,
+     keys: LayerKeys,
+     next: u64,
+     previous: Tree,
+@@ -1096,6 +1097,7 @@ impl Presenter {
+         let mut pin_scroll: Option<(usize, usize, usize)> = None;
+         let mut pins = Pins { held: &self.held, ..Pins::default() };
+         let mut groups = std::mem::take(&mut self.groups);
++        self.media_fades.clear();
+         groups.clear();
+         groups.push((scene.commands.len(), 0usize, 0usize));
+         self.counts.begin();
+@@ -2369,6 +2371,17 @@ impl Presenter {
+                                 clip_opacity = Some((i + 1, a));
+                                 return Some(());
+                             }
++                            if stop as usize == i + 2
++                                && plain_box
++                                && let Some(child) = scene.commands.get(i + 1)
++                                && matches!(child.step, Step::Control { kind: Kind::Media, .. })
++                                && scene.lifted.is_none()
++                                && !leaving.waits(stop as usize)
++                                && (child.instance == cmd.instance || !self.keys.planes && self.routes.is_empty() && !has_pins)
++                            {
++                                fill_opacity = Some((i + 1, a));
++                                return Some(());
++                            }
+                             if stop as usize == i + 2
+                                 && plain_box
+                                 && let Some(fill_cmd) = scene.commands.get(i + 1)
+@@ -3075,6 +3088,29 @@ impl Presenter {
+                 style.args[3] = track.commit_delay();
+                 node.looped = Some(Box::new((track.clone(), LoopPart::Shadow)));
+             }
++            if style.kind == 11 {
++                style.args[0] = s.layout.paint(cmd.element).opacity;
++                style.args[2] = fill_opacity.take().filter(|(index, _)| *index == i).map_or(1., |(_, a)| a);
++                style.args[3] = if moves { s.layout.moving_opacity(cmd.element).unwrap_or(style.args[0]) } else { style.args[0] };
++                style.args[1] = groups.iter().rev().map(|&(_, at, _)| {
++                    let group = &tree.nodes[at].1;
++                    let parent = &group.style;
++                    match parent.kind {
++                        5 if group.looped.is_some() => {
++                            if let Some(e) = s.layout.element(group.instance as usize)
++                                && let Some(level) = s.layout.moving_opacity(e)
++                            {
++                                self.media_fades.push((e, level));
++                                level
++                            } else { parent.args[0] }
++                        }
++                        5 => parent.args[0],
++                        4 if parent.flags & (16 | 64) == 64 => parent.args[5],
++                        6 if parent.flags & 64 != 0 => parent.color[3],
++                        _ => 1.,
++                    }
++                }).fold(style.args[2], |level, opacity| level * opacity);
++            }
+             let is_finite = |values: &[f64]| !values.iter().fold(false, |bad, v| bad | !v.is_finite());
+             if !(is_finite(&style.frame) && is_finite(&style.args) && is_finite(&style.radii) && is_finite(&style.color) && is_finite(&node.operands)) {
+                 return None;
+@@ -3428,7 +3464,9 @@ pub(crate) fn present(handle: u64, page: u64, scale: f64, ctx: usize, sink: Sink
+     let mut command = None;
+     let snapshot = crate::page::with_display(page, |s, labels| {
+         let stamp = (s.session_id, s.revision, s.resources, scale.to_bits());
+-        if Some(stamp) == state.stamp {
++        if Some(stamp) == state.stamp
++            && state.media_fades.iter().all(|&(e, level)| s.layout.moving_opacity(e) == Some(level))
++        {
+             return Some((stamp, None));
+         }
+         let state = &mut *state;
+@@ -3942,6 +3980,53 @@ fn an_outside_shimmer_has_one_square_band_and_a_separate_corner_path() {
+     assert!(crate::free(page));
+ }
+ 
++#[test]
++fn the_media_view_knows_its_own_opacity_and_what_the_display_shows() {
++    use crate::page::motion_tests::test_page;
++    for clip in ["", ".clip()"] {
++        let page = test_page(&format!(r#"
++            ScrollView {{
++                List(spacing: 0) {{
++                    for i in range(20) key i {{
++                        ZStack {{
++                            Media("badge").frame(width: 16, height: 16).opacity(0.5)
++                        }}.frame(height: 32).fillWidth(){clip}.opacity(0.25)
++                    }}.rowHeight(32)
++                }}
++            }}
++        "#));
++        let mut presenter = Presenter::default();
++        let tree = with_page_snapshot(page, |s| presenter.collect(s, 2., &mut None)).flatten().unwrap();
++        let mut media = tree.nodes.iter().map(|(_, node)| &node.style).filter(|style| style.kind == 11).peekable();
++        assert!(media.peek().is_some());
++        for style in media {
++            assert_eq!(style.args[..2], [0.5, 0.125], "{clip}");
++        }
++        assert!(crate::free(page));
++    }
++}
++
++#[test]
++fn a_fade_can_use_the_media_layer_only_when_it_is_the_only_child() {
++    use crate::page::motion_tests::test_page;
++    for sibling in ["", "Rect().fill(.accent).frame(width: 8, height: 8)"] {
++        let page = test_page(&format!(r#"
++            ZStack {{
++                Media("badge").frame(width: 16, height: 16)
++                {sibling}
++            }}.opacity(0.5)
++        "#));
++        let mut presenter = Presenter::default();
++        let tree = with_page_snapshot(page, |s| presenter.collect(s, 2., &mut None)).flatten().unwrap();
++        let styles = || tree.nodes.iter().map(|(_, node)| &node.style);
++        let media = styles().find(|style| style.kind == 11).unwrap();
++        assert_eq!(media.args[..2], [1., 0.5]);
++        assert_eq!(media.args[2], if sibling.is_empty() { 0.5 } else { 1. });
++        assert_eq!(styles().any(|style| style.kind == 5 && style.args[0] == 0.5), !sibling.is_empty());
++        assert!(crate::free(page));
++    }
++}
++
+ #[test]
+ fn animated_media_meters_draw_their_own_progress_without_a_host_control() {
+     use crate::page::{Output, host::tests::hosted_document, motion_tests, step};
+diff --git a/rust/bridge/src/mac_display/places.rs b/rust/bridge/src/mac_display/places.rs
+index a9d99953a..ea5cdc4a7 100644
+--- a/rust/bridge/src/mac_display/places.rs
++++ b/rust/bridge/src/mac_display/places.rs
+@@ -40,11 +40,16 @@ impl Style {
+             || self.frame[2..] != next.frame[2..]
+             || self.color != next.color
+             || self.radii != next.radii
+-            || self.args != next.args
+             || self.kind == super::DISPLACEMENT && !still
+         {
+             return Change::Look;
+         }
++        if self.args != next.args {
++            if self.kind == 11 && self.args[0] == next.args[0] && self.args[4..] == next.args[4..] {
++                return Change::Place;
++            }
++            return Change::Look;
++        }
+         let at = |s: &Self, by: Point| [s.frame[0] + by[0], s.frame[1] + by[1]];
+         let outside = near(at(self, self.shift), at(next, next.shift));
+         let inside = !self.is_group() || near(at(self, self.inner), at(next, next.inner));
+@@ -161,6 +166,26 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn a_media_view_keeps_its_content_when_an_ancestor_fades() {
++        let mut old = at(11, 1., 4.);
++        old.args = [0.5, 0.5, 0., 0., 0., 2.];
++        let mut next = old.clone();
++        next.args[1] = 0.25;
++        assert!(matches!(old.change(&next), Change::Place));
++        next.args[2] = 0.5;
++        assert!(matches!(old.change(&next), Change::Place));
++        next.args[3] = 0.75;
++        assert!(matches!(old.change(&next), Change::Place));
++        next.frame[0] += 5.;
++        assert!(matches!(old.change(&next), Change::Place));
++        next.args[5] = 1.;
++        assert!(matches!(old.change(&next), Change::Look));
++        next.args[5] = 2.;
++        next.args[0] = 0.25;
++        assert!(matches!(old.change(&next), Change::Look));
++    }
++
+     #[test]
+     fn a_scrolled_list_moves_its_parent_and_not_its_rows() {
+         let old = tree(&[(0, 0, 0., &[1, 2, 3, 4, 6]), (1, 9, 10., &[]), (2, 9, 20., &[]), (3, 28, 30., &[]), (4, 5, 0., &[5]), (5, 9, 40., &[]), (6, 9, 0., &[])]);

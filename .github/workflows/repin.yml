@@ -1,0 +1,79 @@
+name: Check native media with moving and pinned rows
+on:
+  push:
+    branches: [codex/qa28-pins-and-media-fades]
+permissions:
+  contents: read
+env:
+  REF: e30d556925835426bd98bd68ac4a2f19245434be
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare stock and patch on the same runner
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo 'a7d5a3ba6005634886291e0e50f0bfb6b94a1b91f570095df8c18b3d996f750a  ../checks/sampled-pins.patch
+          5d76ba39760cb97cc7ab2098c356986ada2a6d3e70652d1d1f77c8cd59c8aa7f  ../checks/both-tests.patch' | sha256sum --check
+          git apply ../checks/both-tests.patch
+          for phase in reference final; do
+            git diff --check
+            git diff |bash scripts/unsafe-diff.sh -
+            rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-bridge --no-fail-fast) > ../$phase.log 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tail -15 ../$phase.log
+            grep -q '^test result:' ../$phase.log
+            grep -E '^test .* [.][.][.] FAILED' ../$phase.log | sort > ../$phase.fail || true
+            grep -E '^test result:|^test .* [.][.][.] FAILED|left:|right:' ../$phase.log |head -40
+            if test "$phase" = reference; then
+              git apply --reverse ../checks/both-tests.patch
+              git diff --exit-code HEAD
+              git apply ../checks/sampled-pins.patch
+            fi
+          done
+          for probe in the_media_view_knows_its_own_opacity_and_what_the_display_shows a_fade_can_use_the_media_layer_only_when_it_is_the_only_child a_media_view_keeps_its_content_when_an_ancestor_fades a_native_list_badge_samples_both_fades_without_retargeting_the_layers; do
+            grep -F "${probe} ... FAILED" ../reference.fail
+            grep -F "${probe} ... ok" ../final.log
+          done
+          echo "Unrepaired in stock: $(wc -l < ../reference.fail). After: $(wc -l < ../final.fail)."
+          test "$(( $(wc -l < ../reference.fail) - $(wc -l < ../final.fail) ))" = 4
+          test -z "$(comm -13 ../reference.fail ../final.fail)"
+      - name: Check the optimized display and its layer tree
+        if: always() && !cancelled()
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          (cd .. && git apply --reverse --check ../checks/sampled-pins.patch)
+          cargo test --offline --locked --release --lib -p loom-bridge mac_display::
+
