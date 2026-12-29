@@ -1,0 +1,67 @@
+name: Verify a busy row can reveal an option without firing it
+on:
+  push:
+    branches: [codex/qa28-busy-row-reveal]
+permissions:
+  contents: read
+env:
+  REF: 208cc6c3033f3a597e385261df8bae4c02c4d90e
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  gestures:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 58
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare stock and patch on the same runner
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo '49f62e841f18193e88eb83b5dce0f9dccd0e1a4618cf31bfb96c7e020305c07a  ../checks/wait.patch' | sha256sum --check
+          git apply --check ../checks/wait.patch
+          run_runtime() {
+            local rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-runtime "${@:2}") > "../$1.log" 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tr -d '\r' < "../$1.log" | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' | LC_ALL=C sort > "../$1.fail"
+            tail -23 "../$1.log"
+            grep -q '^test result:' "../$1.log"
+          }
+          run_runtime baseline
+          git apply --whitespace=error ../checks/wait.patch
+          git diff --check
+          git diff |bash scripts/unsafe-diff.sh -
+          run_runtime proposed
+          echo 'controls::batch::pinch_tests::a_busy_view_answers_no_gesture' >../changed
+          diff -u ../changed ../baseline.fail
+          grep -Fq 'gesture 1, busy true' ../baseline.log
+          test ! -s ../proposed.fail
+          grep -E '^test controls::batch::pinch_tests::a_busy_.* ok' ../proposed.log
+          cd rust
+          cargo test --offline --locked --release --lib -p loom-runtime controls::batch::pinch_tests::a_busy

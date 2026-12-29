@@ -1,0 +1,78 @@
+diff --git a/rust/runtime/src/controls/pinch_tests.rs b/rust/runtime/src/controls/pinch_tests.rs
+index 97fb55113..29136c4f7 100644
+--- a/rust/runtime/src/controls/pinch_tests.rs
++++ b/rust/runtime/src/controls/pinch_tests.rs
+@@ -426,12 +426,10 @@ fn double_tap_needs_exactly_two_clicks_and_uses_raw_local_coordinates() {
+     })
+ }
+ 
+-#[test]
+-fn a_busy_view_answers_no_gesture() {
+-    let point = INSIDE;
++fn row_swipe() -> [TimedInput<'static>; 2] {
+     let wheel = |dx, phase| {
+         event(Input::Wheel {
+-            point,
++            point: INSIDE,
+             dx,
+             dy: 0.,
+             phase,
+@@ -441,7 +439,45 @@ fn a_busy_view_answers_no_gesture() {
+             inverted: false,
+         })
+     };
+-    let swipe = vec![wheel(-60., Phase::Began), wheel(0., Phase::Ended)];
++    [wheel(-60., Phase::Began), wheel(0., Phase::Ended)]
++}
++
++#[test]
++fn a_busy_row_reveals_its_options_but_waits_for_a_new_press() {
++    for (busy_at_start, busy_at_end) in [(false, false), (true, false), (false, true), (true, true)] {
++        scene(|controls, scene| {
++            scene.targets[0].has_swipe_handlers = Some(true);
++            scene.targets[0].has_reveal_rows = true;
++            let row = &mut scene.targets[1];
++            *row = Target { reveal_edge: Some(0.), reveal_sides: 3, ..Default::default() };
++            row.control.busy = busy_at_start;
++            let choice = crate::controls::reveal::Choice {
++                instance: 1,
++                identity: row.identity,
++                revision: 0,
++                option: 0,
++            };
++            let [start, finish] = row_swipe();
++            let [Change::RowSwipe(began), Change::RowSwipe(moved)] = controls.batch(scene, &[start]) else { panic!() };
++            assert_eq!((began.instance, began.phase, began.translation), (1, Phase::Began, 0.));
++            assert_eq!((moved.instance, moved.phase, moved.translation), (1, Phase::Changed, 60.));
++            scene.targets[1].control.busy = busy_at_end;
++            let [Change::RowSwipe(ended)] = controls.batch(scene, &[finish]) else { panic!() };
++            assert_eq!((ended.instance, ended.phase, ended.translation), (1, Phase::Ended, 60.));
++            let press = event(Input::RevealOption(choice));
++            if busy_at_end {
++                assert!(controls.batch(scene, &[press]).is_empty());
++                scene.targets[1].control.busy = false;
++                assert!(controls.batch(scene, &[]).is_empty());
++            }
++            assert_eq!(controls.batch(scene, &[press]), [Change::RevealOption(choice)]);
++        });
++    }
++}
++
++#[test]
++fn a_busy_view_answers_no_gesture() {
++    let point = INSIDE;
+     let release = event(Input::Release {
+         point,
+         window_local: None,
+@@ -450,9 +486,8 @@ fn a_busy_view_answers_no_gesture() {
+     let press = event(Input::ClickPress { point, clicks: 1 });
+     let action = Some(ActionId(3));
+     type Handle = fn(&mut Target, Option<ActionId>);
+-    let cases: [(Handle, Vec<TimedInput<'static>>); 8] = [
+-        (|t, a| t.on_swipe = a, swipe.clone()),
+-        (|t, _| (t.reveal_edge, t.reveal_sides) = (Some(0.), 3), swipe),
++    let cases: [(Handle, Vec<TimedInput<'static>>); 7] = [
++        (|t, a| t.on_swipe = a, row_swipe().to_vec()),
+         (
+             |t, a| t.on_press = a,
+             vec![event(Input::PressHandlerBegin {
