@@ -1,0 +1,68 @@
+diff --git a/rust/runtime/src/access/told.rs b/rust/runtime/src/access/told.rs
+index 38b31d598..17300586d 100644
+--- a/rust/runtime/src/access/told.rs
++++ b/rust/runtime/src/access/told.rs
+@@ -15,7 +15,6 @@ use std::collections::HashMap;
+ const MIN_VALUE: u16 = 31;
+ const MAX_VALUE: u16 = 32;
+ const UNCLIPPED_FRAME: u16 = 222;
+-const ON_TEXT_ACTION: u16 = 263;
+ const VERTICAL: u16 = 188;
+ const LINE_WIDTH: u16 = 119;
+ const LINEAR: u16 = 169;
+@@ -73,6 +72,7 @@ pub struct Told {
+ pub(crate) trait ToldPlaces {
+     fn frame(&self, instance: u32, part: Option<Frame>) -> Option<(Frame, Option<Frame>)>;
+     fn is_interactive(&self, instance: u32) -> bool;
++    fn has_text_action(&self, instance: u32) -> bool;
+ }
+ 
+ pub(crate) struct Teller<'a, 'd, P> {
+@@ -340,8 +340,9 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
+             return Ok(true);
+         }
+         let Some(role) = self.role(node, kind)? else { return Ok(false) };
++        let has_text_action = kind == Kind::Text && self.places.has_text_action(instance);
+         if kind == Kind::Text {
+-            if acts(self.session, instance, ON_TEXT_ACTION)? && (!self.is_trusted() || crate::controls::field_capture::protected_ancestor(self.session, instance as usize)) {
++            if has_text_action && (!self.is_trusted() || crate::controls::field_capture::protected_ancestor(self.session, instance as usize)) {
+                 return Ok(false);
+             }
+             if node.link.is_none() {
+@@ -402,7 +403,7 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
+         if kind == Kind::Text && role == ToldRole::Text && self.is_trusted() && row.link.is_none() {
+             let enabled = row.is_enabled;
+             self.tell_hosted_links(node, row, rows)?;
+-            if acts(self.session, instance, ON_TEXT_ACTION)? {
++            if has_text_action {
+                 for (label, hit) in self.host.hosted_actions(self.session, instance, self.inner(node)) {
+                     let Ok(index) = u32::try_from(hit.index) else { continue };
+                     if index >= 1 << 31 { continue }
+diff --git a/rust/runtime/src/controls/page.rs b/rust/runtime/src/controls/page.rs
+index a1c72eec0..764573676 100644
+--- a/rust/runtime/src/controls/page.rs
++++ b/rust/runtime/src/controls/page.rs
+@@ -2388,7 +2388,7 @@ impl ControlPage {
+         self.ready && self.has_text_actions
+     }
+ 
+-    fn text_action_handler_for_instance(
++    pub(crate) fn text_action_handler_for_instance(
+         &self,
+         instance: u32,
+     ) -> Option<super::text_actions::TextActionHandler> {
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index 8589b17c5..548c7e596 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -190,6 +190,10 @@ impl access::ToldPlaces for ToldView<'_> {
+     fn is_interactive(&self, instance: u32) -> bool {
+         self.view.answers(instance)
+     }
++
++    fn has_text_action(&self, instance: u32) -> bool {
++        self.view.has_text_actions() && self.view.text_action_handler_for_instance(instance).is_some()
++    }
+ }
+ 
+ #[derive(Default)]

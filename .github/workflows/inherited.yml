@@ -1,0 +1,74 @@
+name: Check actionable text inside containers on Windows and Linux
+on:
+  push:
+    branches: [codex/qa28-inherited-text-action]
+permissions:
+  contents: read
+env:
+  REF: 3b80707353002fbf979f109b5513bd9ba359698d
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  labels:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 58
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare stock and patch on the same runner
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo 'eb9c070e185bd72fa430e0cf483870bacc4724cc16d39412c8d36f11799a1741  ../checks/cases.patch
+          c16ef48e5db062a75ca895e5b49098ff6b243a459d6f020b6e6e9ae6e5357996  ../checks/routing.patch' | sha256sum --check
+          git apply --check ../checks/{cases,routing}.patch
+          run_bridge() {
+            local rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-bridge "${@:2}") > "../$1.log" 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tr -d '\r' < "../$1.log" | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' | LC_ALL=C sort > "../$1.fail"
+            tail -23 "../$1.log"
+            grep -q '^test result:' "../$1.log"
+          }
+          run_bridge old
+          grep -Fxq 'page::interaction::tests::a_page_with_parts_that_only_swift_tells_is_left_to_it' ../old.fail
+          git apply ../checks/cases.patch
+          run_bridge tests spoken_text_action
+          grep -Fxq 'page::state_tests::spoken_text_action_on_container' ../tests.fail
+          grep -Fq 'spoken_text_action_on_text ... ok' ../tests.log
+          git apply ../checks/routing.patch
+          git diff --check
+          git diff |bash scripts/unsafe-diff.sh -
+          run_bridge new
+          grep -Fq 'a_text_handler_without_action_ranges_leaves_the_label_readable ... ok' ../new.log
+          grep -Fq 'spoken_text_action_on_container ... ok' ../new.log
+          sed '/a_page_with_parts_that_only_swift_tells_is_left_to_it/d' ../old.fail > ../known.fail
+          diff -u ../known.fail ../new.fail
+          if test -s ../new.fail; then echo "::warning::Unchanged failures on the stock branch"; cat ../new.fail; fi
+          cd rust
+          cargo test --offline --locked --lib -p loom-runtime access::
+          cargo test --offline --locked --lib -p loom-bridge --release -- spoken_text_action a_text_handler_without_action_ranges_leaves_the_label_readable page_pointer_dispatches_only_the_hit_text_and_tracks_hover
