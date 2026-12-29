@@ -1,0 +1,19 @@
+diff --git a/Devkit/gpui/src/desktop/text/kept_lines.rs b/Devkit/gpui/src/desktop/text/kept_lines.rs
+--- a/Devkit/gpui/src/desktop/text/kept_lines.rs
++++ b/Devkit/gpui/src/desktop/text/kept_lines.rs
+@@ -54,6 +54,7 @@
+     }
+ 
+     fn find(&mut self, look: &Look) -> Option<Rc<KeptLine>> {
++        if std::env::var("LOOM_QA_LIST").as_deref() == Ok("fresh") { return None; }
+         let ShownLines { lines, expected } = &*self.last;
+         let from = expected.get();
+         let at = (from..lines.len().min(from + NEAR)).chain(from.saturating_sub(NEAR)..from.min(lines.len())).find(|&at| lines[at].look == *look)?;
+@@ -64,6 +65,7 @@
+ 
+ impl KeptLine {
+     pub(super) fn paint(&self, baseline: f32, window: &mut Window, cx: &mut App) -> bool {
++        if std::env::var("LOOM_QA_LIST").as_deref() == Ok("direct") { return false; }
+         let Some(lines) = &self.lines else { return false };
+         for line in lines {
+             let y = spot(point(Pixels::ZERO, px(baseline)), line.font_size, window.scale_factor()).y;
