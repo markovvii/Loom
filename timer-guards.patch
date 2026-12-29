@@ -1,0 +1,70 @@
+diff --git a/Devkit/gpui/src/desktop/window/step_tests.rs b/Devkit/gpui/src/desktop/window/step_tests.rs
+index db366fd40..71dc6a0b3 100644
+--- a/Devkit/gpui/src/desktop/window/step_tests.rs
++++ b/Devkit/gpui/src/desktop/window/step_tests.rs
+@@ -2716,6 +2716,65 @@ fn an_arc_of_a_rust_page_runs_and_the_page_is_built_once() {
+     assert_eq!((stand.0.painted().0, ADVANCED.get()), before);
+ }
+ 
++#[test]
++fn an_arc_turns_between_descriptions_and_the_last_update_still_wakes_the_window() {
++    let _guard = exclusive();
++    let page = Page { document: ARC, ..PAGE };
++    let mut stand = PageStand::new(page, 2.);
++    stand.0.pass(moment(1));
++    gpui::VisualTestContext::from_window(stand.0.window, &stand.0.cx).simulate_accessibility_activation();
++    stand.0.repaint();
++    let (staged, described) = (STAGED.get(), access::loom_access_frame());
++    let first = stand.0.pixels();
++    stand.0.pass(moment(2));
++    let turned = stand.0.pixels();
++    assert!(first != turned);
++    assert_eq!((STAGED.get(), access::loom_access_frame()), (staged, described));
++
++    stand.change(|page| page.at[0] = 140.);
++    TEST_TIME.set(Some(moment(4)));
++    stand.0.cx.executor().advance_clock(Duration::from_millis(80));
++    stand.0.cx.run_until_parked();
++    assert!(STAGING.get(), "the description is due before the next turn");
++    stand.0.tick(RequestFrameOptions::default());
++    assert_eq!((STAGED.get(), access::loom_access_frame()), (staged + 1, described + 1));
++    stand.0.pass(moment(32));
++    assert_eq!(STAGED.get(), staged + 1);
++    drop(stand);
++    assert!(turned == page_without_turns(page, 2., moment(2)));
++}
++
++#[test]
++fn an_arc_does_not_postpone_a_page_wake_until_the_next_description() {
++    extern "C" fn waiting_page(w: f32, h: f32, scale: f32, time: f64) {
++        draw_page(w, h, scale, time);
++        let left = moment(1) + 0.065 - time;
++        if left > 0. {
++            loom_host_wake(left);
++        }
++    }
++
++    let _guard = exclusive();
++    let page = Page { document: TWO_ARC, ..PAGE };
++    let mut stand = PageStand::new(page, 2.);
++    stand.0.pass(moment(1));
++    install_hooks(waiting_page, mouse, scroll, key);
++    gpui::VisualTestContext::from_window(stand.0.window, &stand.0.cx).simulate_accessibility_activation();
++    stand.0.repaint();
++    stand.0.cx.run_until_parked();
++    let staged = STAGED.get();
++    stand.0.pass(moment(2));
++    let turned = stand.0.pixels();
++    assert!(!STAGING.get());
++    TEST_TIME.set(Some(moment(2) + 0.03));
++    stand.0.cx.executor().advance_clock(Duration::from_millis(30));
++    stand.0.cx.run_until_parked();
++    assert!(STAGING.get());
++    assert_eq!(STAGED.get(), staged);
++    drop(stand);
++    assert!(turned == page_without_turns(page, 2., moment(2)));
++}
++
+ #[test]
+ fn an_arc_of_a_rust_page_shows_what_a_whole_frame_shows() {
+     let _guard = exclusive();

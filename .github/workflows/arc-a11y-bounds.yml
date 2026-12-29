@@ -1,0 +1,93 @@
+name: Measure Rust page animation with accessibility active in Linux and Windows hosts
+on:
+  push:
+    branches: [codex/qa28-arc-a11y-bounds]
+permissions:
+  contents: read
+env:
+  REF: 01677ff1810870e91535610cd8a41e19f6e03e97
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 4
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+  PYTHONDONTWRITEBYTECODE: '1'
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  arc:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        if: runner.os == 'Linux'
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+      - name: Verify the two builds
+        shell: bash
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          (cd ../checks && echo 'ba216b2df63a0156eefdbe38fcd5f8ee70a39f2f1ceaa5a31ede56f346aeac9d  guarded.patch
+          cb40dfd42ce4652594afe212bcb7933872a95df21376039982781acde59ba5e6  timer-guards.patch
+          60a0c80724d5d8f5fa5306cef4b5a3472342d87a3297527190f4d8325a1245ee  monitor.rs
+          69360fa2a06cac445dcf7a01139d01c770786098c153471bf19227dba1a16b09  guards.py' | sha256sum --check)
+          git apply --check ../checks/guarded.patch
+          git apply --check ../checks/timer-guards.patch
+          bash scripts/unsafe-diff.sh - < ../checks/guarded.patch
+          mkdir -p "$RUNNER_TEMP/results" "$RUNNER_TEMP/desktop"
+          chmod 700 "$RUNNER_TEMP/desktop"
+          git config --global http.version HTTP/1.1
+      - name: Compile the release tests with the same compiler and dependencies
+        id: built
+        working-directory: engine
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          python -Bu ../checks/guards.py build
+      - name: Compare seven alternating pairs on this runner
+        working-directory: engine
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          python -Bu ../checks/guards.py measure
+      - name: Window and tree tests including last update
+        working-directory: engine
+        if: always() && !cancelled() && steps.built.outcome == 'success'
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          python -Bu ../checks/guards.py suites
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: arc-a11y-bounds-${{ runner.os }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 2
+          if-no-files-found: warn

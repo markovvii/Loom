@@ -1,0 +1,255 @@
+diff --git a/Devkit/gpui/src/desktop/access.rs b/Devkit/gpui/src/desktop/access.rs
+index f582e1633..9cf5301b6 100644
+--- a/Devkit/gpui/src/desktop/access.rs
++++ b/Devkit/gpui/src/desktop/access.rs
+@@ -276,21 +276,27 @@ struct Tree {
+ }
+ 
+ impl Tree {
+-    fn begin(&mut self, active: bool, screen_reader: bool, scale: f64, now: f64) {
+-        let screen_reader = active && screen_reader;
+-        let continues = active
+-            && self.active
++    fn reuse(&mut self, screen_reader: bool, scale: f64, now: f64) -> bool {
++        let recent = self.active
+             && self.scale == scale
+-            && self.screen_reader == screen_reader;
+-        self.screen_reader = screen_reader;
+-        let recent = self.updated.is_some_and(|at| (0. ..UPDATE_PERIOD).contains(&(now - at)));
+-        self.updating = active && !(continues && recent);
+-        if self.updating {
+-            self.updated = Some(now);
++            && self.screen_reader == screen_reader
++            && self.updated.is_some_and(|at| (0. ..UPDATE_PERIOD).contains(&(now - at)));
++        if recent {
++            self.updating = false;
++        }
++        recent
++    }
++
++    fn begin(&mut self, active: bool, screen_reader: bool, scale: f64, now: f64) {
++        if active && self.reuse(screen_reader, scale, now) {
++            return;
+         }
+-        if self.updating || !active {
+-            self.begin_frame(active, scale);
++        self.screen_reader = active && screen_reader;
++        self.updating = active;
++        if active {
++            self.updated = Some(now);
+         }
++        self.begin_frame(active, scale);
+     }
+ 
+     fn forget(&mut self) {
+@@ -436,6 +442,10 @@ pub fn begin(window: &Window, now: f64) {
+     TREE.with_borrow_mut(|tree| tree.begin(active, screen_reader, scale, now));
+ }
+ 
++pub fn reuse(scale: f32, now: f64) -> bool {
++    TREE.with_borrow_mut(|tree| tree.reuse(screen_reader::is_running(), scale.into(), now))
++}
++
+ pub fn withdraw(window: &mut Window, cx: &mut App) {
+     if window.is_a11y_active() {
+         TREE.with_borrow_mut(Tree::forget);
+@@ -1459,6 +1469,25 @@ mod tests {
+         assert!(tree.current.nodes.is_empty() && tree.shown.nodes.is_empty() && !tree.screen_reader);
+     }
+ 
++    #[test]
++    fn a_turn_does_not_move_the_deadline_of_the_last_description() {
++        let _guard = crate::desktop::media::tests::exclusive();
++        let mut tree = Tree::default();
++        tree.begin(true, false, 2., 0.);
++        assert!(!tree.reuse(true, 2., 0.01));
++        assert!(!tree.reuse(false, 1., 0.01));
++        assert!(!tree.reuse(false, 2., -0.01));
++        assert!(tree.reuse(false, 2., 0.04));
++        assert!((tree.next_update(0.04).unwrap() - 0.06).abs() < 1e-9);
++        assert!(tree.reuse(false, 2., 0.09));
++        assert!(!tree.reuse(false, 2., 0.1));
++        tree.begin(true, true, 2., 0.1);
++        assert!(tree.updating);
++        assert!(!tree.reuse(false, 2., 0.11));
++        tree.forget();
++        assert!(!tree.reuse(false, 2., 0.12));
++    }
++
+     #[test]
+     fn surface_recycle_clears_accessibility_tree() {
+         let _guard = crate::desktop::media::tests::exclusive();
+diff --git a/Devkit/gpui/src/desktop/stage/part.rs b/Devkit/gpui/src/desktop/stage/part.rs
+index 0347b772f..476f4be69 100644
+--- a/Devkit/gpui/src/desktop/stage/part.rs
++++ b/Devkit/gpui/src/desktop/stage/part.rs
+@@ -155,6 +155,11 @@ impl Scene {
+         !self.parts.is_empty()
+     }
+ 
++    pub fn arcs_turn_by(&self, time: f64) -> bool {
++        self.parts.iter().any(|part| part.due <= time)
++            && self.parts.iter().all(|part| matches!(part.draw, Draw::Arc(_)))
++    }
++
+     pub(super) fn parts_alike(&self, other: &Self) -> bool {
+         self.parts.len() == other.parts.len() && self.parts.iter().zip(&other.parts).all(|(a, b)| a.items == b.items && self.look(a) == other.look(b))
+     }
+diff --git a/Devkit/gpui/src/desktop/window.rs b/Devkit/gpui/src/desktop/window.rs
+index 9462bd543..4a458de51 100644
+--- a/Devkit/gpui/src/desktop/window.rs
++++ b/Devkit/gpui/src/desktop/window.rs
+@@ -120,7 +120,7 @@ thread_local! {
+     static FOLLOWING: Cell<bool> = const { Cell::new(false) };
+     static AWAITED: Cell<Option<Instant>> = const { Cell::new(None) };
+     static WATCH: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
+-    static WAKE_TASK: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
++    static WAKE_TASK: RefCell<Option<(f64, Task<()>)>> = const { RefCell::new(None) };
+     static LINK_TASK: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
+     static TURN_TASK: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
+     #[cfg(feature = "capture")]
+@@ -169,7 +169,7 @@ pub struct Kept {
+     following: bool,
+     awaited: Option<Instant>,
+     watch: Option<Task<()>>,
+-    wake_task: Option<Task<()>>,
++    wake_task: Option<(f64, Task<()>)>,
+     link_task: Option<Task<()>>,
+     turn_task: Option<Task<()>>,
+ }
+@@ -713,8 +713,12 @@ fn turn_scene(window: &mut Window, cx: &mut App) {
+     }
+     let time = frame_time(cx);
+     let Some(shown) = SHOWN.with_borrow(Option::clone)
+-        .filter(|s| s.window == window.window_handle() && s.scale == window.scale_factor() && s.viewport == page_size(window) && !window.is_a11y_active())
+-        .filter(|s| s.scene.turns_by(time))
++        .filter(|s| s.window == window.window_handle() && s.scale == window.scale_factor() && s.viewport == page_size(window))
++        .filter(|s| if window.is_a11y_active() {
++            !s.waits && !field::moved() && s.scene.arcs_turn_by(time) && access::reuse(s.scale, time)
++        } else {
++            s.scene.turns_by(time)
++        })
+     else {
+         return restage(window, cx);
+     };
+@@ -971,7 +975,8 @@ pub fn settle(window: &mut Window, cx: &mut App) {
+     if (pending.redraw || pending.redraw_alone) && surface::request_redraw() {
+         request_frame(window, cx);
+     }
+-    let delay = pending.wake.into_iter().chain(access::next_update(now())).reduce(f64::min);
++    let time = now();
++    let delay = pending.wake.into_iter().chain(access::next_update(time)).reduce(f64::min);
+     let paced = pending.pace.map(|wait| paced(STAGED_AT.get(), wait));
+     let linked = pending.link.filter(|wait| wait.is_finite()).map(|wait| STAGED_AT.get() + wait - EARLY);
+     if pending.link.is_some() {
+@@ -982,7 +987,7 @@ pub fn settle(window: &mut Window, cx: &mut App) {
+     }
+     #[cfg(feature = "capture")]
+     if TICK.get().is_some() {
+-        let woken = delay.map(|delay| if delay <= 0.02 { f64::MIN } else { now() + delay });
++        let woken = delay.map(|delay| if delay <= 0.02 { f64::MIN } else { time + delay });
+         DUE.set(DUE.get().into_iter().chain(paced).chain(linked).chain(woken).reduce(f64::min));
+         return queue_frame(window, cx);
+     }
+@@ -996,6 +1001,11 @@ pub fn settle(window: &mut Window, cx: &mut App) {
+     }
+     await_turn(window, cx);
+     let Some(delay) = delay else { return };
++    let delay = delay.min(3600.);
++    let at = time + delay;
++    if pending.wake.is_none() && WAKE_TASK.with_borrow(|wake| wake.as_ref().is_some_and(|(due, task)| *due <= at && !task.is_ready())) {
++        return;
++    }
+     let generation = GENERATION.get() + 1;
+     GENERATION.set(generation);
+     if delay <= 0.02 {
+@@ -1005,15 +1015,16 @@ pub fn settle(window: &mut Window, cx: &mut App) {
+         }
+         return;
+     }
+-    WAKE_TASK.set(Some(window.spawn(cx, async move |cx| {
+-        cx.background_executor().timer(Duration::from_secs_f64(delay.min(3600.))).await;
++    let task = window.spawn(cx, async move |cx| {
++        cx.background_executor().timer(Duration::from_secs_f64(delay)).await;
+         let _ = cx.update(|window, cx| {
+             panes::enter(window);
+             if GENERATION.get() == generation && surface::request_redraw() {
+                 request_frame(window, cx);
+             }
+         });
+-    })));
++    });
++    WAKE_TASK.set(Some((at, task)));
+ }
+ 
+ pub struct Screen {
+diff --git a/Devkit/gpui/src/desktop/window/step_tests.rs b/Devkit/gpui/src/desktop/window/step_tests.rs
+index db366fd40..71dc6a0b3 100644
+--- a/Devkit/gpui/src/desktop/window/step_tests.rs
++++ b/Devkit/gpui/src/desktop/window/step_tests.rs
+@@ -2716,6 +2716,65 @@ fn an_arc_of_a_rust_page_runs_and_the_page_is_built_once() {
+     assert_eq!((stand.0.painted().0, ADVANCED.get()), before);
+ }
+ 
++#[test]
++fn an_arc_turns_between_descriptions_and_the_last_update_still_wakes_the_window() {
++    let _guard = exclusive();
++    let page = Page { document: ARC, ..PAGE };
++    let mut stand = PageStand::new(page, 2.);
++    stand.0.pass(moment(1));
++    gpui::VisualTestContext::from_window(stand.0.window, &stand.0.cx).simulate_accessibility_activation();
++    stand.0.repaint();
++    let (staged, described) = (STAGED.get(), access::loom_access_frame());
++    let first = stand.0.pixels();
++    stand.0.pass(moment(2));
++    let turned = stand.0.pixels();
++    assert!(first != turned);
++    assert_eq!((STAGED.get(), access::loom_access_frame()), (staged, described));
++
++    stand.change(|page| page.at[0] = 140.);
++    TEST_TIME.set(Some(moment(4)));
++    stand.0.cx.executor().advance_clock(Duration::from_millis(80));
++    stand.0.cx.run_until_parked();
++    assert!(STAGING.get(), "the description is due before the next turn");
++    stand.0.tick(RequestFrameOptions::default());
++    assert_eq!((STAGED.get(), access::loom_access_frame()), (staged + 1, described + 1));
++    stand.0.pass(moment(32));
++    assert_eq!(STAGED.get(), staged + 1);
++    drop(stand);
++    assert!(turned == page_without_turns(page, 2., moment(2)));
++}
++
++#[test]
++fn an_arc_does_not_postpone_a_page_wake_until_the_next_description() {
++    extern "C" fn waiting_page(w: f32, h: f32, scale: f32, time: f64) {
++        draw_page(w, h, scale, time);
++        let left = moment(1) + 0.065 - time;
++        if left > 0. {
++            loom_host_wake(left);
++        }
++    }
++
++    let _guard = exclusive();
++    let page = Page { document: TWO_ARC, ..PAGE };
++    let mut stand = PageStand::new(page, 2.);
++    stand.0.pass(moment(1));
++    install_hooks(waiting_page, mouse, scroll, key);
++    gpui::VisualTestContext::from_window(stand.0.window, &stand.0.cx).simulate_accessibility_activation();
++    stand.0.repaint();
++    stand.0.cx.run_until_parked();
++    let staged = STAGED.get();
++    stand.0.pass(moment(2));
++    let turned = stand.0.pixels();
++    assert!(!STAGING.get());
++    TEST_TIME.set(Some(moment(2) + 0.03));
++    stand.0.cx.executor().advance_clock(Duration::from_millis(30));
++    stand.0.cx.run_until_parked();
++    assert!(STAGING.get());
++    assert_eq!(STAGED.get(), staged);
++    drop(stand);
++    assert!(turned == page_without_turns(page, 2., moment(2)));
++}
++
+ #[test]
+ fn an_arc_of_a_rust_page_shows_what_a_whole_frame_shows() {
+     let _guard = exclusive();
