@@ -1,0 +1,33 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppScrollTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppScrollTests.swift
+index a00016ccd..561777bb9 100644
+--- a/Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppScrollTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppScrollTests.swift
+@@ -87,6 +87,11 @@ final class RustHostedAppScrollTests: DesktopStageTestCase {
+             result.append(answer())
+             screen.endGlide()
+             result.append(answer())
++            var phases = [Bool]()
++            view.addLiveScrollObserver { _, began in phases.append(began) }
++            screen.scroll(point, dx: 0, dy: -10, precise: true)
++            screen.frame(size, scale: 1, time: 1.5)
++            XCTAssertEqual(phases, [true, false])
+             return result
+         }
+         XCTAssertEqual(heard, [.touched, .still, .gliding(60), .gliding(60), .gliding(90), .still])
+@@ -139,6 +144,8 @@ final class RustHostedAppScrollTests: DesktopStageTestCase {
+         """, starts: ["outer": 40]) { view, screen in
+             let inner = try XCTUnwrap(view.scrollElement(id: "inner")), outer = try XCTUnwrap(view.scrollElement(id: "outer"))
+             func both() -> [Answer] { [read(view, inner), read(view, outer)] }
++            var phases = [String]()
++            view.addLiveScrollObserver { item, began in phases.append("\(item.style.id) \(began ? "began" : "ended")") }
+             screen.scroll(point, dx: 0, dy: -20, precise: true)
+             var result = both()
+             screen.scroll(point, dx: 0, dy: -70, precise: true)
+@@ -147,6 +154,7 @@ final class RustHostedAppScrollTests: DesktopStageTestCase {
+             XCTAssertTrue(screen.glide(point, dx: 0, dy: -10))
+             result += both()
+             screen.scroll(point, dx: 0, dy: -40, precise: false)
++            XCTAssertEqual(phases, ["inner began", "inner ended", "outer began", "outer ended"])
+             result += both()
+             return result
+         }
