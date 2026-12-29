@@ -1,0 +1,1712 @@
+diff --git a/Tests/LoomTests/FieldBatchUndoTests.swift b/Tests/LoomTests/FieldBatchUndoTests.swift
+deleted file mode 100644
+index f583f7df4..000000000
+--- a/Tests/LoomTests/FieldBatchUndoTests.swift
++++ /dev/null
+@@ -1,175 +0,0 @@
+-import LoomCore
+-import XCTest
+-
+-final class FieldBatchUndoTests: XCTestCase {
+-    func testAutocorrectionAndSpaceRestorePrecompositionSelection() {
+-        var field = LoomFieldEditor(text: "😀teh!", sessionID: 1)
+-        field.setSelection(utf16Start: 5, utf16End: 2)
+-        field.setComposingText("th", newCursorPosition: 1)
+-        field.beginBatchEdit(session: 1)
+-        field.commitText("the", newCursorPosition: 1)
+-        field.beginBatchEdit(session: 1)
+-        field.commitText(" ", newCursorPosition: 1)
+-        XCTAssertTrue(field.endBatchEdit(session: 2).rejected)
+-        XCTAssertFalse(field.endBatchEdit(session: 1).committed)
+-        XCTAssertTrue(field.endBatchEdit(session: 1).committed)
+-        XCTAssertEqual(field.text, "😀the !")
+-        XCTAssertEqual(field.commitCount, 1)
+-        XCTAssertEqual(field.edit.undoDepth, 1)
+-        field.edit.revert()
+-        XCTAssertEqual(field.text, "😀teh!")
+-        XCTAssertEqual(field.edit.anchor, 5)
+-        XCTAssertEqual(field.edit.caret, 2)
+-        XCTAssertFalse(field.edit.revertible)
+-    }
+-
+-    func testBatchEndingInPreeditKeepsDraftSeparate() {
+-        var field = LoomFieldEditor(text: "x👍🏽")
+-        field.beginBatchEdit()
+-        field.deleteSurroundingTextInCodePoints(beforeCodePoints: 1, afterCodePoints: 0)
+-        field.commitText(" ", newCursorPosition: 1)
+-        field.setComposingText("ni", newCursorPosition: 1)
+-        field.endBatchEdit()
+-        XCTAssertEqual(field.markedText, "ni")
+-        XCTAssertEqual(field.edit.undoDepth, 1)
+-        field.beginBatchEdit()
+-        field.setComposingText("nih", newCursorPosition: 1)
+-        XCTAssertFalse(field.endBatchEdit().committed)
+-        field.finishComposingText()
+-        field.revert()
+-        XCTAssertEqual(field.text, "x ")
+-        field.revert()
+-        XCTAssertEqual(field.text, "x👍🏽")
+-        XCTAssertFalse(field.edit.revertible)
+-    }
+-
+-    func testNoNetChangePreservesFullHistory() {
+-        var field = LoomFieldEditor()
+-        for _ in 0..<LoomTextEdit.undoLimit { field.commitText("a", newCursorPosition: 1) }
+-        field.beginBatchEdit()
+-        for _ in 0...LoomTextEdit.undoLimit { field.commitText("b", newCursorPosition: 1) }
+-        field.deleteSurroundingText(beforeUTF16: LoomTextEdit.undoLimit + 1, afterUTF16: 0)
+-        field.endBatchEdit()
+-        for _ in 0..<LoomTextEdit.undoLimit { field.revert() }
+-        XCTAssertEqual(field.text, "")
+-        XCTAssertFalse(field.edit.revertible)
+-    }
+-
+-    func testSessionEndFinalizesBatchAndCompositionTogether() {
+-        var field = LoomFieldEditor(text: "a", sessionID: 1)
+-        field.beginBatchEdit(session: 1)
+-        field.beginBatchEdit(session: 1)
+-        field.commitText("b", newCursorPosition: 1)
+-        field.setComposingText("日", newCursorPosition: 1)
+-        XCTAssertTrue(field.endSession().committed)
+-        XCTAssertEqual(field.text, "ab日")
+-        XCTAssertEqual(field.batchDepth, 0)
+-        field.beginSession(2)
+-        field.commitText("!", newCursorPosition: 1, session: 2)
+-        field.revert()
+-        XCTAssertEqual(field.text, "ab日")
+-        field.revert()
+-        XCTAssertEqual(field.text, "a")
+-    }
+-
+-    func testResetAndUndoRebaseAnOpenBatch() {
+-        var field = LoomFieldEditor()
+-        field.beginBatchEdit()
+-        field.commitText("old", newCursorPosition: 1)
+-        field.reset(text: "new")
+-        XCTAssertFalse(field.edit.revertible)
+-        field.commitText("1", newCursorPosition: 1)
+-        field.commitText("2", newCursorPosition: 1)
+-        XCTAssertTrue(field.edit.revertible)
+-        XCTAssertFalse(field.revert().committed)
+-        XCTAssertEqual(field.text, "new")
+-        field.commitText("3", newCursorPosition: 1)
+-        field.endBatchEdit()
+-        field.revert()
+-        XCTAssertEqual(field.text, "new")
+-        XCTAssertFalse(field.edit.revertible)
+-    }
+-
+-    func testReplacementRestoresBatchEntryRatherThanTemporarySelection() {
+-        var field = LoomFieldEditor(text: "é!")
+-        field.beginBatchEdit()
+-        field.setSelection(utf16Start: 0, utf16End: 1)
+-        field.replaceText(utf16Start: 0, utf16End: 1, text: "e\u{301}", newCursorPosition: 1)
+-        field.endBatchEdit()
+-        XCTAssertEqual(Array(field.text.utf16), [101, 769, 33])
+-        field.revert()
+-        XCTAssertEqual(Array(field.text.utf16), [233, 33])
+-        XCTAssertEqual(field.edit.selection, 2..<2)
+-    }
+-
+-    func testRedoRestoresTheEntireBatchAndDirectionalSelection() {
+-        var field = LoomFieldEditor(text: "α")
+-        field.beginBatchEdit()
+-        field.commitText("😀", newCursorPosition: 1)
+-        field.commitText("β", newCursorPosition: 1)
+-        field.setSelection(utf16Start: 4, utf16End: 1)
+-        field.endBatchEdit()
+-        field.revert()
+-        XCTAssertEqual(field.text, "α")
+-        XCTAssertTrue(field.redo().committed)
+-        XCTAssertEqual(field.text, "α😀β")
+-        XCTAssertEqual(field.edit.anchor, 4)
+-        XCTAssertEqual(field.edit.caret, 1)
+-        XCTAssertFalse(field.redo().committed)
+-        field.revert()
+-        XCTAssertEqual(field.text, "α")
+-    }
+-
+-    func testDraftCancellationAndNetZeroBatchPreserveRedo() {
+-        var field = LoomFieldEditor(text: "a")
+-        field.commitText("b", newCursorPosition: 1)
+-        field.revert()
+-        field.setComposingText("仮", newCursorPosition: 1)
+-        XCTAssertFalse(field.redo().committed)
+-        field.revert()
+-        field.beginBatchEdit()
+-        field.commitText("c", newCursorPosition: 1)
+-        XCTAssertFalse(field.edit.canRedo)
+-        field.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0)
+-        field.endBatchEdit()
+-        field.redo()
+-        XCTAssertEqual(field.text, "ab")
+-        field.revert()
+-        field.commitText("d", newCursorPosition: 1)
+-        XCTAssertFalse(field.edit.canRedo)
+-        field.revert()
+-        field.reset(text: "external")
+-        XCTAssertFalse(field.edit.canRedo)
+-    }
+-
+-    func testUndoAndRedoWithinBatchRebaseTheNextCommit() {
+-        var field = LoomFieldEditor()
+-        field.beginBatchEdit()
+-        field.commitText("a", newCursorPosition: 1)
+-        field.commitText("b", newCursorPosition: 1)
+-        field.revert()
+-        XCTAssertEqual(field.text, "")
+-        XCTAssertFalse(field.redo().committed)
+-        XCTAssertEqual(field.text, "ab")
+-        field.commitText("c", newCursorPosition: 1)
+-        field.endBatchEdit()
+-        field.revert()
+-        XCTAssertEqual(field.text, "ab")
+-        field.revert()
+-        XCTAssertEqual(field.text, "")
+-        field.redo()
+-        field.redo()
+-        XCTAssertEqual(field.text, "abc")
+-    }
+-
+-    func testBoundedHistoryRoundTrip() {
+-        var edit = LoomTextEdit()
+-        for _ in 0...LoomTextEdit.undoLimit { edit.replace(with: "x") }
+-        for _ in 0...LoomTextEdit.undoLimit { edit.revert() }
+-        XCTAssertEqual(edit.text, "x")
+-        for _ in 0...LoomTextEdit.undoLimit { edit.redo() }
+-        XCTAssertEqual(edit.length, LoomTextEdit.undoLimit + 1)
+-        XCTAssertEqual(edit.undoDepth, LoomTextEdit.undoLimit)
+-        XCTAssertFalse(edit.canRedo)
+-    }
+-}
+diff --git a/Tests/LoomTests/FieldCaretTests.swift b/Tests/LoomTests/FieldCaretTests.swift
+deleted file mode 100644
+index bd2064b73..000000000
+--- a/Tests/LoomTests/FieldCaretTests.swift
++++ /dev/null
+@@ -1,21 +0,0 @@
+-import LoomCore
+-import XCTest
+-
+-final class FieldCaretTests: XCTestCase {
+-    func testTheCaretStaysAfterTheSameLetterOrDigit() {
+-        XCTAssertEqual(LoomFieldCaret.location(after: "12 34", replacing: "1234", caret: 3..<3), 4)
+-        XCTAssertEqual(LoomFieldCaret.location(after: "AXBC", replacing: "AxBC", caret: 2..<2), 2)
+-        XCTAssertEqual(LoomFieldCaret.location(after: "ab-cd", replacing: "ABCd", caret: 3..<3), 4)
+-        XCTAssertEqual(LoomFieldCaret.location(after: "ПРИВЕТ", replacing: "ПРиВЕТ", caret: 3..<3), 3)
+-        XCTAssertEqual(LoomFieldCaret.location(after: "xyz", replacing: "abc", caret: 1..<1), 3)
+-    }
+-
+-    func testTheCaretStaysAfterALetterWhoseCapitalHasAnotherSmallForm() {
+-        XCTAssertEqual(LoomFieldCaret.location(after: "KITAP", replacing: "KıTAP", caret: 2..<2), 2)
+-        XCTAssertEqual(LoomFieldCaret.location(after: "ΟΣΦΙΑ", replacing: "ΟςΦΙΑ", caret: 2..<2), 2)
+-        XCTAssertEqual(LoomFieldCaret.location(after: "ΜM", replacing: "µM", caret: 1..<1), 1)
+-        XCTAssertEqual(LoomFieldCaret.location(after: "SA", replacing: "ſA", caret: 1..<1), 1)
+-        XCTAssertEqual(LoomFieldCaret.location(after: "kitap", replacing: "KITAP", caret: 2..<2), 2)
+-        XCTAssertEqual(LoomFieldCaret.location(after: "KXTAP", replacing: "KıTAP", caret: 2..<2), 5)
+-    }
+-}
+diff --git a/Tests/LoomTests/FieldEditModelTests.swift b/Tests/LoomTests/FieldEditModelTests.swift
+index d3ac43ab9..539c9b9b7 100644
+--- a/Tests/LoomTests/FieldEditModelTests.swift
++++ b/Tests/LoomTests/FieldEditModelTests.swift
+@@ -55,463 +55,4 @@ final class FieldEditModelTests: XCTestCase {
+         XCTAssertEqual(editor.textBeforeCursor(maxUTF16: -5), "")
+         XCTAssertEqual(editor.textAfterCursor(maxUTF16: -5), "")
+     }
+-
+-    func testLatinAutocorrectionSingleFinalCommit() {
+-        var editor = LoomFieldEditor(sessionID: 1)
+-        for step in ["t", "te", "teh"] {
+-            let result = editor.setComposingText(step, newCursorPosition: 1, session: 1)
+-            XCTAssertFalse(result.committed)
+-            XCTAssertEqual(editor.markedText, step)
+-        }
+-        XCTAssertEqual(editor.commitCount, 0)
+-
+-        XCTAssertTrue(editor.beginBatchEdit(session: 1))
+-        let replace = editor.commitText("the", newCursorPosition: 1, session: 1)
+-        XCTAssertFalse(replace.committed)
+-        let space = editor.commitText(" ", newCursorPosition: 1, session: 1)
+-        XCTAssertFalse(space.committed)
+-        let end = editor.endBatchEdit(session: 1)
+-        XCTAssertTrue(end.committed)
+-
+-        XCTAssertEqual(editor.text, "the ")
+-        XCTAssertNil(editor.marked)
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 4, end: 4))
+-        XCTAssertEqual(editor.commitCount, 1)
+-    }
+-
+-    func testCJKCompositionAndFinish() {
+-        var editor = LoomFieldEditor(sessionID: 2)
+-        for prefix in ["n", "ni", "nih", "niha", "nihao"] {
+-            let result = editor.setComposingText(prefix, newCursorPosition: 1, session: 2)
+-            XCTAssertFalse(result.committed)
+-            XCTAssertEqual(editor.text, prefix)
+-            XCTAssertEqual(editor.utf16Marked, LoomUTF16Range(start: 0, end: prefix.utf16.count))
+-        }
+-        XCTAssertEqual(editor.commitCount, 0)
+-
+-        let commit = editor.commitText("你好", newCursorPosition: 1, session: 2)
+-        XCTAssertTrue(commit.committed)
+-        XCTAssertEqual(editor.text, "你好")
+-        XCTAssertNil(editor.marked)
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 2, end: 2))
+-        XCTAssertEqual(editor.commitCount, 1)
+-
+-        _ = editor.setComposingText("世界", newCursorPosition: 1, session: 2)
+-        XCTAssertEqual(editor.text, "你好世界")
+-        XCTAssertEqual(editor.utf16Marked, LoomUTF16Range(start: 2, end: 4))
+-        let finished = editor.finishComposingText(session: 2)
+-        XCTAssertTrue(finished.committed)
+-        XCTAssertNil(editor.marked)
+-        XCTAssertEqual(editor.commitCount, 2)
+-    }
+-
+-    func testEmptyComposingRegionCommitsDraftOnce() {
+-        var editor = LoomFieldEditor(sessionID: 1)
+-        XCTAssertFalse(editor.setComposingText("に", newCursorPosition: 1, session: 1).committed)
+-        XCTAssertTrue(editor.setComposingRegion(utf16Start: 1, utf16End: 1, session: 2).rejected)
+-        XCTAssertEqual(editor.markedText, "に")
+-        XCTAssertTrue(editor.setComposingRegion(utf16Start: 1, utf16End: 1, session: 1).committed)
+-        XCTAssertEqual(editor.text, "に")
+-        XCTAssertNil(editor.marked)
+-        XCTAssertFalse(editor.finishComposingText(session: 1).committed)
+-        XCTAssertFalse(editor.endSession().committed)
+-        XCTAssertEqual(editor.commitCount, 1)
+-    }
+-
+-    func testEmptyComposingTextCommitsDeletionOfSelectedOrMarkedText() {
+-        for composing in [false, true] {
+-            var editor = LoomFieldEditor(text: "a😀b", sessionID: 1)
+-            editor.setSelection(utf16Start: 1, utf16End: 3, session: 1)
+-            if composing { editor.setComposingText("に", newCursorPosition: 1, session: 1) }
+-            XCTAssertTrue(editor.setComposingText("", newCursorPosition: 1, session: 1).committed)
+-            XCTAssertEqual(editor.text, "ab")
+-            XCTAssertNil(editor.marked)
+-            XCTAssertFalse(editor.finishComposingText(session: 1).committed)
+-            XCTAssertEqual(editor.commitCount, 1)
+-            editor.revert()
+-            XCTAssertEqual(editor.text, "a😀b")
+-        }
+-    }
+-
+-    func testEmptyComposingRegionDefersCommitUntilBatchEnds() {
+-        var editor = LoomFieldEditor(text: "a", limit: 2)
+-        editor.beginBatchEdit()
+-        editor.setComposingText("ni", newCursorPosition: 1)
+-        XCTAssertFalse(editor.setComposingRegion(utf16Start: 3, utf16End: 3).committed)
+-        XCTAssertEqual(editor.text, "an")
+-        XCTAssertFalse(editor.finishComposingText().committed)
+-        XCTAssertTrue(editor.endBatchEdit().committed)
+-        XCTAssertEqual(editor.commitCount, 1)
+-    }
+-
+-    func testBatchDoesNotPublishTheNextDraft() {
+-        var editor = LoomFieldEditor(limit: 1)
+-        editor.beginBatchEdit()
+-        editor.beginBatchEdit()
+-        editor.setComposingText("a", newCursorPosition: 1)
+-        XCTAssertFalse(editor.setComposingRegion(utf16Start: 1, utf16End: 1).committed)
+-        editor.setComposingText("bad", newCursorPosition: 1)
+-        XCTAssertFalse(editor.endBatchEdit().committed)
+-        XCTAssertFalse(editor.endBatchEdit().committed)
+-        XCTAssertEqual(editor.markedText, "bad")
+-        XCTAssertEqual(editor.commitCount, 0)
+-        XCTAssertFalse(editor.reset(text: editor.text).anyChange)
+-        XCTAssertTrue(editor.setComposingText("", newCursorPosition: 1).committed)
+-        XCTAssertEqual(editor.text, "a")
+-        XCTAssertFalse(editor.endSession().committed)
+-        XCTAssertEqual(editor.commitCount, 1)
+-    }
+-
+-    func testExternalResetDiscardsDeferredBatchCommit() {
+-        var editor = LoomFieldEditor()
+-        editor.beginBatchEdit()
+-        editor.commitText("a", newCursorPosition: 1)
+-        editor.setComposingText("draft", newCursorPosition: 1)
+-        XCTAssertFalse(editor.endBatchEdit().committed)
+-        XCTAssertTrue(editor.reset(text: "external").textChanged)
+-        XCTAssertFalse(editor.endSession().committed)
+-        XCTAssertEqual(editor.commitCount, 0)
+-    }
+-
+-    func testMovingTheComposingRegionDoesNotCommitRejectedInput() {
+-        for limit in [0, 1] {
+-            var editor = LoomFieldEditor(limit: limit)
+-            editor.edit.allow = "[0-9]"
+-            editor.setComposingText("xx", newCursorPosition: 1)
+-            XCTAssertFalse(editor.setComposingRegion(utf16Start: 1, utf16End: 2).committed)
+-            XCTAssertFalse(editor.setComposingText("", newCursorPosition: 1).committed)
+-            XCTAssertEqual(editor.text, "")
+-            XCTAssertNil(editor.marked)
+-            XCTAssertEqual(editor.commitCount, 0)
+-        }
+-    }
+-
+-    func testMovingTheComposingRegionBeforeRejectedDraftReplacesCommittedText() {
+-        var editor = LoomFieldEditor(text: "12", limit: 2, sessionID: 1)
+-        editor.edit.allow = "[0-9]"
+-        XCTAssertFalse(editor.setComposingText("x", newCursorPosition: 1, session: 1).committed)
+-        XCTAssertEqual(editor.text, "12x")
+-
+-        XCTAssertFalse(editor.setComposingRegion(utf16Start: 0, utf16End: 2, session: 1).committed)
+-        XCTAssertEqual(editor.text, "12")
+-        XCTAssertEqual(editor.markedText, "12")
+-        XCTAssertEqual(editor.commitCount, 0)
+-        XCTAssertEqual(editor.edit.undoDepth, 0)
+-
+-        XCTAssertTrue(editor.commitText("3", newCursorPosition: 1, session: 1).committed)
+-        XCTAssertEqual(editor.text, "3")
+-        XCTAssertNil(editor.marked)
+-        XCTAssertEqual(editor.commitCount, 1)
+-        XCTAssertEqual(editor.edit.undoDepth, 1)
+-        editor.revert()
+-        XCTAssertEqual(editor.text, "12")
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 2, end: 2))
+-    }
+-
+-    func testMovingTheComposingRegionAfterRejectedDraftTracksUTF16Suffix() {
+-        for (start, end, draft) in [(1, 1, "💡x"), (3, 1, "x")] {
+-            var editor = LoomFieldEditor(text: "1😀23", limit: 4, sessionID: 1)
+-            editor.edit.allow = "[0-9]"
+-            editor.setSelection(utf16Start: start, utf16End: end, session: 1)
+-            editor.setComposingText(draft, newCursorPosition: 1, session: 1)
+-            let suffix = editor.utf16Count - 2
+-
+-            XCTAssertFalse(editor.setComposingRegion(utf16Start: suffix, utf16End: suffix + 2, session: 1).committed)
+-            XCTAssertEqual(editor.text, "1😀23")
+-            XCTAssertEqual(editor.utf16Marked, LoomUTF16Range(start: 3, end: 5))
+-            XCTAssertEqual(editor.edit.anchor, start)
+-            XCTAssertEqual(editor.edit.caret, end)
+-
+-            XCTAssertTrue(editor.commitText("4", newCursorPosition: 1, session: 1).committed)
+-            XCTAssertEqual(editor.text, "1😀4")
+-            XCTAssertEqual(editor.edit.undoDepth, 1)
+-            editor.revert()
+-            XCTAssertEqual(editor.text, "1😀23")
+-            XCTAssertEqual(editor.edit.anchor, start)
+-            XCTAssertEqual(editor.edit.caret, end)
+-        }
+-    }
+-
+-    func testMovingTheComposingRegionAfterExpandingRejectedDraftKeepsThePrefix() {
+-        var editor = LoomFieldEditor(text: "12", limit: 2, sessionID: 1)
+-        editor.edit.allow = "[0-9]"
+-        editor.setComposingText("x", newCursorPosition: 1, session: 1)
+-
+-        XCTAssertFalse(editor.setComposingRegion(utf16Start: 1, utf16End: 3, session: 1).committed)
+-        XCTAssertEqual(editor.markedText, "2x")
+-        XCTAssertFalse(editor.setComposingRegion(utf16Start: 0, utf16End: 1, session: 1).committed)
+-        XCTAssertEqual(editor.text, "12")
+-        XCTAssertEqual(editor.markedText, "1")
+-
+-        XCTAssertTrue(editor.commitText("3", newCursorPosition: 1, session: 1).committed)
+-        XCTAssertEqual(editor.text, "32")
+-        XCTAssertEqual(editor.edit.undoDepth, 1)
+-        editor.revert()
+-        XCTAssertEqual(editor.text, "12")
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 2, end: 2))
+-    }
+-
+-    func testMovingTheComposingRegionAfterExpandingRejectedDraftTracksUTF16Suffix() {
+-        var editor = LoomFieldEditor(text: "1😀243", limit: 5, sessionID: 1)
+-        editor.edit.allow = "[0-9]"
+-        editor.setSelection(utf16Start: 1, utf16End: 3, session: 1)
+-        editor.setComposingText("x", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(editor.text, "1x243")
+-
+-        XCTAssertFalse(editor.setComposingRegion(utf16Start: 0, utf16End: 4, session: 1).committed)
+-        XCTAssertEqual(editor.markedText, "1x24")
+-        XCTAssertFalse(editor.setComposingRegion(utf16Start: 4, utf16End: 5, session: 1).committed)
+-        XCTAssertEqual(editor.text, "1😀243")
+-        XCTAssertEqual(editor.utf16Marked, LoomUTF16Range(start: 5, end: 6))
+-
+-        XCTAssertTrue(editor.commitText("5", newCursorPosition: 1, session: 1).committed)
+-        XCTAssertEqual(editor.text, "1😀245")
+-        editor.revert()
+-        XCTAssertEqual(editor.text, "1😀243")
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 1, end: 3))
+-    }
+-
+-    func testMovingTheComposingRegionOverPartOfRejectedDraftRestoresSelection() {
+-        var editor = LoomFieldEditor(text: "1234", sessionID: 1)
+-        editor.edit.allow = "[0-9]"
+-        editor.setSelection(utf16Start: 3, utf16End: 1, session: 1)
+-        editor.setComposingText("xx", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(editor.text, "1xx4")
+-
+-        XCTAssertFalse(editor.setComposingRegion(utf16Start: 2, utf16End: 4, session: 1).committed)
+-        XCTAssertEqual(editor.text, "1234")
+-        XCTAssertNil(editor.marked)
+-        XCTAssertEqual(editor.edit.anchor, 3)
+-        XCTAssertEqual(editor.edit.caret, 1)
+-        XCTAssertEqual(editor.edit.undoDepth, 0)
+-    }
+-
+-    func testMovingTheComposingRegionDoesNotSplitRestoredFlag() {
+-        var editor = LoomFieldEditor(text: "1🇧🇷3", sessionID: 1)
+-        editor.edit.allow = "[0-9]"
+-        editor.setSelection(utf16Start: 0, utf16End: 1, session: 1)
+-        editor.setComposingText("🇦", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(editor.text, "🇦🇧🇷3")
+-
+-        XCTAssertFalse(editor.setComposingRegion(utf16Start: 4, utf16End: 6, session: 1).committed)
+-        XCTAssertEqual(editor.text, "1🇧🇷3")
+-        XCTAssertNil(editor.marked)
+-        XCTAssertEqual(editor.selectedText, "1")
+-    }
+-
+-    func testMovingTheComposingRegionAfterSurroundingDeletionRestoresSelection() {
+-        var editor = LoomFieldEditor(text: "12333", limit: 5, sessionID: 1)
+-        editor.edit.allow = "[0-9]"
+-        editor.setSelection(utf16Start: 2, utf16End: 2, session: 1)
+-        editor.setComposingText("x", newCursorPosition: 1, session: 1)
+-        editor.setSelection(utf16Start: 6, utf16End: 6, session: 1)
+-        editor.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: 1)
+-        XCTAssertEqual(editor.text, "12x33")
+-
+-        XCTAssertFalse(editor.setComposingRegion(utf16Start: 3, utf16End: 4, session: 1).committed)
+-        XCTAssertEqual(editor.text, "12333")
+-        XCTAssertNil(editor.marked)
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 2, end: 2))
+-        XCTAssertEqual(editor.edit.undoDepth, 0)
+-    }
+-
+-    func testEmojiDeletionPreservesValidGraphemes() {
+-        var editor = LoomFieldEditor(text: "Hi 👋🏽👨‍👩‍👧‍👦😀", sessionID: 3)
+-        XCTAssertEqual(editor.text.count, 6)
+-
+-        _ = editor.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: 3)
+-        XCTAssertEqual(editor.text, "Hi 👋🏽👨‍👩‍👧‍👦")
+-        XCTAssertEqual(editor.selection, 5..<5)
+-
+-        _ = editor.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: 3)
+-        XCTAssertEqual(editor.text, "Hi 👋🏽")
+-        XCTAssertEqual(editor.selection, 4..<4)
+-
+-        _ = editor.deleteSurroundingTextInCodePoints(beforeCodePoints: 1, afterCodePoints: 0, session: 3)
+-        XCTAssertEqual(editor.text, "Hi ")
+-        XCTAssertEqual(editor.selection, 3..<3)
+-
+-        _ = editor.setSelection(utf16Start: 0, utf16End: 0, session: 3)
+-        _ = editor.commitText("😀", newCursorPosition: 0, session: 3)
+-        XCTAssertEqual(editor.text, "😀Hi ")
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 0, end: 0))
+-
+-        _ = editor.deleteSurroundingText(beforeUTF16: 0, afterUTF16: 1, session: 3)
+-        XCTAssertEqual(editor.text, "Hi ")
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 0, end: 0))
+-    }
+-
+-    func testSurroundingDeletionKeepsComposingText() {
+-        var editor = LoomFieldEditor(text: "hello ", sessionID: 8)
+-        _ = editor.setComposingText("wor", newCursorPosition: 1, session: 8)
+-
+-        _ = editor.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: 8)
+-        XCTAssertEqual(editor.text, "hellowor")
+-        XCTAssertEqual(editor.markedText, "wor")
+-
+-        _ = editor.deleteSurroundingTextInCodePoints(beforeCodePoints: 1, afterCodePoints: 0, session: 8)
+-        XCTAssertEqual(editor.text, "hellwor")
+-        XCTAssertEqual(editor.markedText, "wor")
+-
+-        _ = editor.setSelection(utf16Start: 5, utf16End: 5, session: 8)
+-        _ = editor.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: 8)
+-        XCTAssertEqual(editor.text, "helwor")
+-        XCTAssertEqual(editor.markedText, "wor")
+-    }
+-
+-    func testReplacementLimitAndMultiline() {
+-        var single = LoomFieldEditor(text: "hello world", multiline: false, limit: 12, sessionID: 4)
+-        _ = single.replaceText(utf16Start: 6, utf16End: 11, text: "loom\nandroid", newCursorPosition: 1, session: 4)
+-        XCTAssertEqual(single.text, "hello looman")
+-        XCTAssertEqual(single.text.count, 12)
+-        XCTAssertEqual(single.utf16Selection, LoomUTF16Range(start: 12, end: 12))
+-
+-        var multi = LoomFieldEditor(text: "line1", multiline: true, limit: 0, sessionID: 5)
+-        _ = multi.commitText("\r\nline2", newCursorPosition: 1, session: 5)
+-        XCTAssertEqual(multi.text, "line1\nline2")
+-        XCTAssertEqual(multi.utf16Selection, LoomUTF16Range(start: 11, end: 11))
+-    }
+-
+-    func testFilteredIMEInputPreservesSelectionUntilExplicitDeletion() {
+-        var editor = LoomFieldEditor(text: "hello world", sessionID: 1)
+-        editor.setSelection(utf16Start: 11, utf16End: 6, session: 1)
+-        let before = editor
+-
+-        XCTAssertEqual(editor.commitText("\r\n", newCursorPosition: 0, session: 1), LoomFieldEditResult())
+-        XCTAssertEqual(editor.replaceText(utf16Start: 6, utf16End: 11, text: "\r\n", newCursorPosition: 0, session: 1), LoomFieldEditResult())
+-        XCTAssertEqual(editor, before)
+-
+-        editor.replaceText(utf16Start: 6, utf16End: 11, text: "", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(editor.text, "hello ")
+-        XCTAssertEqual(editor.edit.caret, 6)
+-        XCTAssertEqual(editor.edit.undoDepth, 1)
+-        editor.revert()
+-        XCTAssertEqual(editor.text, before.text)
+-        XCTAssertEqual(editor.edit.anchor, 11)
+-        XCTAssertEqual(editor.edit.caret, 6)
+-    }
+-
+-    func testFilteredIMEInputKeepsPreeditUntilExplicitEmptyCommit() {
+-        var editor = LoomFieldEditor(text: "abc", sessionID: 1)
+-        editor.setComposingRegion(utf16Start: 1, utf16End: 2, session: 1)
+-        let before = editor
+-
+-        XCTAssertEqual(editor.setComposingText("\r\n", newCursorPosition: 0, session: 1), LoomFieldEditResult())
+-        XCTAssertEqual(editor.commitText("\r\n", newCursorPosition: 0, session: 1), LoomFieldEditResult())
+-        XCTAssertEqual(editor.replaceText(utf16Start: 1, utf16End: 2, text: "\r\n", newCursorPosition: 0, session: 1), LoomFieldEditResult())
+-        XCTAssertEqual(editor, before)
+-
+-        XCTAssertTrue(editor.commitText("", newCursorPosition: 1, session: 1).committed)
+-        XCTAssertEqual(editor.text, "ac")
+-        XCTAssertNil(editor.marked)
+-        editor.revert()
+-        XCTAssertEqual(editor.text, before.text)
+-    }
+-
+-    func testSurroundingTextQueriesDoNotSplitSurrogates() {
+-        var editor = LoomFieldEditor(text: "a😀b😀c", sessionID: 6)
+-        _ = editor.setSelection(utf16Start: 3, utf16End: 4, session: 6)
+-        XCTAssertEqual(editor.selectedText, "b")
+-        XCTAssertEqual(editor.textBeforeCursor(maxUTF16: 1), "")
+-        XCTAssertEqual(editor.textBeforeCursor(maxUTF16: 2), "😀")
+-        XCTAssertEqual(editor.textBeforeCursor(maxUTF16: 3), "a😀")
+-        XCTAssertEqual(editor.textAfterCursor(maxUTF16: 1), "")
+-        XCTAssertEqual(editor.textAfterCursor(maxUTF16: 2), "😀")
+-        XCTAssertEqual(editor.textAfterCursor(maxUTF16: 3), "😀c")
+-
+-        let surrounding = editor.surroundingText(beforeUTF16: 2, afterUTF16: 2)
+-        XCTAssertEqual(surrounding.text, "😀b😀")
+-        XCTAssertEqual(surrounding.offset, 1)
+-        XCTAssertEqual(surrounding.selectionStart, 2)
+-        XCTAssertEqual(surrounding.selectionEnd, 3)
+-    }
+-
+-    func testStaleCallbacksRejectedAcrossFiftyFocusSwaps() {
+-        var first = LoomFieldEditor(sessionID: 1)
+-        var second = LoomFieldEditor(sessionID: 0)
+-        var nextSession: UInt64 = 1
+-
+-        for step in 0..<50 {
+-            let staleSession = nextSession
+-            nextSession += 1
+-            if step % 2 == 0 {
+-                _ = first.setComposingText("draft\(step)", newCursorPosition: 1, session: staleSession)
+-                _ = first.endSession()
+-                second.beginSession(nextSession)
+-
+-                let staleCommit = second.commitText("leaked", newCursorPosition: 1, session: staleSession)
+-                XCTAssertTrue(staleCommit.rejected)
+-                let staleCompose = second.setComposingText("leaked", newCursorPosition: 1, session: staleSession)
+-                XCTAssertTrue(staleCompose.rejected)
+-                let staleDelete = second.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: staleSession)
+-                XCTAssertTrue(staleDelete.rejected)
+-                let staleSelect = second.setSelection(utf16Start: 0, utf16End: 1, session: staleSession)
+-                XCTAssertTrue(staleSelect.rejected)
+-                XCTAssertEqual(second.text, "")
+-                XCTAssertEqual(second.utf16Selection, LoomUTF16Range(start: 0, end: 0))
+-            } else {
+-                _ = second.endSession()
+-                first.beginSession(nextSession)
+-
+-                let staleCommit = first.commitText("leaked", newCursorPosition: 1, session: staleSession)
+-                XCTAssertTrue(staleCommit.rejected)
+-                XCTAssertNil(first.marked)
+-                XCTAssertTrue(first.caret >= 0 && first.caret <= first.text.count)
+-            }
+-        }
+-        XCTAssertEqual(second.text, "")
+-        XCTAssertEqual(second.commitCount, 0)
+-    }
+-
+-    func testIMETraceComposingRegionReplacementAndUndo() {
+-        var editor = LoomFieldEditor(text: "helLo wrld", multiline: true, sessionID: 10)
+-        _ = editor.setComposingRegion(utf16Start: 6, utf16End: 10, session: 10)
+-        XCTAssertEqual(editor.markedText, "wrld")
+-        XCTAssertEqual(editor.commitCount, 0)
+-
+-        let composed = editor.setComposingText("worl", newCursorPosition: 1, session: 10)
+-        XCTAssertFalse(composed.committed)
+-        XCTAssertEqual(editor.text, "helLo worl")
+-        XCTAssertEqual(editor.utf16Marked, LoomUTF16Range(start: 6, end: 10))
+-        XCTAssertEqual(editor.commitCount, 0)
+-
+-        let committed = editor.commitText("world!", newCursorPosition: 1, session: 10)
+-        XCTAssertTrue(committed.committed)
+-        XCTAssertEqual(editor.text, "helLo world!")
+-        XCTAssertNil(editor.marked)
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 12, end: 12))
+-        XCTAssertEqual(editor.commitCount, 1)
+-
+-        _ = editor.setSelection(utf16Start: 3, utf16End: 4, session: 10)
+-        XCTAssertEqual(editor.selectedText, "L")
+-        _ = editor.commitText("l", newCursorPosition: 1, session: 10)
+-        XCTAssertEqual(editor.text, "hello world!")
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 4, end: 4))
+-        XCTAssertEqual(editor.commitCount, 2)
+-
+-        _ = editor.revert()
+-        XCTAssertEqual(editor.text, "helLo world!")
+-    }
+-
+-    func testIMETraceMultilineCJKAndEmojiFlags() {
+-        var editor = LoomFieldEditor(multiline: true, sessionID: 11)
+-        _ = editor.setComposingText("zhong", newCursorPosition: 1, session: 11)
+-        _ = editor.setComposingText("zhongguo", newCursorPosition: 1, session: 11)
+-        XCTAssertEqual(editor.commitCount, 0)
+-        _ = editor.commitText("中国", newCursorPosition: 1, session: 11)
+-        XCTAssertEqual(editor.commitCount, 1)
+-
+-        _ = editor.commitText("\n🇺🇳👍🏽", newCursorPosition: 1, session: 11)
+-        XCTAssertEqual(editor.text, "中国\n🇺🇳👍🏽")
+-        XCTAssertEqual(editor.text.count, 5)
+-        XCTAssertEqual(editor.utf16Count, 2 + 1 + 4 + 4)
+-
+-        _ = editor.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: 11)
+-        XCTAssertEqual(editor.text, "中国\n🇺🇳")
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 7, end: 7))
+-
+-        _ = editor.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: 11)
+-        XCTAssertEqual(editor.text, "中国\n")
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 3, end: 3))
+-    }
+ }
+diff --git a/Tests/LoomTests/FieldIMELimitTests.swift b/Tests/LoomTests/FieldIMELimitTests.swift
+deleted file mode 100644
+index 0462a7c3f..000000000
+--- a/Tests/LoomTests/FieldIMELimitTests.swift
++++ /dev/null
+@@ -1,283 +0,0 @@
+-import XCTest
+-import LoomCore
+-
+-final class FieldIMELimitTests: XCTestCase {
+-    func testLocalizedDigitsKeepTheSuffixAndUndoWhenTheMarkEndsOrMoves() {
+-        var field = LoomFieldEditor(text: "19", limit: 4)
+-        field.edit.allow = "[0-9]"
+-        field.setSelection(utf16Start: 1, utf16End: 1)
+-        field.setComposingText("𝟚۳４", newCursorPosition: 1)
+-        XCTAssertEqual(field.markedText, "𝟚۳４")
+-        field.setSelection(utf16Start: 4, utf16End: 3)
+-        for move in [false, true] {
+-            var editor = field
+-            if move { editor.setComposingRegion(utf16Start: 5, utf16End: 6) }
+-            else { editor.finishComposingText() }
+-            XCTAssertEqual(editor.text, "1239")
+-            XCTAssertEqual(editor.markedText, move ? "9" : nil)
+-            XCTAssertEqual(editor.edit.anchor, 3)
+-            XCTAssertEqual(editor.edit.caret, 2)
+-            editor.finishComposingText()
+-            XCTAssertEqual(editor.edit.undoDepth, 1)
+-            editor.revert()
+-            XCTAssertEqual(editor.text, "19")
+-            XCTAssertEqual(editor.edit.caret, 1)
+-        }
+-    }
+-
+-    func testPinyinPreeditExceedsLimitUntilCommit() {
+-        var field = LoomFieldEditor(text: "ab", limit: 3, sessionID: 1)
+-        let composed = field.setComposingText("zhong", newCursorPosition: 1, session: 1)
+-        XCTAssertTrue(composed.textChanged)
+-        XCTAssertTrue(composed.markedChanged)
+-        XCTAssertFalse(composed.committed)
+-        XCTAssertEqual(field.text, "abzhong")
+-        XCTAssertEqual(field.markedText, "zhong")
+-        XCTAssertEqual(field.caret, 7)
+-        XCTAssertEqual(field.utf16Marked, LoomUTF16Range(start: 2, end: 7))
+-        XCTAssertEqual(field.commitCount, 0)
+-
+-        let committed = field.commitText("中", newCursorPosition: 1, session: 1)
+-        XCTAssertTrue(committed.committed)
+-        XCTAssertEqual(field.text, "ab中")
+-        XCTAssertNil(field.marked)
+-        XCTAssertEqual(field.caret, 3)
+-        XCTAssertEqual(field.text.count, 3)
+-        XCTAssertEqual(field.commitCount, 1)
+-    }
+-
+-    func testFullCapacityKeepsDraftVisibleThenTrimsOnFinish() {
+-        var field = LoomFieldEditor(text: "a", limit: 1, sessionID: 1)
+-        _ = field.setComposingText("ni", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "ani")
+-        XCTAssertEqual(field.markedText, "ni")
+-        XCTAssertEqual(field.caret, 3)
+-        XCTAssertEqual(field.edit.undoDepth, 0)
+-
+-        let finished = field.finishComposingText(session: 1)
+-        XCTAssertTrue(finished.committed)
+-        XCTAssertEqual(field.text, "a")
+-        XCTAssertNil(field.marked)
+-        XCTAssertEqual(field.caret, 1)
+-        XCTAssertEqual(field.edit.undoDepth, 0)
+-        XCTAssertFalse(field.edit.revertible)
+-    }
+-
+-    func testTheLimitAndUndoAtEachCommitPath() {
+-        enum Path { case commit, replace, finish, convert }
+-        for path in [Path.commit, .replace, .finish, .convert] {
+-            var field = LoomFieldEditor(text: "ab", limit: 3, sessionID: 1)
+-            switch path {
+-            case .commit: field.commitText("zhong", newCursorPosition: 1, session: 1)
+-            case .replace: field.replaceText(utf16Start: 2, utf16End: 2, text: "zhong", newCursorPosition: 1, session: 1)
+-            case .finish, .convert:
+-                field.setComposingText("zhong", newCursorPosition: 1, session: 1)
+-                if path == .finish { field.finishComposingText(session: 1) }
+-                else { field.commitText("中", newCursorPosition: 1, session: 1) }
+-            }
+-            XCTAssertEqual(field.text, path == .convert ? "ab中" : "abz")
+-            XCTAssertNil(field.marked)
+-            XCTAssertEqual(field.caret, 3)
+-            XCTAssertEqual(field.edit.undoDepth, 1)
+-            field.revert()
+-            XCTAssertEqual(field.text, "ab")
+-            XCTAssertEqual(field.caret, 2)
+-            XCTAssertNil(field.marked)
+-        }
+-    }
+-
+-    func testComposingOverSelectionKeepsFullDraftThenCommitFits() {
+-        var field = LoomFieldEditor(text: "hello", limit: 4, sessionID: 1)
+-        _ = field.setSelection(utf16Start: 1, utf16End: 4, session: 1)
+-        _ = field.setComposingText("ijk", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "hijko")
+-        XCTAssertEqual(field.markedText, "ijk")
+-        XCTAssertEqual(field.utf16Marked, LoomUTF16Range(start: 1, end: 4))
+-        _ = field.commitText("XY", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "hXYo")
+-        XCTAssertEqual(field.text.count, 4)
+-        XCTAssertNil(field.marked)
+-    }
+-
+-    func testComposingInTheMiddleKeepsSuffixAndTrimsOnFinish() {
+-        var field = LoomFieldEditor(text: "ab", limit: 3, sessionID: 1)
+-        _ = field.setSelection(utf16Start: 1, utf16End: 1, session: 1)
+-        _ = field.setComposingText("xyz", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "axyzb")
+-        XCTAssertEqual(field.markedText, "xyz")
+-        XCTAssertEqual(field.caret, 4)
+-        _ = field.finishComposingText(session: 1)
+-        XCTAssertEqual(field.text, "axb")
+-        XCTAssertEqual(field.caret, 2)
+-    }
+-
+-    func testEmptyComposingCancelsOverLimitDraftWithoutUndo() {
+-        var field = LoomFieldEditor(text: "ab", limit: 3, sessionID: 1)
+-        _ = field.setComposingText("zhong", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "abzhong")
+-        XCTAssertFalse(field.setComposingText("", newCursorPosition: 1, session: 1).committed)
+-        XCTAssertEqual(field.commitCount, 0)
+-        XCTAssertEqual(field.text, "ab")
+-        XCTAssertNil(field.marked)
+-        XCTAssertEqual(field.caret, 2)
+-        XCTAssertEqual(field.edit.undoDepth, 0)
+-    }
+-
+-    func testCursorPositionsStayInsideUntruncatedPreedit() {
+-        var field = LoomFieldEditor(text: "ab", limit: 3, sessionID: 1)
+-        _ = field.setComposingText("zhong", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.utf16Selection, LoomUTF16Range(start: 7, end: 7))
+-
+-        _ = field.setComposingText("zhong", newCursorPosition: 0, session: 1)
+-        XCTAssertEqual(field.text, "abzhong")
+-        XCTAssertEqual(field.utf16Selection, LoomUTF16Range(start: 2, end: 2))
+-
+-        _ = field.setComposingText("zhong", newCursorPosition: -1, session: 1)
+-        XCTAssertEqual(field.utf16Selection, LoomUTF16Range(start: 1, end: 1))
+-
+-        var trailing = LoomFieldEditor(text: "ab!", limit: 3, sessionID: 1)
+-        _ = trailing.setSelection(utf16Start: 2, utf16End: 2, session: 1)
+-        _ = trailing.setComposingText("zhong", newCursorPosition: 2, session: 1)
+-        XCTAssertEqual(trailing.text, "abzhong!")
+-        XCTAssertEqual(trailing.markedText, "zhong")
+-        XCTAssertEqual(trailing.utf16Selection, LoomUTF16Range(start: 8, end: 8))
+-    }
+-
+-    func testCJKCommitFitsWholeCharacters() {
+-        var field = LoomFieldEditor(text: "あ", limit: 2, sessionID: 1)
+-        _ = field.setComposingText("にほん", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "あにほん")
+-        XCTAssertEqual(field.markedText, "にほん")
+-        _ = field.commitText("日本", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "あ日")
+-        XCTAssertEqual(field.text.count, 2)
+-        XCTAssertEqual(field.caret, 2)
+-    }
+-
+-    func testEmojiGraphemePreeditIsNotSplitBeforeCommit() {
+-        var field = LoomFieldEditor(text: "a", limit: 2, sessionID: 1)
+-        _ = field.setComposingText("👍🏽x", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "a👍🏽x")
+-        XCTAssertEqual(field.markedText, "👍🏽x")
+-        XCTAssertEqual(field.text.count, 3)
+-        _ = field.commitText("👨‍👩‍👧‍👦!", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "a👨‍👩‍👧‍👦")
+-        XCTAssertEqual(field.text.count, 2)
+-        XCTAssertEqual(field.utf16Count, 1 + 11)
+-    }
+-
+-    func testCombiningMarkJoinsDuringOverLimitPreeditAndCommit() {
+-        var field = LoomFieldEditor(text: "e", limit: 1, sessionID: 1)
+-        _ = field.setComposingText("\u{301}x", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(Array(field.text.utf16), [0x65, 0x301, 0x78])
+-        XCTAssertEqual(field.markedText, "\u{301}x")
+-        _ = field.finishComposingText(session: 1)
+-        XCTAssertEqual(Array(field.text.utf16), [0x65, 0x301])
+-        XCTAssertEqual(field.text.count, 1)
+-        XCTAssertNil(field.marked)
+-    }
+-
+-    func testReplaceTextAfterOverLimitPreeditTrimsThenReplaces() {
+-        var field = LoomFieldEditor(text: "ab", limit: 3, sessionID: 1)
+-        _ = field.setComposingText("zhong", newCursorPosition: 1, session: 1)
+-        _ = field.replaceText(utf16Start: 0, utf16End: 1, text: "x", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "xbz")
+-        XCTAssertNil(field.marked)
+-        XCTAssertEqual(field.text.count, 3)
+-    }
+-
+-    func testReplaceTextKeepsItsTargetWhenThePreeditIsTrimmed() {
+-        var field = LoomFieldEditor(text: "abcd", limit: 5, sessionID: 1)
+-        _ = field.setSelection(utf16Start: 2, utf16End: 2, session: 1)
+-        _ = field.setComposingText("zhong", newCursorPosition: 1, session: 1)
+-        _ = field.replaceText(utf16Start: 7, utf16End: 9, text: "x", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "abzx")
+-        XCTAssertNil(field.marked)
+-        XCTAssertEqual(field.utf16Selection, LoomUTF16Range(start: 4, end: 4))
+-    }
+-
+-    func testMovingTheComposingRegionTrimsThePreeditItLeaves() {
+-        var field = LoomFieldEditor(text: "abcd", limit: 5, sessionID: 1)
+-        _ = field.setSelection(utf16Start: 2, utf16End: 2, session: 1)
+-        _ = field.setComposingText("zhong", newCursorPosition: 1, session: 1)
+-        _ = field.setComposingRegion(utf16Start: 0, utf16End: 7, session: 1)
+-        XCTAssertEqual(field.text, "abzhongcd")
+-        XCTAssertEqual(field.markedText, "abzhong")
+-
+-        _ = field.setComposingRegion(utf16Start: 7, utf16End: 9, session: 1)
+-        XCTAssertEqual(field.text, "abzcd")
+-        XCTAssertEqual(field.markedText, "cd")
+-        XCTAssertEqual(field.utf16Selection, LoomUTF16Range(start: 3, end: 3))
+-        _ = field.finishComposingText(session: 1)
+-        XCTAssertEqual(field.text.count, 5)
+-    }
+-
+-    func testSessionEndTrimsOverLimitPreedit() {
+-        var field = LoomFieldEditor(text: "ab", limit: 3, sessionID: 1)
+-        _ = field.setComposingText("zhong", newCursorPosition: 1, session: 1)
+-        let ended = field.endSession()
+-        XCTAssertTrue(ended.textChanged)
+-        XCTAssertTrue(ended.selectionChanged)
+-        XCTAssertTrue(ended.markedChanged)
+-        XCTAssertTrue(ended.committed)
+-        XCTAssertEqual(field.text, "abz")
+-        XCTAssertEqual(field.caret, 3)
+-        XCTAssertNil(field.marked)
+-        XCTAssertFalse(field.endSession().anyChange)
+-        XCTAssertEqual(field.commitCount, 1)
+-    }
+-
+-    func testUpdatingPreeditKeepsGrowingPastTheLimit() {
+-        var field = LoomFieldEditor(limit: 2, sessionID: 1)
+-        for step in ["n", "ni", "nih", "niha", "nihao"] {
+-            _ = field.setComposingText(step, newCursorPosition: 1, session: 1)
+-            XCTAssertEqual(field.text, step)
+-            XCTAssertEqual(field.markedText, step)
+-            XCTAssertEqual(field.commitCount, 0)
+-        }
+-        _ = field.commitText("你好", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "你好")
+-        XCTAssertEqual(field.text.count, 2)
+-    }
+-
+-    func testUnlimitedFieldKeepsCommittedPreedit() {
+-        var field = LoomFieldEditor(text: "ab", limit: 0, sessionID: 1)
+-        _ = field.setComposingText("zhong", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "abzhong")
+-        _ = field.finishComposingText(session: 1)
+-        XCTAssertEqual(field.text, "abzhong")
+-        XCTAssertNil(field.marked)
+-    }
+-
+-    func testComposingRegionFinishTrimsMarkedOverflow() {
+-        var field = LoomFieldEditor(text: "abcdef", limit: 3, sessionID: 1)
+-        _ = field.setComposingRegion(utf16Start: 0, utf16End: 6, session: 1)
+-        XCTAssertEqual(field.markedText, "abcdef")
+-        _ = field.finishComposingText(session: 1)
+-        XCTAssertEqual(field.text, "abc")
+-        XCTAssertNil(field.marked)
+-        XCTAssertEqual(field.caret, 3)
+-    }
+-
+-    func testFlagEmojiCommitDoesNotSplitRegionalIndicators() {
+-        var field = LoomFieldEditor(limit: 1, sessionID: 1)
+-        _ = field.setComposingText("riri", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.markedText, "riri")
+-        _ = field.commitText("🇯🇵", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "🇯🇵")
+-        XCTAssertEqual(field.text.count, 1)
+-        XCTAssertEqual(field.utf16Count, 4)
+-    }
+-
+-    func testBatchCommitOfOverLimitPreeditIsOneUndoStep() {
+-        var field = LoomFieldEditor(text: "ab", limit: 3, sessionID: 1)
+-        XCTAssertTrue(field.beginBatchEdit(session: 1))
+-        _ = field.setComposingText("zhong", newCursorPosition: 1, session: 1)
+-        _ = field.commitText("中", newCursorPosition: 1, session: 1)
+-        XCTAssertTrue(field.endBatchEdit(session: 1).committed)
+-        XCTAssertEqual(field.text, "ab中")
+-        XCTAssertEqual(field.edit.undoDepth, 1)
+-        _ = field.revert()
+-        XCTAssertEqual(field.text, "ab")
+-    }
+-}
+diff --git a/Tests/LoomTests/FieldUnicodeRepresentationTests.swift b/Tests/LoomTests/FieldUnicodeRepresentationTests.swift
+deleted file mode 100644
+index 671eb28b7..000000000
+--- a/Tests/LoomTests/FieldUnicodeRepresentationTests.swift
++++ /dev/null
+@@ -1,29 +0,0 @@
+-import XCTest
+-@testable import LoomCore
+-
+-final class FieldUnicodeRepresentationTests: XCTestCase {
+-    func testEquivalentReplacementChangesUnitsAndCanBeUndone() {
+-        var editor = LoomFieldEditor(text: "\u{E9}")
+-        let result = editor.replaceText(utf16Start: 0, utf16End: 1, text: "e\u{301}", newCursorPosition: 1)
+-        XCTAssertTrue(result.textChanged)
+-        XCTAssertEqual(Array(editor.text.utf16), [0x65, 0x301])
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 2, end: 2))
+-        XCTAssertEqual(editor.edit.undoDepth, 1)
+-        XCTAssertTrue(editor.revert().textChanged)
+-        XCTAssertEqual(Array(editor.text.utf16), [0xE9])
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 1, end: 1))
+-    }
+-
+-    func testResetDistinguishesIdenticalAndEquivalentText() {
+-        var editor = LoomFieldEditor()
+-        editor.commitText("e\u{301}", newCursorPosition: 1)
+-        XCTAssertFalse(editor.reset(text: "e\u{301}").anyChange)
+-        XCTAssertEqual(editor.edit.undoDepth, 1)
+-        let reset = editor.reset(text: "\u{E9}")
+-        XCTAssertTrue(reset.textChanged)
+-        XCTAssertTrue(reset.selectionChanged)
+-        XCTAssertEqual(editor.utf16Count, 1)
+-        XCTAssertEqual(editor.edit.undoDepth, 0)
+-        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 1, end: 1))
+-    }
+-}
+diff --git a/Tests/LoomTests/LoomTextEditTests.swift b/Tests/LoomTests/LoomTextEditTests.swift
+index 020ee80d6..e263854d9 100644
+--- a/Tests/LoomTests/LoomTextEditTests.swift
++++ b/Tests/LoomTests/LoomTextEditTests.swift
+@@ -4,487 +4,6 @@ import XCTest
+ final class LoomTextEditTests: XCTestCase {
+     private let family = "👨‍👩‍👧"
+ 
+-    func testOffsetsConvertBetweenUnits() {
+-        let edit = LoomTextEdit("aé日\(family)e\u{301}")
+-        XCTAssertEqual(edit.length, 13)
+-        XCTAssertEqual([0, 1, 2, 3, 11, 12, 13].map(edit.bytes(before:)), [0, 1, 3, 6, 24, 25, 27])
+-        XCTAssertEqual([0, 1, 3, 6, 24, 25, 27].map(edit.offset(byte:)), [0, 1, 2, 3, 11, 12, 13])
+-        XCTAssertEqual([0, 1, 2, 3, 7, 11, 12, 13].map(edit.characters(before:)), [0, 1, 2, 3, 3, 4, 4, 5])
+-        XCTAssertEqual((0...6).map(edit.offset(character:)), [0, 1, 2, 3, 11, 13, 13])
+-        for offset in 0...edit.length {
+-            let snapped = edit.snapped(offset)
+-            XCTAssertEqual(edit.offset(byte: edit.bytes(before: offset)), snapped)
+-        }
+-    }
+-
+-    func testOffsetsNeverSplitScalars() {
+-        let edit = LoomTextEdit("a😀b")
+-        XCTAssertEqual((-1...5).map(edit.snapped), [0, 0, 1, 1, 3, 4, 4])
+-        XCTAssertEqual(edit.offset(byte: 3), 1)
+-        XCTAssertEqual(edit[2..<3], "😀")
+-        XCTAssertEqual(edit[2..<2], "")
+-        XCTAssertEqual(edit[3..<900], "b")
+-    }
+-
+-    func testWordsAreTheSameFromEveryOffset() {
+-        let parts = ["go", " ", "\n", "й", "и\u{306}", "'", ".", ",", "7", "_", "👍🏽", family, "🇷🇺", "\u{301}", "\u{5D0}", "\"", "\u{915}\u{94D}", "\u{937}", "\r\n", "\t"]
+-        for step in [3, 7, 9, 11, 13, 17] {
+-            let edit = LoomTextEdit((0..<40).map { parts[($0 * step + $0 / 7) % parts.count] }.joined(), multiline: true)
+-            let characters = Array(edit.text)
+-            func kind(_ at: Int) -> Int {
+-                characters[at].isNewline ? 0 : LoomTextEdit.isWord(characters, at) ? 1 : characters[at].isWhitespace ? 2 : 3
+-            }
+-            for offset in 0...edit.length {
+-                let snapped = edit.snapped(offset), first = edit.characters(before: offset)
+-                var right = first, left = edit.character(at: offset) < snapped ? first + 1 : first
+-                let kinds = characters.indices.map { LoomTextEdit.wordKind(characters, $0) }
+-                right += kinds[right...].prefix { $0 == 0 }.count
+-                right += kinds[right...].prefix { $0 == kinds[right] }.count
+-                left -= kinds[..<left].reversed().prefix { $0 == 0 }.count
+-                left -= kinds[..<left].reversed().prefix { $0 == kinds[left - 1] }.count
+-                XCTAssertEqual(edit.word(from: offset, forward: true), edit.offset(character: right))
+-                XCTAssertEqual(edit.word(from: offset, forward: false), edit.offset(character: left))
+-                var start = first
+-                if start == characters.count || kind(start) == 0 { start -= 1 }
+-                guard start >= 0, kind(start) != 0 else {
+-                    XCTAssertEqual(edit.word(at: offset), snapped..<snapped)
+-                    continue
+-                }
+-                let found = kind(start)
+-                var end = start + 1
+-                while start > 0, kind(start - 1) == found { start -= 1 }
+-                while end < characters.count, kind(end) == found { end += 1 }
+-                XCTAssertEqual(edit.word(at: offset), edit.offset(character: start)..<edit.offset(character: end))
+-            }
+-        }
+-    }
+-
+-    func testTheLimitCountsCharactersAndNotUnits() {
+-        var edit = LoomTextEdit("\(family)\(family)", limit: 4)
+-        edit.replace(with: "abc")
+-        XCTAssertEqual(edit.text, "\(family)\(family)ab")
+-        edit.replace(with: "\u{301}")
+-        XCTAssertEqual(edit.text, "\(family)\(family)ab\u{301}")
+-        edit.replace(0..<8, with: "xy")
+-        XCTAssertEqual(edit.text, "x\(family)ab\u{301}")
+-        XCTAssertEqual(edit.caret, 1)
+-        edit.replace(0..<1, with: "")
+-        edit.replace(edit.length..<edit.length, with: "c")
+-        XCTAssertEqual(edit.text, "\(family)ab\u{301}c")
+-    }
+-
+-    func testAnEquivalentSpellingIsAnotherText() {
+-        var edit = LoomTextEdit("e\u{301}\u{323}")
+-        edit.replace(0..<3, with: "e\u{323}\u{301}")
+-        XCTAssertEqual(edit.undoDepth, 1)
+-        edit.reset("e\u{323}\u{301}")
+-        XCTAssertEqual(edit.undoDepth, 1)
+-        edit.reset("e\u{301}\u{323}")
+-        XCTAssertEqual(Array(edit.text.unicodeScalars), ["e", "\u{301}", "\u{323}"])
+-        XCTAssertEqual(edit.undoDepth, 0)
+-    }
+-
+-    func testMovementKeepsCharactersWhole() {
+-        let edit = LoomTextEdit("e\u{301}\(family)x")
+-        XCTAssertEqual(edit.length, 11)
+-        XCTAssertEqual([11, 10, 5, 2, 1, 0].map(edit.before), [10, 2, 2, 0, 0, 0])
+-        XCTAssertEqual([0, 1, 2, 5, 10, 11].map(edit.after), [2, 2, 10, 10, 11, 11])
+-        let words = LoomTextEdit("one two, три")
+-        XCTAssertEqual(words.word(from: 12, forward: false), 9)
+-        XCTAssertEqual(words.word(from: 9, forward: false), 4)
+-        XCTAssertEqual(words.word(from: 3, forward: true), 7)
+-    }
+-
+-    func testARunOfEmojiIsAWordOfItsOwn() {
+-        let mixed = "ab 👍🏽\(family)🇷🇺, cd ❤️"
+-        for (text, start, forward, end) in [("qqab 😀😀", 7, false, 5), ("qqab 😀😀", 5, false, 0), ("😀😀", 2, false, 0), ("cd😀", 3, false, 2), ("one, two", 3, true, 8),
+-                                            (mixed, 3, true, 6), (mixed, 6, true, 10), (mixed, 12, false, 11), (mixed, 8, false, 3)] {
+-            let edit = LoomTextEdit(text)
+-            XCTAssertEqual(edit.word(from: edit.offset(character: start), forward: forward), edit.offset(character: end), "\(text) from \(start)")
+-        }
+-        XCTAssertFalse(["a", "7", "#", ",", " ", "\u{301}", "©"].map(Character.init).contains(where: LoomTextEdit.isEmoji))
+-        XCTAssertTrue(["😀", "👍🏽", "🇷🇺", "❤️", family].map(Character.init).allSatisfy(LoomTextEdit.isEmoji))
+-    }
+-
+-    func testOneBackspaceErasesASignOfASyllableAndAWholeEmoji() {
+-        let kept: KeyValuePairs = [
+-            "\u{928}\u{92E}\u{938}\u{94D}\u{924}\u{947}": 5, "\u{915}\u{94D}\u{200D}\u{937}": 3, "\u{915}\u{94D}\u{200D}": 1, "\u{995}\u{9CD}\u{9B7}\u{9BF}": 3,
+-            "\u{BA8}\u{BBF}": 1, "\u{E17}\u{E35}\u{E48}": 2, "\u{1019}\u{103C}\u{1014}\u{103A}": 3, "\u{1781}\u{17D2}\u{1798}\u{17C2}": 3,
+-            "\u{645}\u{651}\u{64E}": 2, "\u{644}\u{627}": 1, "\u{645}\u{6CC}\u{200C}": 2, "\u{5E9}\u{5C1}\u{5B8}": 2, "\u{5D0}\u{301}": 0,
+-            "\u{1112}\u{1161}\u{11AB}": 0, "a\u{302}\u{301}": 0, "1\u{FE0F}\u{20E3}": 0, "\u{2764}\u{FE0F}": 0, "👍🏽": 0, "🇷🇺": 0, family: 0, "a\r\n": 1, "": 0,
+-        ]
+-        for (text, units) in kept {
+-            var edit = LoomTextEdit(text, multiline: true)
+-            _ = edit.replace(edit.erased(before: edit.caret)..<edit.caret, with: "", as: .deleting)
+-            XCTAssertEqual(edit.length, units, text)
+-        }
+-    }
+-
+-    private let letters = ["a", "👨‍👩‍👧", "🇩🇪", "🇫🇷", "\r\n", "\u{1100}\u{1161}\u{11A8}", "e\u{301}", "ש", "😀"]
+-
+-    func testEveryOffsetInALetterCountsTheLettersBeforeIt() {
+-        let edit = LoomTextEdit(letters.joined())
+-        var start = 0
+-        for (index, letter) in letters.enumerated() {
+-            let end = start + letter.utf16.count
+-            for offset in start..<end {
+-                XCTAssertEqual(edit.characters(before: offset), index, "\(letter) \(offset)")
+-                XCTAssertEqual(edit.character(at: offset), start, "\(letter) \(offset)")
+-            }
+-            start = end
+-        }
+-        XCTAssertEqual([start, start + 5].map(edit.characters(before:)), [letters.count, letters.count])
+-        XCTAssertEqual([start, start + 5].map(edit.character(at:)), [start, start])
+-    }
+-
+-    func testStepsFromEveryOffsetEndBetweenLetters() {
+-        let edit = LoomTextEdit(letters.joined())
+-        var start = 0, previous = 0
+-        for letter in letters {
+-            let end = start + letter.utf16.count
+-            for offset in start..<end {
+-                XCTAssertEqual(edit.after(offset), end, "\(letter) \(offset)")
+-                XCTAssertEqual(edit.before(offset), edit.snapped(offset) == start ? previous : start, "\(letter) \(offset)")
+-            }
+-            (previous, start) = (start, end)
+-        }
+-        XCTAssertEqual([start, start + 5].map(edit.after), [start, start])
+-        XCTAssertEqual([start, start + 5].map(edit.before), [previous, previous])
+-    }
+-
+-    func testWordMovementFromInsideACombiningCharacter() {
+-        var shortWord = LoomTextEdit("one \u{301}")
+-        shortWord.place(4)
+-        shortWord.replace(with: "e")
+-        XCTAssertEqual(shortWord.caret, 5)
+-        XCTAssertEqual(shortWord.word(from: shortWord.caret, forward: false), 4)
+-        XCTAssertEqual(shortWord.word(from: shortWord.caret, forward: true), 6)
+-        shortWord.place(4)
+-        XCTAssertEqual(shortWord.word(from: shortWord.caret, forward: false), 0)
+-
+-        var longerWord = LoomTextEdit("one cafe\u{301}teria")
+-        longerWord.place(8)
+-        XCTAssertEqual(longerWord.caret, 8)
+-        XCTAssertEqual(longerWord.word(from: longerWord.caret, forward: false), 4)
+-        XCTAssertEqual(longerWord.word(from: longerWord.caret, forward: true), 14)
+-    }
+-
+-    func testWordAtOffsetHoldsTheCharacterAfterIt() {
+-        let words = LoomTextEdit("one two, три")
+-        XCTAssertEqual([0, 2, 3, 4, 6, 7, 9, 11].map(words.word(at:)), [0..<3, 0..<3, 3..<4, 4..<7, 4..<7, 7..<8, 9..<12, 9..<12])
+-        XCTAssertEqual([12, 99].map(words.word(at:)), [9..<12, 9..<12])
+-        XCTAssertEqual(LoomTextEdit("a   b").word(at: 2), 1..<4)
+-        XCTAssertEqual(LoomTextEdit("a ... b").word(at: 3), 2..<5)
+-        XCTAssertEqual(LoomTextEdit("").word(at: 0), 0..<0)
+-    }
+-
+-    func testWordAtOffsetStaysOnItsLineAndKeepsCharactersWhole() {
+-        let lines = LoomTextEdit("one\ntwo\n\n")
+-        XCTAssertEqual([3, 4, 7, 8, 9].map(lines.word(at:)), [0..<3, 4..<7, 4..<7, 8..<8, 9..<9])
+-        XCTAssertEqual(LoomTextEdit("\none").word(at: 0), 0..<0)
+-        XCTAssertEqual(LoomTextEdit("go \(family) e\u{301}t").word(at: 12), 12..<15)
+-        XCTAssertEqual(LoomTextEdit("go \(family)").word(at: 3), 3..<11)
+-    }
+-
+-    func testCombiningMarkCommittedAfterItsBase() {
+-        var edit = LoomTextEdit("e")
+-        edit.replace(with: "\u{301}")
+-        XCTAssertEqual(Array(edit.text.unicodeScalars).count, 2)
+-        XCTAssertEqual(edit.text.count, 1)
+-        XCTAssertEqual(edit.selection, 2..<2)
+-        edit.replace(with: "x")
+-        XCTAssertEqual(edit.text, "e\u{301}x")
+-    }
+-
+-    func testDroppedTextIsOneUndoStep() {
+-        for (offset, copied, text, selection) in [(8, false, "two one three", 4..<8), (13, false, "two threeone ", 9..<13), (4, false, "one two three", 0..<4),
+-                                                  (8, true, "one two one three", 8..<12), (0, true, "one one two three", 0..<4)] {
+-            var edit = LoomTextEdit("one two three")
+-            edit.select(0..<4)
+-            XCTAssertTrue(edit.drop("one ", at: offset, moving: copied ? nil : 0..<4))
+-            XCTAssertEqual(edit.text, text)
+-            XCTAssertEqual(edit.selection, selection, text)
+-            guard text != "one two three" else {
+-                XCTAssertEqual(edit.undoDepth, 0)
+-                continue
+-            }
+-            XCTAssertEqual(edit.undoDepth, 1)
+-            edit.revert()
+-            XCTAssertEqual(edit.text, "one two three")
+-            XCTAssertEqual(edit.selection, 0..<4)
+-        }
+-    }
+-
+-    func testAPatternOfLatinDigitsTakesTheDigitsOfEveryScript() {
+-        var edit = LoomTextEdit("1")
+-        edit.allow = "[0-9.,]"
+-        XCTAssertTrue(edit.replace(with: "۲۳"))
+-        XCTAssertFalse(edit.replace(with: "٫"))
+-        XCTAssertTrue(edit.replace(with: ",٤"))
+-        XCTAssertFalse(edit.replace(with: "۵x"))
+-        XCTAssertEqual(edit.text, "123,4")
+-        XCTAssertEqual(edit.selection, 5..<5)
+-        edit.allow = ""
+-        XCTAssertTrue(edit.replace(with: "۵"))
+-        XCTAssertEqual(edit.text, "123,4۵")
+-    }
+-
+-    func testDroppedTextNeverSplitsALetterAndIsNeverLost() {
+-        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", text = "ab\(family)שלום", length = text.utf16.count
+-        for offset in 0...length {
+-            var edit = LoomTextEdit(text)
+-            XCTAssertTrue(edit.drop("x", at: offset))
+-            XCTAssertTrue(edit.text.contains(family), "\(offset)")
+-            XCTAssertEqual(edit.length, length + 1)
+-            var full = LoomTextEdit(text, limit: text.count)
+-            XCTAssertTrue(full.drop("ab", at: offset, moving: 0..<2))
+-            XCTAssertEqual(full.length, length)
+-            XCTAssertFalse(full.drop("x", at: offset))
+-            XCTAssertEqual(full.length, length)
+-        }
+-        var digits = LoomTextEdit("12")
+-        digits.allow = "[0-9]"
+-        XCTAssertFalse(digits.drop("x", at: 1))
+-        XCTAssertEqual(digits, { var edit = LoomTextEdit("12"); edit.allow = "[0-9]"; return edit }())
+-        var line = LoomTextEdit("ab")
+-        XCTAssertTrue(line.drop("x\ny", at: 1))
+-        XCTAssertEqual(line.text, "ax yb")
+-        line.mark(with: "に")
+-        XCTAssertFalse(line.drop("x", at: 0))
+-    }
+-
+-    func testADropIntoAFieldWithLittleRoomCutsTheDroppedText() {
+-        var edit = LoomTextEdit("abc def", limit: 9)
+-        XCTAssertTrue(edit.drop("two ", at: 4))
+-        XCTAssertEqual(edit.text, "abc twdef")
+-        XCTAssertEqual(edit.selected, "tw")
+-        edit.revert()
+-        XCTAssertEqual(edit.text, "abc def")
+-    }
+-
+-    func testPreeditThenCommitIsOneUndoStep() {
+-        var edit = LoomTextEdit("ab")
+-        edit.place(1)
+-        edit.mark(with: "に", selected: 1..<1)
+-        edit.mark(with: "にほん", selected: 3..<3)
+-        XCTAssertEqual(edit.text, "aにほんb")
+-        XCTAssertEqual(edit.marked, 1..<4)
+-        edit.mark(with: "日本", selected: 0..<2)
+-        XCTAssertEqual(edit.selection, 1..<3)
+-        edit.replace(with: "日本")
+-        XCTAssertEqual(edit.text, "a日本b")
+-        XCTAssertNil(edit.marked)
+-        XCTAssertEqual(edit.selection, 3..<3)
+-        XCTAssertEqual(edit.undoDepth, 1)
+-        edit.revert()
+-        XCTAssertEqual(edit.text, "ab")
+-        XCTAssertEqual(edit.selection, 1..<1)
+-    }
+-
+-    func testCancelRestoresTextWithoutUndoStep() {
+-        for cancel in [{ $0.cancel() }, { $0.mark(with: "") }, { $0.replace(with: "") }, { $0.replace($0.marked, with: "") }] as [(inout LoomTextEdit) -> Void] {
+-            var edit = LoomTextEdit("ab")
+-            edit.place(1)
+-            edit.mark(with: "かんじ")
+-            cancel(&edit)
+-            XCTAssertEqual(edit.text, "ab")
+-            XCTAssertNil(edit.marked)
+-            XCTAssertEqual(edit.selection, 1..<1)
+-            XCTAssertEqual(edit.undoDepth, 0)
+-        }
+-    }
+-
+-    func testCompositionOverSelection() {
+-        var edit = LoomTextEdit("hello world")
+-        edit.select(0..<5, reversed: true)
+-        edit.mark(with: "さ")
+-        XCTAssertEqual(edit.text, "さ world")
+-        edit.cancel()
+-        XCTAssertEqual(edit.text, " world")
+-        edit.revert()
+-        XCTAssertEqual(edit.text, "hello world")
+-        XCTAssertEqual(edit.selection, 0..<5)
+-        XCTAssertEqual(edit.caret, 0)
+-    }
+-
+-    func testUndoDuringCompositionDropsIt() {
+-        var edit = LoomTextEdit()
+-        edit.replace(with: "a")
+-        edit.mark(with: "に")
+-        edit.revert()
+-        XCTAssertEqual(edit.text, "a")
+-        XCTAssertNil(edit.marked)
+-        edit.revert()
+-        XCTAssertEqual(edit.text, "")
+-    }
+-
+-    func testBlurKeepsMarkedText() {
+-        var edit = LoomTextEdit("a")
+-        edit.mark(with: "にほ", selected: 1..<1)
+-        edit.unmark()
+-        XCTAssertEqual(edit.text, "aにほ")
+-        XCTAssertNil(edit.marked)
+-        XCTAssertEqual(edit.selection, 2..<2)
+-        XCTAssertEqual(edit.undoDepth, 1)
+-        edit.unmark()
+-        XCTAssertEqual(edit.undoDepth, 1)
+-    }
+-
+-    func testReplacementAroundMarkedText() {
+-        var edit = LoomTextEdit("one two")
+-        edit.place(4)
+-        edit.mark(with: "に")
+-        edit.replace(0..<4, with: "")
+-        XCTAssertEqual(edit.text, "にtwo")
+-        XCTAssertEqual(edit.marked, 0..<1)
+-        XCTAssertEqual(edit.selection, 1..<1)
+-        edit.replace(1..<4, with: "")
+-        XCTAssertEqual(edit.marked, 0..<1)
+-        XCTAssertEqual(edit.selection, 1..<1)
+-        edit.replace(with: "二")
+-        XCTAssertEqual(edit.text, "二")
+-        XCTAssertEqual(edit.undoDepth, 1)
+-        edit.revert()
+-        XCTAssertEqual(edit.text, "one two")
+-    }
+-
+-    func testReplacementRange() {
+-        var edit = LoomTextEdit("teh cat")
+-        edit.replace(0..<3, with: "the")
+-        XCTAssertEqual(edit.text, "the cat")
+-        XCTAssertEqual(edit.selection, 3..<3)
+-        edit.place(7)
+-        edit.replace(0..<4, with: "")
+-        XCTAssertEqual(edit.text, "cat")
+-        XCTAssertEqual(edit.selection, 3..<3)
+-        edit.compose(0..<3)
+-        edit.mark(with: "cab")
+-        edit.replace(with: "cab")
+-        XCTAssertEqual(edit.text, "cab")
+-        edit.replace(-5..<90, with: "")
+-        XCTAssertEqual(edit.text, "")
+-    }
+-
+-    func testLimitAppliesToCommittedText() {
+-        var edit = LoomTextEdit("ab", limit: 3)
+-        edit.mark(with: "にほん")
+-        XCTAssertEqual(edit.text, "abにほん")
+-        edit.replace(with: "日本")
+-        XCTAssertEqual(edit.text, "ab日")
+-        edit.replace(with: "x")
+-        XCTAssertEqual(edit.text, "ab日")
+-        XCTAssertEqual(edit.undoDepth, 1)
+-        edit.replace(with: "\u{301}")
+-        XCTAssertEqual(edit.text.count, 3)
+-        XCTAssertEqual(edit.length, 4)
+-        edit.revert()
+-        edit.revert()
+-        edit.mark(with: "にほん")
+-        edit.unmark()
+-        XCTAssertEqual(edit.text, "abに")
+-        XCTAssertEqual(edit.selection, 3..<3)
+-    }
+-
+-    func testLineBreaksAndControls() {
+-        var single = LoomTextEdit()
+-        single.replace(with: "a\r\nb\u{0}\u{8}c\n")
+-        XCTAssertEqual(single.text, "abc")
+-        var several = LoomTextEdit(multiline: true)
+-        several.replace(with: "a\r\nb\rc\n\u{7f}\t")
+-        XCTAssertEqual(several.text, "a\nb\nc\n\t")
+-    }
+-
+-    func testFilteredPastePreservesSelectionAndRedo() {
+-        var edit = LoomTextEdit("hello world")
+-        edit.replace(with: "!")
+-        edit.revert()
+-        edit.select(6..<11, reversed: true)
+-
+-        edit.replace(with: "\r\n")
+-
+-        XCTAssertEqual(edit.text, "hello world")
+-        XCTAssertEqual(edit.anchor, 11)
+-        XCTAssertEqual(edit.caret, 6)
+-        XCTAssertEqual(edit.undoDepth, 0)
+-        edit.redo()
+-        XCTAssertEqual(edit.text, "hello world!")
+-    }
+-
+-    func testPastingOnlyLineBreaksPreservesSelectionAndRedo() {
+-        var edit = LoomTextEdit("hello world")
+-        edit.replace(with: "!")
+-        edit.revert()
+-        edit.select(6..<11)
+-        let before = edit
+-
+-        for breaks in ["\n", "\r\n\r\n", "\u{85}", "\u{2028}"] {
+-            edit.replace(with: edit.pasted(breaks))
+-            XCTAssertEqual(edit, before)
+-        }
+-
+-        edit.multiline = true
+-        edit.replace(with: edit.pasted("\r\n"))
+-        XCTAssertEqual(edit.text, "hello \n")
+-    }
+-
+-    func testFilteredMarkPreservesPreeditButEmptyMarkClearsIt() {
+-        var edit = LoomTextEdit("abc")
+-        edit.compose(1..<2)
+-        let before = edit
+-
+-        edit.mark(with: "\r\n")
+-        XCTAssertEqual(edit, before)
+-
+-        edit.mark(with: "")
+-        XCTAssertEqual(edit.text, "ac")
+-        XCTAssertNil(edit.marked)
+-        XCTAssertEqual(edit.selection, 1..<1)
+-        XCTAssertEqual(edit.undoDepth, 1)
+-        edit.revert()
+-        XCTAssertEqual(edit.text, "abc")
+-    }
+-
+-    func testUnicodeLineBreaksAreNormalizedInBothFieldModes() {
+-        var single = LoomTextEdit()
+-        single.replace(with: "a\u{85}b\u{2028}c\u{2029}d")
+-        XCTAssertEqual(single.text, "abcd")
+-        XCTAssertEqual(single.caret, 4)
+-        XCTAssertEqual(single.selection, 4..<4)
+-        XCTAssertNil(single.marked)
+-
+-        var several = LoomTextEdit(multiline: true)
+-        several.replace(with: "a\u{85}b\u{2028}c\u{2029}d")
+-        XCTAssertEqual(several.text, "a\nb\nc\nd")
+-        XCTAssertEqual(several.caret, 7)
+-
+-        several.replace(with: "\r\u{85}\n\u{2028}\u{2029}")
+-        XCTAssertEqual(several.text, "a\nb\nc\nd\n\n\n\n\n")
+-
+-        var composing = LoomTextEdit()
+-        composing.mark(with: "p\u{2028}q\u{85}r")
+-        XCTAssertEqual(composing.text, "pqr")
+-        XCTAssertEqual(composing.marked, 0..<3)
+-        composing.replace(with: "p\u{85}q")
+-        XCTAssertEqual(composing.text, "pq")
+-        XCTAssertNil(composing.marked)
+-        XCTAssertEqual(composing.selection, 2..<2)
+-
+-        var markedMultiline = LoomTextEdit(multiline: true)
+-        markedMultiline.mark(with: "x\u{2029}y")
+-        XCTAssertEqual(markedMultiline.text, "x\ny")
+-        XCTAssertEqual(markedMultiline.marked, 0..<3)
+-    }
+-
+-    func testExternalChangeEndsComposition() {
+-        var edit = LoomTextEdit("a😀")
+-        edit.mark(with: "に")
+-        edit.reset("b")
+-        XCTAssertNil(edit.marked)
+-        XCTAssertEqual(edit.selection, 1..<1)
+-        edit.revert()
+-        XCTAssertEqual(edit.text, "b")
+-    }
+-
+     func testEveryRandomEditKeepsRangesValid() {
+         var random = SystemRandomNumberGenerator()
+         let pieces = ["", "a", "é", "e\u{301}", "\u{301}", "に", "日本語", "😀", family, "🇯🇵", "\n", "\u{200d}"]
+@@ -506,139 +25,4 @@ final class LoomTextEditTests: XCTestCase {
+             }
+         }
+     }
+-
+-    func testDeletionAroundTheSelectionTrimsMarkedText() {
+-        var edit = LoomTextEdit("ab")
+-        edit.mark(with: "にほん")
+-        edit.place(3)
+-        edit.delete([1..<3, 3..<4])
+-        XCTAssertEqual(edit.text, "aん")
+-        XCTAssertEqual(edit.marked, 1..<2)
+-        XCTAssertEqual(edit.selection, 1..<1)
+-        edit.delete([0..<2])
+-        XCTAssertNil(edit.marked)
+-        XCTAssertEqual(edit.undoDepth, 1)
+-        edit.revert()
+-        XCTAssertEqual(edit.text, "ab")
+-    }
+-
+-    func testFieldEditorSharesUndoAndKeepsCombiningMarksApart() {
+-        var field = LoomFieldEditor(text: "xb", sessionID: 1)
+-        _ = field.setSelection(utf16Start: 1, utf16End: 1, session: 1)
+-        _ = field.commitText("e", newCursorPosition: 1, session: 1)
+-        _ = field.commitText("\u{301}", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "xe\u{301}b")
+-        XCTAssertEqual(field.utf16Selection, LoomUTF16Range(start: 3, end: 3))
+-        _ = field.setComposingText("に", newCursorPosition: 1, session: 1)
+-        _ = field.setComposingText("にほん", newCursorPosition: 1, session: 1)
+-        _ = field.commitText("日本", newCursorPosition: 1, session: 1)
+-        XCTAssertEqual(field.text, "xe\u{301}日本b")
+-        XCTAssertTrue(field.revert().committed)
+-        XCTAssertEqual(field.text, "xe\u{301}b")
+-        XCTAssertEqual(field.utf16Selection, LoomUTF16Range(start: 3, end: 3))
+-    }
+-
+-    func testReplacingAPartOfTheDraftKeepsTheLimitAndTheFilter() {
+-        var limited = LoomTextEdit("12", limit: 3)
+-        limited.mark(with: "abcd")
+-        XCTAssertTrue(limited.replace(2..<3, with: "x"))
+-        XCTAssertNil(limited.marked)
+-        XCTAssertEqual(limited.text, "12x")
+-
+-        var digits = LoomTextEdit("")
+-        digits.allow = "[0-9]"
+-        digits.mark(with: "ab")
+-        XCTAssertTrue(digits.replace(0..<1, with: "1"))
+-        XCTAssertNil(digits.marked)
+-        XCTAssertEqual(digits.text, "1")
+-
+-        var ended = LoomTextEdit("")
+-        ended.allow = "[0-9]"
+-        ended.mark(with: "ab")
+-        XCTAssertTrue(ended.replace(2..<2, with: ""))
+-        XCTAssertNil(ended.marked)
+-        XCTAssertEqual(ended.text, "")
+-
+-        var whole = LoomTextEdit("12", limit: 4)
+-        whole.mark(with: "abcd")
+-        XCTAssertTrue(whole.replace(with: "xy"))
+-        XCTAssertEqual(whole.text, "12xy")
+-    }
+-
+-    func testWordsKeepTheirUnderscoresApostrophesAndPoints() {
+-        let edit = LoomTextEdit("user_name don't 3.14 well-known a.b")
+-        XCTAssertEqual([0, 4, 13, 17, 23, 25, 27, 33].map(edit.word(at:)), [0..<9, 0..<9, 10..<15, 16..<20, 21..<25, 25..<26, 26..<31, 32..<35])
+-        func stops(from start: Int, forward: Bool) -> [Int] {
+-            var found: [Int] = [], at = start
+-            while true {
+-                let next = edit.word(from: at, forward: forward)
+-                if next == at { return found }
+-                found.append(next)
+-                at = next
+-            }
+-        }
+-        XCTAssertEqual(stops(from: 0, forward: true), [9, 15, 20, 25, 31, 35])
+-        XCTAssertEqual(stops(from: 35, forward: false), [32, 26, 21, 16, 10, 0])
+-    }
+-
+-    func testAMarkThatDoesNotJoinAWordEndsIt() {
+-        XCTAssertEqual(LoomTextEdit("don\u{2019}t").word(at: 1), 0..<5)
+-        XCTAssertEqual(LoomTextEdit("1,234").word(at: 0), 0..<5)
+-        XCTAssertEqual(LoomTextEdit("1;2").word(at: 0), 0..<3)
+-        XCTAssertEqual(LoomTextEdit("a,b").word(at: 0), 0..<1)
+-        XCTAssertEqual(LoomTextEdit("a.1").word(at: 0), 0..<1)
+-        XCTAssertEqual(LoomTextEdit("end. Next").word(at: 0), 0..<3)
+-        XCTAssertEqual(LoomTextEdit("'quoted'").word(at: 3), 1..<7)
+-        XCTAssertEqual(LoomTextEdit("x..y").word(at: 0), 0..<1)
+-        for word in ["צה\"ל", "צה\u{5F4}ל", "ג'ירפה", "רח'", "רח\u{5F3}", "\u{661}\u{662}\u{66B}\u{663}", "\u{661}\u{66C}\u{662}\u{663}\u{664}", "co\u{AD}operate", "col\u{B7}legi"] {
+-            let edit = LoomTextEdit("\(word) x"), length = word.utf16.count
+-            XCTAssertEqual((0..<length).map(edit.word(at:)), Array(repeating: 0..<length, count: length), word)
+-            XCTAssertEqual(edit.word(from: 0, forward: true), length, word)
+-            XCTAssertEqual(edit.word(from: length, forward: false), 0, word)
+-        }
+-        XCTAssertEqual(LoomTextEdit("a\"b").word(at: 0), 0..<1)
+-        XCTAssertEqual(LoomTextEdit("\"של\"").word(at: 1), 1..<3)
+-        XCTAssertEqual(LoomTextEdit("a' b").word(at: 0), 0..<1)
+-        XCTAssertEqual(LoomTextEdit("\u{661}\u{66B} ").word(at: 0), 0..<1)
+-    }
+-
+-    func testARunOfTypingOrDeletingIsOneUndoStep() {
+-        func steps(_ change: (inout LoomTextEdit) -> Void) -> [String] {
+-            var edit = LoomTextEdit("one two"), texts: [String] = []
+-            change(&edit)
+-            while edit.revertible {
+-                edit.revert()
+-                texts.append(edit.text)
+-            }
+-            return texts
+-        }
+-        func type(_ text: String, _ edit: inout LoomTextEdit) { for letter in text { edit.replace(with: String(letter), as: .typing) } }
+-        func erase(_ count: Int, _ edit: inout LoomTextEdit) { for _ in 0..<count { edit.replace(edit.before(edit.caret)..<edit.caret, with: "", as: .deleting) } }
+-        XCTAssertEqual(steps { type(" three", &$0) }, ["one two"])
+-        XCTAssertEqual(steps { $0.replace(with: "a"); $0.replace(with: "b") }, ["one twoa", "one two"])
+-        XCTAssertEqual(steps { type("ab", &$0); $0.place($0.caret); type("c", &$0) }, ["one twoab", "one two"])
+-        XCTAssertEqual(steps { type("ab", &$0); $0.select($0.caret..<$0.caret); type("c", &$0) }, ["one twoab", "one two"])
+-        XCTAssertEqual(steps { type("ab", &$0); $0.replace(0..<0, with: "c", as: .typing) }, ["one twoab", "one two"])
+-        XCTAssertEqual(steps { type("ab", &$0); $0.replace($0.caret - 1..<$0.caret, with: "c", as: .typing); type("d", &$0) }, ["one twoab", "one two"])
+-        XCTAssertEqual(steps { type("ab", &$0); $0.replace(with: "c"); type("d", &$0) }, ["one twoabc", "one twoab", "one two"])
+-        XCTAssertEqual(steps { type("ab", &$0); erase(3, &$0); type("c", &$0) }, ["one tw", "one twoab", "one two"])
+-        XCTAssertEqual(steps { $0.place(3); erase(2, &$0); $0.replace(1..<3, with: "", as: .deleting) }, ["one two"])
+-        XCTAssertEqual(steps { type("ab", &$0); $0.mark(with: "c"); $0.replace(with: "d"); type("e", &$0) }, ["one twoabd", "one twoab", "one two"])
+-        XCTAssertEqual(steps { type("ab", &$0); $0.revert(); $0.redo(); type("c", &$0) }, ["one twoab", "one two"])
+-        XCTAssertEqual(steps { type("ab", &$0); $0.reset("one twoab!"); $0.replace(9..<9, with: "c", as: .typing) }, ["one twoab!"])
+-        var editor = LoomFieldEditor(text: "one")
+-        type("a", &editor.edit)
+-        editor.beginBatchEdit()
+-        type("b", &editor.edit)
+-        editor.endBatchEdit()
+-        type("c", &editor.edit)
+-        XCTAssertEqual(steps { $0 = editor.edit }, ["oneab", "onea", "one"])
+-        editor = LoomFieldEditor(text: "one")
+-        type("a", &editor.edit)
+-        editor.beginBatchEdit()
+-        editor.edit.replace(3..<4, with: "b")
+-        editor.endBatchEdit()
+-        type("c", &editor.edit)
+-        XCTAssertEqual(steps { $0 = editor.edit }, ["oneb", "onea", "one"])
+-    }
+ }
+diff --git a/rust/runtime/src/controls/field_model_tests.rs b/rust/runtime/src/controls/field_model_tests.rs
+index 0646eef10..4f645da60 100644
+--- a/rust/runtime/src/controls/field_model_tests.rs
++++ b/rust/runtime/src/controls/field_model_tests.rs
+@@ -97,10 +97,12 @@ fn utf16_round_trip_and_boundaries() {
+             .unwrap(),
+         5
+     );
++    let below = editor.span(&FixtureCharacters, -100, -100).unwrap();
++    assert_eq!(below, 0..0);
+     assert_eq!(
+         editor
+             .edit
+-            .character_for_utf16(&FixtureCharacters, (-100_i64).max(0) as usize, false)
++            .character_for_utf16(&FixtureCharacters, below.start, false)
+             .unwrap(),
+         0
+     );
+diff --git a/rust/runtime/src/controls/text_edit_tests.rs b/rust/runtime/src/controls/text_edit_tests.rs
+index 4bc056fa1..b3f6bb45c 100644
+--- a/rust/runtime/src/controls/text_edit_tests.rs
++++ b/rust/runtime/src/controls/text_edit_tests.rs
+@@ -157,8 +157,21 @@ fn replacement_range() {
+     edit.mark("cab", None);
+     replace(&mut edit, None, "cab");
+     assert_eq!(edit.text(), "cab");
++    let mut field = FieldEditor::new("", false, 0, 0);
++    field.edit = edit.clone();
+     replace(&mut edit, Some(0..90), "");
+     assert_eq!(edit.text(), "");
++    apply(
++        &mut field,
++        None,
++        Replace {
++            start: -5,
++            end: 90,
++            text: "",
++            cursor: 1,
++        },
++    );
++    assert_eq!(field.edit.text(), "");
+ }
+ #[test]
+ fn limit_applies_to_committed_text() {
+@@ -336,7 +349,8 @@ fn offsets_convert_between_units() {
+ 
+ #[test]
+ fn offsets_never_split_scalars() {
+-    let e = text("a😀b");
++    let mut field = FieldEditor::new("a😀b", false, 0, 0);
++    let e = &field.edit;
+     assert_eq!(
+         [-1_i64, 0, 1, 2, 3, 4, 5].map(|i| e.snapped(i.max(0) as usize)),
+         [0, 0, 1, 1, 3, 4, 4]
+@@ -345,6 +359,8 @@ fn offsets_never_split_scalars() {
+     for (range, expected) in [(2..3, "😀"), (2..2, ""), (3..900, "b")] {
+         assert_eq!(&e.text()[e.bytes(range)], expected);
+     }
++    apply(&mut field, None, Select { start: -1, end: -1 });
++    assert_eq!(field.edit.selection(), 0..0);
+ }
+ 
+ fn words(s: &str) -> WordMap {
+@@ -371,6 +387,16 @@ fn movement_keeps_characters_whole() {
+     assert_eq!(m.move_word(3, true), 7);
+ }
+ 
++#[test]
++fn word_steps_cross_the_whole_emoji_run() {
++    let edit = text("ab 👍🏽👨‍👩‍👧🇷🇺, cd ❤️");
++    let map = words(edit.text());
++    let offset = |index| edit.utf16_for_character(&FixtureCharacters, index).unwrap();
++    for (from, forward, to) in [(3, true, 6), (6, true, 10), (12, false, 11), (8, false, 3)] {
++        assert_eq!(map.move_word(offset(from), forward), offset(to), "from {from}");
++    }
++}
++
+ const LETTERS: [&str; 9] = [
+     "a",
+     FAMILY,
