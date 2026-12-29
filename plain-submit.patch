@@ -1,0 +1,426 @@
+diff --git a/Sources/LoomUI/Renderer/DesktopStage.swift b/Sources/LoomUI/Renderer/DesktopStage.swift
+index 2e4b97e9c..2ccb22bc1 100644
+--- a/Sources/LoomUI/Renderer/DesktopStage.swift
++++ b/Sources/LoomUI/Renderer/DesktopStage.swift
+@@ -1584,7 +1584,7 @@ public final class DesktopStage: LoomWindowSystem {
+     func follow(active: Bool) {
+         defer { isActive = active }
+         if active, let presenter = LoomPresentedWindow.presenter, !isActive || !presenter.hasKeyWindow { presenter.becameKey(window) }
+-        if !active, isActive { screen.fieldWithKeyboard?.markedKeys.removeAll() }
++        if !active, isActive { screen.top.markedKeys.removeAll() }
+         if active, !isActive, let pane = window.focusTarget as? PlacedPane, pane.isReachable { pane.takeFocus(step: 0) }
+     }
+ 
+@@ -2513,7 +2513,7 @@ extension Screen {
+ 
+     var fieldWithKeyboard: Field? { painter.field ?? keyboardChild?.fieldWithKeyboard }
+ 
+-    public func releaseFieldKey(_ name: String) { fieldWithKeyboard?.markedKeys.remove(name) }
++    public func releaseFieldKey(_ name: String) { top.markedKeys[name] = nil }
+ 
+     func releaseKeyboard() {
+         unfocus()
+diff --git a/Sources/LoomUI/Renderer/Field.swift b/Sources/LoomUI/Renderer/Field.swift
+index 92f9c838b..e14ab6bb9 100644
+--- a/Sources/LoomUI/Renderer/Field.swift
++++ b/Sources/LoomUI/Renderer/Field.swift
+@@ -100,7 +100,6 @@ public final class Field {
+     }
+     private(set) var spot: FieldSpot?
+     var token: UInt32?
+-    var markedKeys: Set<String> = []
+     private(set) var synced: String
+     var shift = 0.0
+     var scroll = 0.0
+@@ -172,12 +171,6 @@ public final class Field {
+         set { editor.edit = newValue }
+     }
+ 
+-    func keepsKey(_ name: String, modifiers: UInt32) -> Bool {
+-        if edit.marked != nil { markedKeys.insert(name) }
+-        else if modifiers & 32 == 0 { markedKeys.remove(name) }
+-        return markedKeys.contains(name)
+-    }
+-
+     private var hidesWords: Bool { element?.style.secure == true }
+ 
+     func unit(_ clicks: Int, at offset: Int) -> Range<Int> {
+diff --git a/Sources/LoomUI/Renderer/RustKeys.swift b/Sources/LoomUI/Renderer/RustKeys.swift
+index 8574aa49c..240570205 100644
+--- a/Sources/LoomUI/Renderer/RustKeys.swift
++++ b/Sources/LoomUI/Renderer/RustKeys.swift
+@@ -158,7 +158,8 @@ extension Screen {
+ 
+     func rustKey(_ name: String, modifiers: UInt32, window: (() -> Bool)?) {
+         let composing = Self.rustTypist === self && Self.composesInRust
+-        if !composing, !takesFocusedKey(name), window?() == true { return }
++        let held = Self.rustTypist === self && top.keepsKey(name, modifiers: modifiers, session: Self.rustField.shown.session, marked: composing)
++        if !held, !takesFocusedKey(name), window?() == true { return }
+         let flags = [(1, 17), (2, 18), (4, 19), (16, 20)].reduce(UInt32(0)) { modifiers & $1.0 != 0 ? $0 | 1 << $1.1 : $0 }
+         if name == "tab" {
+             if Self.rustTypist === self, Self.typesCode, sendRust([[.int(11), .string(name), .null, .int(Int(flags))]]) { return }
+@@ -169,8 +170,8 @@ extension Screen {
+             return _ = sendRust([[.int(15)]], followsTab: true)
+         }
+         if Self.rustTypist === self, Self.rustField.identity != nil {
+-            let before = rustSelection
+-            sendRust([[.int(11), .string(name), name.count == 1 ? .string(name) : .null, .int(Int(flags))]])
++            let before = rustSelection, hostBusy = name == "enter" && hosting.map { $0.parent.isBusy($0.element) } == true
++            sendRust([[.int(11), .string(name), name.count == 1 ? .string(name) : .null, .int(Int(flags) | (hostBusy ? 1 << 31 : 0))]])
+             return offerRustSelection(unless: before)
+         }
+         if !takesFocusedKey(name) { return page(name, back: modifiers & 1 != 0, repeats: modifiers & 32 != 0) }
+diff --git a/Sources/LoomUI/Renderer/Screen.swift b/Sources/LoomUI/Renderer/Screen.swift
+index d2b68482c..ae58f42fd 100644
+--- a/Sources/LoomUI/Renderer/Screen.swift
++++ b/Sources/LoomUI/Renderer/Screen.swift
+@@ -4214,6 +4214,12 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         return routesKeys && runtime.handle("key", [.string(name), Self.modifiers(modifiers), .bool(modifiers & 32 != 0)], directInput: modifiers & 32 == 0) && !passed
+     }
+ 
++    var markedKeys: [String: UInt32] = [:]
++    func keepsKey(_ name: String, modifiers: UInt32, session: UInt32, marked: Bool) -> Bool {
++        if marked || modifiers & 32 == 0 { markedKeys[name] = marked ? session : nil }
++        return markedKeys[name] == session
++    }
++
+     public func key(_ name: String, modifiers: UInt32, window: (() -> Bool)? = nil) {
+         guard allowsKeys else { return }
+         if runtime.pageSession == nil { wakeHostedPage() }
+@@ -4243,7 +4249,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         if asksRust, hostHasFocus || Self.rustTypist === self { return rustKey(name, modifiers: modifiers, window: window) }
+         #endif
+         func addsLine(_ e: Element?) -> Bool { name == "enter" && modifiers & 5 != 0 && !command && e.map(LoomFieldStep.takesLines) == true }
+-        if let field = painter.field, let e = field.element, !field.keepsKey(name, modifiers: modifiers) {
++        if let field = painter.field, let e = field.element, !top.keepsKey(name, modifiers: modifiers, session: field.session, marked: field.edit.marked != nil) {
+             if !addsLine(e), let key = FieldTexts.key(e), pressed?(key.name, name, field.edit.selection) == true { return }
+             if let taken = documentTakes(name, typedInto: e, modifiers: modifiers, window: window) {
+                 guard !taken, settleField(field) else { return }
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index d2d926bb9..9dcb463e9 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -187,6 +187,9 @@ fn field(live: &mut super::LivePage, question: &[Input<'_>]) -> Option<Vec<u8>>
+         return Some(w.0);
+     }
+     let host = TYPING.get()?;
++    if question.is_empty() {
++        live.page.follow_field_text(&Segmented { clusters: host.clusters, words: host.words }).ok()?;
++    }
+     let rows = (host.rows)(FieldRows { layout: live.page.snapshot().ok()?.layout, other: None });
+     let frame = |units, upstream| {
+         let Frame { x, y, width, height } = rows.frame(units, upstream);
+@@ -1727,6 +1730,205 @@ mod tests {
+         assert!(crate::free(id));
+     }
+ 
++    fn return_in_field(id: u64) -> Vec<u8> {
++        use Input::{Bool, Int, List, Null, Text};
++        let data = super::super::queries::query(id, &[Text("editing")]).unwrap();
++        let [lease, field] = [0, 12].map(|start| i64::from_le_bytes(data[start..start + 8].try_into().unwrap()));
++        let surface = [200, 100, 0, 1, 1, 0, 1, 1].map(Int);
++        let context = [Int(0), Int(0), Int(0), Bool(true), List(&[Int(id as i64), Int(field), Int(lease)])];
++        let event = [Int(11), Text("enter"), Null, Int(0)];
++        let packet = written(&[List(&surface), List(&[]), List(&context), List(&[List(&event)])]);
++        let answer = dispatch(id, Some(&[b"LPI1", &packet[..]].concat()));
++        assert_eq!(answer.state, crate::DONE);
++        let bytes = find::<Vec<u8>>(answer.id).unwrap().to_vec();
++        assert!(crate::free(answer.id));
++        bytes
++    }
++
++    #[test]
++    fn return_submits_the_focused_text_once_after_committing_the_ime() {
++        use Input::{Int, Text};
++        install_field_host();
++        let id = hosted(r#"
++            state note = "a"
++            state sent = ""
++            VStack(spacing: 0) {
++                TextField("First").frame(height: 40).onTap { sent = "wrong" }
++                TextField("Second", text: $note).limit(2).frame(height: 40)
++                    .onChange { sent = sent + "(" + note + ")" }
++                    .onTap { sent = sent + "[" + note + "]"; emit("submitted") }
++            }
++        "#);
++        let sent = || crate::with_page_snapshot(id, |s| s.session.values().text(s.session.state()[1]).unwrap().to_string()).unwrap();
++        let check = |expected: &str, selection: [usize; 2], marked: [usize; 2]| {
++            let response = super::super::queries::query(id, &[Text("editing")]).unwrap();
++            let mut rest = &response[20..];
++            assert_eq!(text(&mut rest), expected);
++            let [secure, anchor, caret, from, to] = [(); 5].map(|_| count(&mut rest));
++            assert_eq!((secure, [anchor, caret], [from, to]), (0, selection, marked));
++        };
++        let enter = || {
++            let reply = return_in_field(id);
++            assert_eq!(reply[4], 1, "no second slot write, submit report or window return");
++            let mut rest = &reply[5 + 4 + 8..];
++            for _ in 0..count(&mut rest) { let _slot = count(&mut rest); }
++            assert_eq!(count(&mut rest), 1);
++            assert_eq!(rest.split_off_first(), Some(&131), "direct emit");
++            assert_eq!(text(&mut rest), "submitted");
++            assert_eq!(count(&mut rest), 0);
++            assert_eq!(count(&mut rest), 5);
++            assert!(rest.is_empty());
++        };
++        let none = [u32::MAX as usize; 2];
++        type_field(id, Typed::Focus(Some(1), None));
++        type_field(id, Typed::Select([1, 1]));
++        let mark = type_field(id, Typed::Marked { text: "界!", start: 2, end: 2 });
++        assert_eq!(mark & (4 | 16 | 32), 0);
++        check("a界!", [3, 3], [1, 3]);
++        assert_eq!(sent(), "");
++        enter();
++        check("a界", [2, 2], none);
++        assert_eq!(sent(), "(a界)[a界]");
++        type_field(id, Typed::Select([2, 1]));
++        enter();
++        check("a界", [2, 1], none);
++        assert_eq!(sent(), "(a界)[a界][a界]");
++
++        let surface = [200, 100, 0, 1, 1, 0, 1, 1].map(Int);
++        let updates = [Input::List(&[Int(0), Int(0), Text("")])];
++        let packet = [Input::List(&surface), Input::List(&[]), Input::List(&updates), Input::List(&[])];
++        let bytes = [b"LPI1", &written(&packet)[..]].concat();
++        assert_eq!(crate::page::step(id, Some(&bytes), Output::Advance).state, crate::DONE);
++        check("", [0, 0], none);
++        type_field(id, Typed::Text("b"));
++        check("b", [1, 1], none);
++        assert_eq!(sent(), "(a界)[a界][a界](b)");
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn a_rewritten_binding_reports_the_next_insertion_point_before_the_next_key() {
++        use Input::Int;
++        install_field_host();
++        let id = hosted(r#"
++            state note = " ab12cd "
++            TextField("Hex", text: $note).frame(height: 40).onTap { note = "AB12CD" }
++        "#);
++        type_field(id, Typed::Focus(Some(0), None));
++        type_field(id, Typed::Select([3, 3]));
++        assert_eq!(return_in_field(id)[4], 1);
++        let check = |expected: &str, caret| {
++            let response = asked(id, &[Int(17)]);
++            let mut rest = &response[12..];
++            assert_eq!(text(&mut rest), expected);
++            assert_eq!([(); 3].map(|_| count(&mut rest)), [0, caret, caret]);
++            crate::with_page_snapshot(id, |s| {
++                assert_eq!(s.layout.active_field(0).unwrap().edit.caret(), caret);
++            }).unwrap();
++        };
++        check("AB12CD", 2);
++        type_field(id, Typed::Text("f"));
++        check("ABf12CD", 3);
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn return_submits_the_original_field_when_the_commit_removes_it() {
++        use Input::Text;
++        install_field_host();
++        let id = hosted(r#"
++            state note = ""
++            state sent = ""
++            VStack(spacing: 0) {
++                if note == "" {
++                    TextField("First", text: $note).limit(1).frame(height: 40).onTap { sent = note }
++                }
++                TextField("Next").frame(height: 40).onTap { sent = "wrong" }
++            }
++        "#);
++        type_field(id, Typed::Focus(Some(0), None));
++        type_field(id, Typed::Marked { text: "猫x", start: 2, end: 2 });
++        assert_eq!(return_in_field(id)[4] & (16 | 32), 0);
++        crate::with_page_snapshot(id, |s| {
++            assert_eq!(s.session.values().text(s.session.state()[1]).unwrap(), "猫");
++        }).unwrap();
++        assert!(super::super::queries::query(id, &[Text("editing")]).unwrap().is_empty());
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn a_busy_host_blocks_only_the_submission_and_not_the_edit() {
++        use Input::{Int, Null, Text};
++        install_field_host();
++        let host_busy = 1 << 31;
++        let id = hosted(r#"
++            state note = ""
++            state sent = ""
++            TextField("Note", text: $note).lineLimit(4).frame(height: 80)
++                .onTap { sent = sent + "[" + note + "]" }
++        "#);
++        let state = |index: usize| crate::with_page_snapshot(id, |s| s.session.values().text(s.session.state()[index]).unwrap().to_string()).unwrap();
++        type_field(id, Typed::Focus(Some(0), None));
++        type_field(id, Typed::Marked { text: "界", start: 1, end: 1 });
++        let press = |flags| asked(id, &[Int(11), Text("enter"), Null, Int(flags)])[4];
++        assert_eq!(press(host_busy) & (1 | 16 | 32), 1);
++        assert_eq!(state(0), "界");
++        assert_eq!(state(1), "");
++        assert_eq!(press(host_busy | 1 << 17) & (1 | 16 | 32), 1);
++        assert_eq!(state(0), "界\n");
++        assert_eq!(state(1), "");
++        assert_eq!(press(0) & (1 | 16 | 32), 1);
++        assert_eq!(state(1), "[界\n]");
++        assert!(crate::free(id));
++        let id = hosted(r#"TextField("Plain").frame(height: 80)"#);
++        type_field(id, Typed::Focus(Some(0), None));
++        assert_eq!(asked(id, &[Int(11), Text("enter"), Null, Int(host_busy)])[4], 1 | 16);
++        assert!(crate::free(id));
++    }
++
++    #[test]
++    fn a_newline_and_a_busy_or_masked_field_do_not_report_a_submit() {
++        use Input::{Int, Null};
++        install_field_host();
++        for (options, flags, expected) in [
++            (".lineLimit(4)", 1 << 17, ""),
++            (".lineLimit(4)", 1 << 19, ""),
++            (".lineLimit(4)", 0, "note"),
++            (".lineLimit(4)", (1 << 20) | (1 << 17), "note"),
++            (".busy(true)", 0, ""),
++            (".secure(true)", 0, ""),
++        ] {
++            let source = format!(r#"
++                state note = "note"
++                state sent = ""
++                TextField("Input", text: $note).frame(height: 80){options}.onTap {{ sent = note }}
++            "#);
++            let id = hosted(&source);
++            type_field(id, Typed::Focus(Some(0), None));
++            type_field(id, Typed::Select([4, 4]));
++            let press = asked(id, &[Int(11), Int(36), Null, Int(flags)]);
++            let returned = if options == ".secure(true)" { 16 } else { 0 };
++            assert_eq!(press[4] & (16 | 32), returned, "{options}");
++            if options == ".secure(true)" {
++                let reply = return_in_field(id);
++                assert_eq!(reply[4] & (4 | 16 | 32 | 128), 16);
++                assert!(!reply.windows(4).any(|s| s == b"note"));
++            }
++            crate::with_page_snapshot(id, |s| {
++                let note = s.session.values().text(s.session.state()[0]).unwrap();
++                assert_eq!(note, if flags != 0 && expected.is_empty() { "note\n" } else { "note" }, "{options}");
++                assert_eq!(s.session.values().text(s.session.state()[1]).unwrap(), expected, "{options}");
++            }).unwrap();
++            assert!(crate::free(id));
++        }
++        for (options, returned) in [("", 16), (".lineLimit(4)", 0)] {
++            let id = hosted(&format!(r#"TextField("Plain").frame(height: 80){options}"#));
++            type_field(id, Typed::Focus(Some(0), None));
++            assert_eq!(return_in_field(id)[4], 1 | returned, "{options}");
++            assert!(crate::free(id));
++        }
++    }
++
+     #[test]
+     fn hosted_edits_return_the_slot_change_without_the_secret() {
+         use Input::{Bool, Int, List, Text};
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index 310149143..7fa3cea8b 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -601,9 +601,10 @@ impl Typing {
+                     }
+                     Some("return") => {
+                         edit.unmark(rules)?;
+-                        out.returned = !edit.multiline;
+                         if edit.multiline && flags & (SHIFT | OPTION) != 0 && flags & COMMAND == 0 {
+                             edit.replace(rules, "\n", EditKind::Typing)?;
++                        } else {
++                            out.returned = true;
+                         }
+                         self.editing.reset_selection();
+                         return Ok(out);
+diff --git a/rust/runtime/src/layout/focus_outline.rs b/rust/runtime/src/layout/focus_outline.rs
+index 874dea8fb..d6dd40d58 100644
+--- a/rust/runtime/src/layout/focus_outline.rs
++++ b/rust/runtime/src/layout/focus_outline.rs
+@@ -79,6 +79,21 @@ impl PageLayout {
+         }
+     }
+ 
++    pub(crate) fn follow_field_text(&mut self, typing: &mut Typing, rules: &impl crate::controls::characters::Characters) -> Result<()> {
++        let Some(FocusOutline::Field { active, .. }) = &mut self.outline else { return Ok(()) };
++        let edit = &typing.editor.edit;
++        let text = active.edit.text();
++        if typing.identity != active.identity || typing.secure() || edit.marked().is_some()
++            || std::ptr::eq(text, edit.text()) || text == edit.text() { return Ok(()) }
++        typing.follow(rules, text).map_err(|_| crate::values::Error::InvalidReference)?;
++        let edit = &typing.editor.edit;
++        if active.edit.selection() != edit.selection() {
++            active.edit.select(edit.anchor(), edit.caret());
++            self.redraw();
++        }
++        Ok(())
++    }
++
+     pub(crate) fn takes_typing(&self) -> bool {
+         self.outline.as_ref().is_some_and(|outline| !matches!(outline, FocusOutline::Ring { .. }))
+     }
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index 215c09bdd..9eb239859 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -3698,6 +3698,13 @@ impl<'doc> Page<'doc> {
+         Ok(None)
+     }
+ 
++    pub fn follow_field_text(&mut self, rules: &impl crate::controls::characters::Characters) -> Result<()> {
++        if let Some(typing) = self.interaction.as_mut().and_then(|state| state.typing.as_mut()) {
++            self.layout.follow_field_text(typing, rules)?;
++        }
++        Ok(())
++    }
++
+     pub fn field_edit(&self) -> Option<&crate::controls::field::TextEdit> {
+         let state = self.interaction.as_ref()?;
+         let focused = state.controls.focused(self.session.instances())?;
+@@ -3909,6 +3916,13 @@ impl<'doc> Page<'doc> {
+         if !outcome.handled {
+             return Ok(outcome);
+         }
++        const HOST_BUSY: u32 = 1 << 31;
++        let submits = outcome.returned && node.kind == crate::layout::tree::Kind::TextField as u8
++            && props.iter().any(|p| p.key == 35 && p.action.is_some())
++            && !access::is_secret(&self.session, instance)?;
++        outcome.returned &= !multiline && !submits;
++        let submit = submits && !interaction.view.targets()[instance as usize].control.busy
++            && !matches!(input, Typed::Key { flags, .. } if flags & HOST_BUSY != 0);
+         self.layout.field_hold = Some((identity, typing.drag.hold()));
+         let saved = if secure {
+             let current = typing.editor.edit.text();
+@@ -3919,9 +3933,9 @@ impl<'doc> Page<'doc> {
+         let saved = saved.map(str::to_owned);
+         let edit = typing.editor.edit.clone();
+         let captured = interaction.controls.capture(&mut self.session);
++        let value = [Input::Text(saved.as_deref().unwrap_or_else(|| edit.text()))];
++        let mut events = Vec::new();
+         if let Some(typed) = saved.as_deref() {
+-            let value = [crate::session::Input::Text(typed)];
+-            let mut events = Vec::new();
+             match binding {
+                 Some(slot) => {
+                     outcome.stored = Some((Keeper::Slot(slot.0), typed.to_string()));
+@@ -3936,12 +3950,15 @@ impl<'doc> Page<'doc> {
+             if changes {
+                 events.push(Event::ActivateWith { instance, property: 36, arguments: &value });
+             }
+-            if !events.is_empty() {
+-                self.session.step_with_more(&mut self.layout, &events)?;
+-            }
+-            if let Some(element) = self.layout.live(identity) {
+-                self.layout.layout.tree.invalidate_from(element);
+-            }
++        }
++        if submit {
++            events.push(Event::UserActivation { instance, property: 35, arguments: &value });
++        }
++        if !events.is_empty() {
++            self.session.step_with_more(&mut self.layout, &events)?;
++        }
++        if saved.is_some() && let Some(element) = self.layout.live(identity) {
++            self.layout.layout.tree.invalidate_from(element);
+         }
+         let update = FieldUpdate { identity, edit: &edit, key_window: !surface.inactive };
+         self.present_with_field(surface, host, false, Some(update), Some(captured))?;
