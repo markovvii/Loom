@@ -1,0 +1,552 @@
+diff --git a/Devkit/gpui/src/desktop/stage/part.rs b/Devkit/gpui/src/desktop/stage/part.rs
+index d1a11805c..fc01b1377 100644
+--- a/Devkit/gpui/src/desktop/stage/part.rs
++++ b/Devkit/gpui/src/desktop/stage/part.rs
+@@ -18,6 +18,8 @@ pub(super) enum Draw {
+     Scene(SceneStep),
+     #[cfg(feature = "desktop")]
+     Blink(BlinkStep),
++    #[cfg(feature = "desktop")]
++    Spin(super::soft::Spin),
+ }
+ 
+ #[cfg(feature = "desktop")]
+@@ -81,20 +83,36 @@ impl Stage {
+         }
+     }
+ 
+-    pub(super) fn put_blinks(&mut self, scene: &Scene, by: gpui::Point<Pixels>, outer: Bounds<Pixels>, opacity: f64) {
++    pub(super) fn put_spin(&mut self, at: usize, spin: super::soft::Spin) {
++        if let Some([item]) = self.frame.items.get(at..) && self.can_play() && self.groups.is_empty() {
++            self.add_part(Draw::Spin(spin), item.clip, at..at + 1, loom_render::drawing::Endless::EVERY);
++        }
++    }
++
++    pub(super) fn put_parts(&mut self, scene: &Scene, by: gpui::Point<Pixels>, outer: Bounds<Pixels>, opacity: f64) {
+         let first = self.frame.items.len() - scene.items().len();
+         for part in &scene.parts {
+-            let Draw::Blink(step) = &part.draw else { continue };
+-            let clip = (step.clip + by).intersect(&outer);
++            let clip = (part.clip + by).intersect(&outer);
+             if clip.is_empty() { continue; }
++            let range = first + part.items.start..first + part.items.end;
++            let draw = match &part.draw {
++                Draw::Blink(step) => Draw::Blink(BlinkStep { clip, bounds: step.bounds + by, ..step.clone() }),
++                Draw::Spin(step) => {
++                    let placed = step.placed(by, clip);
++                    if !step.current() {
++                        let Some(now) = placed.item(self, staged_at()) else { ask(0.); continue };
++                        self.frame.items[range.start] = now;
++                    }
++                    Draw::Spin(placed)
++                }
++                _ => continue,
++            };
+             if opacity != 1. || !self.can_play() {
+                 ask(part.wait);
+                 continue;
+             }
+-            let placed = BlinkStep { clip, bounds: step.bounds + by, ..step.clone() };
+-            let range = first + part.items.start..first + part.items.end;
+             let at = self.parts.drawn.partition_point(|p| p.items.start < range.start);
+-            self.add_part(Draw::Blink(placed), clip, range, part.wait);
++            self.add_part(draw, clip, range, part.wait);
+             self.parts.drawn[at..].rotate_right(1);
+         }
+     }
+@@ -239,6 +257,13 @@ impl Stage {
+     }
+ 
+     pub(super) fn holds(&self, part: &Part, items: &[Item]) -> bool {
++        #[cfg(feature = "desktop")]
++        if let Draw::Spin(_) = part.draw {
++            let area = layer::whole_pixels(part.clip, self.scale);
++            return matches!(items, [Item { shape: Shape::Image(_) | Shape::Turned(_), .. }])
++                && !self.layers.reads_item(part.items.start, &area) && part.has_room(area)
++                && !part.rounds.iter().any(|round| round.reaches(&area));
++        }
+         items.iter().all(|item| {
+             matches!(item.shape, Shape::Quad(..) | Shape::Path(..) | Shape::Image(_) | Shape::Specks(_))
+                 && layer::drawn(item).is_none_or(|area| !self.layers.reads_item(part.items.start, &area) && part.has_room(layer::whole_pixels(area, self.scale)))
+@@ -293,6 +318,12 @@ impl Part {
+                 wait
+             }
+             #[cfg(feature = "desktop")]
++            Draw::Spin(step) => stage(|s| {
++                let Some(item) = step.item(s, time) else { return -1. };
++                s.frame.items.push(item);
++                loom_render::drawing::Endless::EVERY
++            }),
++            #[cfg(feature = "desktop")]
+             Draw::Scene(step) => {
+                 if let Some((draw, wait)) = step.next(time - staged_at()) {
+                     super::image(draw);
+@@ -317,6 +348,11 @@ impl Part {
+ }
+ 
+ impl Scene {
++    #[cfg(feature = "desktop")]
++    pub(super) fn spin_count(&self) -> usize {
++        self.parts.iter().filter(|part| matches!(part.draw, Draw::Spin(_))).count()
++    }
++
+     fn of(frame: Frame) -> Self {
+         let mut scene = Self::default();
+         scene.frame = Some(Rc::new(frame));
+diff --git a/Devkit/gpui/src/desktop/stage/soft.rs b/Devkit/gpui/src/desktop/stage/soft.rs
+index f701447ee..c16082a13 100644
+--- a/Devkit/gpui/src/desktop/stage/soft.rs
++++ b/Devkit/gpui/src/desktop/stage/soft.rs
+@@ -3,6 +3,10 @@ mod flat;
+ mod glyphs;
+ mod lens;
+ pub(super) mod panel;
++#[cfg(feature = "desktop")]
++mod spin;
++#[cfg(feature = "desktop")]
++pub(super) use spin::Spin;
+ mod sprite;
+ mod still;
+ mod stretch;
+diff --git a/Devkit/gpui/src/desktop/stage/soft/spin.rs b/Devkit/gpui/src/desktop/stage/soft/spin.rs
+new file mode 100644
+index 000000000..eb6e22d2a
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/stage/soft/spin.rs
+@@ -0,0 +1,103 @@
++use super::{Capture, Placement, flat, turn_layer};
++use crate::desktop::{
++    media, stage::{Item, Shape, Stage, replay}, window::staged_at,
++};
++use gpui::{Bounds, CornerCurve, Pixels, Point};
++use loom_render::{
++    drawing::PictureTurn,
++    geometry::Affine,
++    turns::{even, turned_scale},
++};
++use std::rc::Rc;
++use tiny_skia::Transform;
++
++#[derive(Clone)]
++pub(in crate::desktop::stage) struct Spin {
++    image: Rc<Picture>,
++    by: Point<Pixels>,
++    clip: Bounds<Pixels>,
++}
++
++struct Picture {
++    clock: PictureTurn,
++    under: Affine,
++    local: Affine,
++    size: f64,
++    image: media::Draw,
++    curve: CornerCurve,
++    inside: Bounds<Pixels>,
++    outside: Bounds<Pixels>,
++    clips: Vec<flat::RoundedArea>,
++    opacity: f32,
++}
++
++impl Spin {
++    pub(in crate::desktop::stage) fn capture(s: &Stage, clock: PictureTurn, under: Affine, local: Affine, size: f64, opacity: f32) -> Option<(usize, Self)> {
++        #[cfg(test)]
++        if crate::desktop::stage::cycle::REFUSES.get() {
++            return None;
++        }
++        let [Capture { start, outer: Some(outer) }] = &s.layers.open[..] else { return None };
++        let [Item { shape: Shape::Image(draw), clip: inside, curve }] = s.frame.items.get(*start..)? else { return None };
++        let clip = *outer.last()?;
++        let bounds = draw.bounds.size;
++        let diameter = f32::from(bounds.width).hypot(f32::from(bounds.height)) * s.scale;
++        if !even(under) || under.a != size || under.d != size || (diameter + 2.).powi(2) > super::TURNING_AREA {
++            return None;
++        }
++        let image = Picture {
++            clock, under, local, size, image: draw.clone(), curve: *curve,
++            inside: *inside, outside: clip, clips: s.layers.clips.clone(), opacity,
++        };
++        Some((*start, Self { image: Rc::new(image), by: Point::default(), clip }))
++    }
++
++    pub(in crate::desktop::stage) fn placed(&self, by: Point<Pixels>, clip: Bounds<Pixels>) -> Self {
++        Self { image: self.image.clone(), by: self.by + by, clip }
++    }
++
++    pub(in crate::desktop::stage) fn current(&self) -> bool {
++        self.image.clock.composed == staged_at()
++    }
++
++    pub(in crate::desktop::stage) fn item(&self, s: &mut Stage, time: f64) -> Option<Item> {
++        let p = &self.image;
++        let t = p.clock.sample(time)?;
++        let t = Affine { a: t.a, b: t.b, c: t.c, d: t.d, tx: t.tx, ty: t.ty }.then(p.under);
++        if turned_scale(t) != p.size { return None; }
++        let upright = even(t);
++        let t = p.local.then(t);
++        if upright && (t.a - 1.).abs() < 1e-9 && (t.d - 1.).abs() < 1e-9 && p.clips.is_empty() {
++            let at = gpui::point(gpui::px(t.tx as f32), gpui::px(t.ty as f32)) + self.by;
++            let mut draw = p.image.clone();
++            draw.bounds = draw.bounds + at;
++            draw.image = draw.image + at;
++            draw.opacity *= p.opacity;
++            return Some(Item { shape: Shape::Image(draw), clip: self.clip, curve: p.curve });
++        }
++        let turn = Placement {
++            flat: Transform::from_row(t.a as f32, t.b as f32, t.c as f32, t.d as f32, t.tx as f32, t.ty as f32),
++            depth: [0., 0., 1.],
++        };
++        if !turn.is_finite() { return None; }
++        let start = s.frame.items.len();
++        let curve = std::mem::take(&mut s.curve);
++        s.frame.items.push(Item { shape: Shape::Image(p.image.clone()), clip: p.inside, curve: p.curve });
++        s.clips.push(p.outside);
++        let done = turn_layer(s, start, turn, p.clips.clone(), p.opacity);
++        s.clips.pop();
++        s.curve = curve;
++        s.layers.forget(start);
++        if done && s.frame.items.len() == start {
++            let empty = media::Draw { opacity: 0., ..p.image.clone() };
++            return Some(Item { shape: Shape::Image(empty), clip: self.clip, curve: p.curve });
++        }
++        if !done || s.frame.items.len() != start + 1 {
++            s.frame.items.truncate(start);
++            return None;
++        }
++        let item = s.frame.items.pop()?;
++        let shape = replay::set_down(&item.shape, self.by, &self.clip, s.scale, |_, _| unreachable!())?;
++        Some(Item { shape, clip: self.clip, curve: item.curve })
++    }
++}
+diff --git a/rust/render/desktop_page.rs b/rust/render/desktop_page.rs
+index 18b755059..4afd073fc 100644
+--- a/rust/render/desktop_page.rs
++++ b/rust/render/desktop_page.rs
+@@ -1893,7 +1893,7 @@ impl DesktopPage {
+             stage.frame.specks += specks;
+             stage.frame.page_text.push(self.presenter.blocks.clone());
+             stage.put_arcs(scene, by);
+-            stage.put_blinks(scene, by, outer, opacity);
++            stage.put_parts(scene, by, outer, opacity);
+             Ok((zooms, !shown.is_empty(), stage.put_cycles(scene)))
+         })?;
+         if let Some(wait) = wait {
+diff --git a/rust/render/gpui.rs b/rust/render/gpui.rs
+index eec2f6560..dfb136c39 100644
+--- a/rust/render/gpui.rs
++++ b/rust/render/gpui.rs
+@@ -355,6 +355,7 @@ impl Presenter {
+         self.grouped_images = batch.grouped_images.into_inner();
+         let mut effect_frames = batch.effect_frames;
+         let (sources, swapped, is_refused) = (batch.sources, batch.swapped, batch.is_refused.get());
++        let spins = batch.spins;
+         let turns = stage(|s| s.take_turns(is_refused));
+         self.reads_below = stage(|s| s.layers.reads_below());
+         media::runtime_samples::swap(&mut self.samples);
+@@ -362,7 +363,8 @@ impl Presenter {
+         self.rows.swap(0, 1);
+         let committed = compiled.map(|()| {
+             let next = super::end();
+-            self.turns = !is_refused && (!turns || next.frame.as_ref().is_some_and(|f| !f.arcs.is_empty() || !f.cycles.is_empty()));
++            self.turns = !is_refused && spins.is_some_and(|n| n == 0 || n == next.spin_count())
++                && (!turns || next.frame.as_ref().is_some_and(|f| !f.arcs.is_empty() || !f.cycles.is_empty()));
+             self.exits.commit(list, &next, sources);
+             self.swaps.commit(next.frame.clone(), swapped);
+             let same_environment = compare.is_some() && self.last.is_some_and(|(previous, stamp)| {
+@@ -569,6 +571,7 @@ struct Batch<'a> {
+     turn: std::cell::Cell<Option<Turn>>,
+     arc: std::cell::Cell<Option<(loom_render::drawing::Endless, [f64; 2])>>,
+     is_refused: std::cell::Cell<bool>,
++    spins: Option<usize>,
+     recovery: Option<Recovery>,
+     hosted_depth: usize,
+     host_path: Vec<u32>,
+@@ -635,6 +638,7 @@ impl<'a> Batch<'a> {
+             turn: Default::default(),
+             arc: Default::default(),
+             is_refused: Default::default(),
++            spins: Some(0),
+             recovery: None,
+             hosted_depth: 0,
+             host_path: Vec::new(),
+diff --git a/rust/render/scene_batch.rs b/rust/render/scene_batch.rs
+index 4fde8af6a..806e5f549 100644
+--- a/rust/render/scene_batch.rs
++++ b/rust/render/scene_batch.rs
+@@ -97,6 +97,7 @@ struct Look {
+     own: u32,
+     origin: [f64; 2],
+     mix: Option<Mixing>,
++    picture: Option<(usize, Affine)>,
+     blur: f64,
+     fades: bool,
+     deep: Option<Tilt>,
+@@ -119,6 +120,7 @@ struct Painter<'a> {
+     layout: Option<&'a PageLayout>,
+     fields: FieldLabels,
+     particle_turns: loom_render::page_images::ParticleTurns,
++    last_picture: Option<usize>,
+     border: BorderDrawing,
+     outlines: StrokeOutlines,
+     anchors: loom_render::scene_strokes::AnchoredPaths,
+@@ -169,6 +171,11 @@ pub(super) fn page_part(
+     }
+     let (mut painter, mut canvas) = Painter::new(frame, scene, t, alpha)?;
+     painter.hosted_part = part;
++    let shown = if batch.hosted_depth == 0 { batch.part } else { part };
++    batch.spins = batch.spins.map(|n| n + match shown {
++        None => scene.picture_turn_commands().len(),
++        Some(part) => scene.picture_turn_commands().filter(|&at| part.passes(at, scene.commands[at].step).is_none()).count(),
++    });
+     canvas.flat = batch.pose.flat;
+     if !batch.draws_content() {
+         painter.departing.clear();
+@@ -703,13 +710,26 @@ fn turned(
+     batch: &mut Batch<'_>,
+     canvas: Canvas,
+     body: &mut dyn FnMut(&mut Batch<'_>, Canvas) -> Result<(), Error>,
++) -> Result<bool, Error> {
++    turn_picture([x, y], clip, batch, canvas, body, None)
++}
++
++fn turn_picture(
++    [x, y]: [f64; 2],
++    clip: Option<BoxShape>,
++    batch: &mut Batch<'_>,
++    canvas: Canvas,
++    body: &mut dyn FnMut(&mut Batch<'_>, Canvas) -> Result<(), Error>,
++    picture: Option<(drawing::PictureTurn, Affine)>,
+ ) -> Result<bool, Error> {
+     let t = canvas.t;
+     let Some(back) = t.inverse() else {
+         return Ok(false);
+     };
+     let size = turned_scale(t);
+-    let turn = scaled(1. / size).then(moved(x, y)).then(t);
++    let local = scaled(1. / size).then(moved(x, y));
++    let turn = local.then(t);
++    let picture = picture.filter(|_| stage(|s| s.can_play() && s.groups.is_empty()));
+     if !turn.is_finite() || !host::soft::loom_turn_begin() {
+         return Ok(false);
+     }
+@@ -746,6 +766,9 @@ fn turned(
+         let [a, b, c, d] = clip.radii.map(|r| (f64::from(r) * t.magnitude()) as f32);
+         host::soft::loom_turn_clip(x, y, w, h, a, b, c, d);
+     }
++    let spin = picture.and_then(|(clock, under)| stage(|s| {
++        host::soft::Spin::capture(s, clock, under, local, size, canvas.alpha as f32)
++    }));
+     let done = host::soft::loom_turn_end(
+         turn.a as f32,
+         turn.b as f32,
+@@ -756,6 +779,9 @@ fn turned(
+         canvas.alpha as f32,
+     );
+     result?;
++    if done && let Some((at, spin)) = spin {
++        stage(|s| s.put_spin(at, spin));
++    }
+     Ok(done)
+ }
+ 
+@@ -810,6 +836,7 @@ impl<'a> Painter<'a> {
+             layout: frame.resources.layout(),
+             fields: FieldLabels::read(scene, frame.display)?,
+             particle_turns: Default::default(),
++            last_picture: None,
+             border: BorderDrawing::default(),
+             outlines: StrokeOutlines::default(),
+             anchors: loom_render::scene_strokes::AnchoredPaths::new(scene, frame),
+@@ -1269,8 +1296,15 @@ impl Painter<'_> {
+                     }
+                     has_turn = true;
+                     look.origin = scene.turn_origin(at);
++                    let under = self.under(own, look.origin, outer);
++                    if scene.picture_turn_commands().len() != 0 && at + 2 == end && matches!(scene.commands[at + 1].step, Step::Content(Op::Picture { .. })) {
++                        if self.last_picture.replace(at).is_some_and(|last| last >= at) {
++                            batch.spins = None;
++                        }
++                        look.picture = Some((at, under.t));
++                    }
+                     turns = placed(t);
+-                    canvas = self.placed(own, look.origin, outer, turns);
++                    canvas = Canvas { t: turns.then(under.t), transformed: Some(own), ..under };
+                 }
+                 Effect::Project { matrix, anchor } => {
+                     let Some(&matrix) = scene.matrices.get(matrix as usize) else { return Err(Error::Index) };
+@@ -1680,13 +1714,14 @@ impl Painter<'_> {
+         canvas.refused = None;
+         let t = canvas.t;
+         if !even(t) && !(uniform(t) && self.turns_exactly(range.clone())) && !self.raises_thumb(range.clone()) && !self.holds_bar(batch, look.own, &range, t) {
++            let picture = look.picture.and_then(|(at, under)| self.scene.picture_turn(at).map(|key| (key, under)));
+             let before = batch.sources.len();
+             let mut body = |batch: &mut Batch<'_>, inner: Canvas| {
+                 self.dressed(batch, look.own, range.clone(), inner)?;
+                 super::exit_groups::preserve(&mut batch.sources[before..]);
+                 Ok(())
+             };
+-            if (look.mix.is_none() || !t.straight()) && turned(look.origin, None, batch, canvas, &mut body)? {
++            if (look.mix.is_none() || !t.straight()) && turn_picture(look.origin, None, batch, canvas, &mut body, picture)? {
+                 return Ok(());
+             }
+             let mixes = !self.scene.exits.samples.is_empty() || self.layout.is_some_and(|layout| layout.contains_blend(look.own));
+diff --git a/rust/runtime/src/display/keyframes.rs b/rust/runtime/src/display/keyframes.rs
+index d8020ad0a..73fe0e315 100644
+--- a/rust/runtime/src/display/keyframes.rs
++++ b/rust/runtime/src/display/keyframes.rs
+@@ -210,6 +210,12 @@ impl Keyframes {
+         self.options.repeat_count > 1.0 && !self.turns() && !self.is_partial && !self.keeps_awake
+     }
+ 
++    pub(super) fn turns_picture(&self) -> bool {
++        matches!(&*self.numbers, [Numbers { channel: Channel::Rotation, values, .. }] if values.len() == 2 && values[0] != values[1])
++            && self.colors.is_empty() && self.gradients.is_none() && self.letters.is_none()
++            && self.options.repeat_count == f32::INFINITY && self.is_only_numbers() && self.plays_plainly()
++    }
++
+     pub(super) fn loops_forever(&self) -> bool {
+         !self.is_sampled && repeats_forever(self.options.repeat_count, 0.0)
+     }
+diff --git a/rust/runtime/src/display/mod.rs b/rust/runtime/src/display/mod.rs
+index 9f2528a25..f8fadc2aa 100644
+--- a/rust/runtime/src/display/mod.rs
++++ b/rust/runtime/src/display/mod.rs
+@@ -172,7 +172,7 @@ pub use list::{Display, DisplayLayer, Grid, Op};
+ pub use paint::{Paint, Pose};
+ pub(crate) use scene::game_art::GameQueries;
+ pub use scene::{
+-    Command, Effect, GradientShape, Scene, SceneGradient, Shell, Step, Stroke,
++    Command, Effect, GradientShape, PictureTurn, Scene, SceneGradient, Shell, Step, Stroke,
+ };
+ pub(crate) use scene::EffectTable;
+ pub use shader::{
+diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
+index 41a699c65..2bfaae8e6 100644
+--- a/rust/runtime/src/display/scene.rs
++++ b/rust/runtime/src/display/scene.rs
+@@ -264,6 +264,31 @@ impl PiePointer {
+     }
+ }
+ 
++impl Turn {
++    fn around(self, center: [f64; 2]) -> Affine {
++        let turned = Affine::moved(-center[0], -center[1]).then(Affine::turned(self.angle.to_radians()));
++        let scaled = turned.then(Affine::scaled(self.scale[0], self.scale[1]));
++        scaled.then(Affine::moved(center[0] + self.offset[0], center[1] + self.offset[1]))
++    }
++}
++
++#[derive(Clone)]
++pub struct PictureTurn {
++    pub composed: f64,
++    track: super::keyframes::Playing,
++    turn: Turn,
++    pivot: [f64; 2],
++    clock: f64,
++}
++
++impl PictureTurn {
++    pub fn sample(&self, time: f64) -> Option<Affine> {
++        let progress = self.track.progress(time - self.clock)?;
++        let angle = self.track.value(super::keyframes::Channel::Rotation, progress)?;
++        Some(Turn { angle, ..self.turn }.around(self.pivot))
++    }
++}
++
+ #[derive(Default)]
+ pub struct Scene {
+     pub session_id: u64,
+@@ -361,6 +386,7 @@ pub struct Scene {
+     turns_at: Option<f64>,
+     fins: Vec<super::spinner::Fins>,
+     arcs: Vec<(usize, super::Endless)>,
++    picture_turns: Vec<(usize, PictureTurn)>,
+     composed: f64,
+     pub(crate) clock: f64,
+     pub(super) native_loops: bool,
+@@ -838,6 +864,15 @@ impl Scene {
+         self.fins[..after].last()?.at(command, self.composed + self.clock)
+     }
+ 
++    pub fn picture_turn(&self, command: usize) -> Option<PictureTurn> {
++        let at = self.picture_turns.binary_search_by_key(&command, |entry| entry.0).ok()?;
++        Some(PictureTurn { clock: self.clock, composed: self.composed + self.clock, ..self.picture_turns[at].1.clone() })
++    }
++
++    pub fn picture_turn_commands(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
++        self.picture_turns.iter().map(|(command, _)| *command)
++    }
++
+     pub fn arc_at(&self, command: usize) -> Option<super::Endless> {
+         let index = self.arcs.binary_search_by_key(&command, |known| known.0).ok()?;
+         Some(self.arcs[index].1.after(self.composed + self.clock))
+@@ -911,6 +946,7 @@ impl Scene {
+         self.cleanup = None;
+         self.fins.clear();
+         self.arcs.clear();
++        self.picture_turns.clear();
+         self.commands.clear();
+         self.pin_groups.clear();
+         self.lifted = None;
+@@ -1782,10 +1818,7 @@ impl PageLayout {
+     }
+ 
+     pub(super) fn turned(&self, e: u32, turn: Turn, frame: Frame) -> Affine {
+-        let center = self.pivot(e, frame);
+-        let turned = Affine::moved(-center[0], -center[1]).then(Affine::turned(turn.angle.to_radians()));
+-        let scaled = turned.then(Affine::scaled(turn.scale[0], turn.scale[1]));
+-        scaled.then(Affine::moved(center[0] + turn.offset[0], center[1] + turn.offset[1]))
++        turn.around(self.pivot(e, frame))
+     }
+ 
+     pub(super) fn fill_ink(&self, kind: Kind, paint: &Paint) -> (Ink, Option<Rgba>) {
+@@ -3008,6 +3041,38 @@ impl Traversal<'_> {
+         let node = self.layout.tree.n(e);
+         let (kind, own, leaf) = (node.kind, node.frame, node.kids.count == 0);
+         let transparent = kind.transparent();
++        if leaf && kind == Kind::Image && has_effects && !is_alone && !self.native_loops && !self.paints[e as usize].insets
++            && self.effects.get(&e).and_then(|fx| fx.motions.as_ref()).is_some_and(|motion| {
++                motion.scrub.is_none() && motion.keyframes.as_ref().is_some_and(|keys| keys.turns_picture())
++            })
++        {
++            let mut wake = None;
++            let shown = self.moved(e, kind, own, scope, &mut wake);
++            let start = into.commands.len();
++            self.compose_layer_slow(e, scope, false, true, PreMoved::Known(shown), into);
++            if let Some(wait) = wake {
++                if wait == FRAME && let Some(shown) = shown && shown.turn.scale == [1.; 2]
++                    && let Some(stage) = scope.stage()
++                    && let [Command { step: Step::Group { effect: Effect::Transform(pose), .. }, .. },
++                        Command { step: Step::Content(Op::Picture { .. }), .. }] = &into.commands[start..]
++                    && self.movers.lag == 0. && self.movers.tail == 0. && !self.movers.clocks.above(&self.layout.tree, e)
++                    && let Some(motion) = self.movers.motions.get(&e).filter(|m| !m.has_running_tracks())
++                    && let Some(track) = motion.playing().filter(|t| !t.is_paused() && t.source.turns_picture())
++                {
++                    let [x, y] = into.turn_origin(start);
++                    let pivot = self.pivot(e, Frame { x, y, ..shown.frame });
++                    let key = PictureTurn { composed: stage.time, track: track.clone(), turn: shown.turn, pivot, clock: 0. };
++                    if key.sample(stage.time) == Some(*pose) {
++                        into.picture_turns.push((start, key));
++                        into.turns_at = Some(into.turns_at.map_or(wait, |at| at.min(wait)));
++                        into.breaks += 1;
++                        return;
++                    }
++                }
++                into.wake = Some(into.wake.map_or(wait, |old| old.min(wait)));
++            }
++            return;
++        }
+         let mut pre_moved = PreMoved::Unchecked;
+         if !is_alone
+             && scope.rare.is_none()
+diff --git a/rust/runtime/src/display/scene/keep.rs b/rust/runtime/src/display/scene/keep.rs
+index eb2decc0f..5f68fed1a 100644
+--- a/rust/runtime/src/display/scene/keep.rs
++++ b/rust/runtime/src/display/scene/keep.rs
+@@ -395,6 +395,7 @@ impl Scene {
+         while self.loops.pop_if(|known| known.0 >= at as usize).is_some() {}
+         while self.fins.pop_if(|fins| fins.first + super::super::spinner::Fins::COUNT > at).is_some() {}
+         while self.arcs.pop_if(|known| known.0 >= at as usize).is_some() {}
++        while self.picture_turns.pop_if(|known| known.0 >= at as usize).is_some() {}
+         while self.kept_ranges.pop_if(|kept| kept.first + kept.count > at).is_some() {}
+     }
+ 
