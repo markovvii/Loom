@@ -1,0 +1,68 @@
+name: Keep editor boundaries, IME and undo checks in Rust
+on:
+  push:
+    branches: [codex/qa28-field-contract]
+permissions:
+  contents: read
+env:
+  SOURCE: e4bf8674aa804144cc301cdf7feae76ddb59c9c9
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+          sparse-checkout: |
+            rust
+            Tests/Fixtures
+            Tests/LoomTests
+            scripts
+      - name: Verify the six Swift suites and run the unmodified tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo '734f5e8753a31e6511bac2ea0f214ed48b19959ffb738eafb93aca856b353413  ../checks/edits.patch' | sha256sum --check
+          git apply --whitespace=error --check ../checks/edits.patch
+          rustup default stable
+          rustc --version
+          cargo --version
+          cd rust
+          cargo test --locked -p loom-runtime -p loom-strings --lib --test emoji -- --test-threads=3
+      - name: Verify that only tests changed and check IME and edit history again
+        run: |
+          set -euo pipefail
+          git apply --whitespace=error ../checks/edits.patch
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          git diff --stat
+          test "$(git diff --name-only -- '*.swift' | wc -l)" = 6
+          test "$(git diff --name-only --diff-filter=D -- '*.swift' | wc -l)" = 4
+          test "$(git diff --name-only | wc -l)" = 8
+          test -z "$(git diff --name-only -- rust | grep -vE '^rust/runtime/src/controls/(text_edit|field_model)_tests\.rs$' || true)"
+          cd rust
+          cargo test --locked -p loom-runtime -p loom-strings --lib --test emoji -- --test-threads=3
+          cargo test --release --locked -p loom-strings --test emoji
+          cargo test --release --locked -p loom-runtime --lib -- controls::field:: controls::search:: a_run_of_emoji_is_a_word_of_its_own word_steps_cross_the_whole_emoji_run equivalent_replacement_changes_units_and_can_be_undone every_random_edit_keeps_ranges_valid
