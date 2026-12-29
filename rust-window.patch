@@ -1,0 +1,103 @@
+diff --git a/rust/bridge/src/page.rs b/rust/bridge/src/page.rs
+--- a/rust/bridge/src/page.rs
++++ b/rust/bridge/src/page.rs
+@@ -2074,7 +2074,7 @@ pub(crate) fn motion(id: u64) -> LoomBridgeAnswer {
+         let mut guard = handle.try_lock().ok()?;
+         let live = guard.as_mut()?;
+         let slides = live.page.slide_targets();
+-        let (moving, due) = live.page.motion_schedule();
++        let (moving, due) = live.page.host_motion_schedule();
+         let is_busy = live.page.shows_busy().ok()?;
+         let rows = u8::from(live.page.is_reordering()) << 5;
+         let snapshot = live.page.snapshot().ok()?;
+diff --git a/rust/bridge/src/page/queries.rs b/rust/bridge/src/page/queries.rs
+index d88990f7f..2d71c7cca 100644
+--- a/rust/bridge/src/page/queries.rs
++++ b/rust/bridge/src/page/queries.rs
+@@ -473,7 +473,11 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
+         }
+         [Input::Text("nextWake")] | [Input::Text("nextWake" | "frameWake"), Input::Double(_)] => {
+             let scene = page.snapshot().ok()?.display.drawing()?;
+-            let wake = if matches!(request[0], Input::Text("frameWake")) { scene.frame_wake() } else { scene.next_wake() };
++            let wake = match request[0] {
++                Input::Text("frameWake") if live.surface.renders_frames => scene.wake,
++                Input::Text("frameWake") => scene.frame_wake(),
++                _ => scene.next_wake(),
++            };
+             if let Some(wake) = wake {
+                 let elapsed = match (request.get(1), scene.frame_time()) {
+                     (Some(Input::Double(now)), Some(at)) => (now - at).max(0.),
+diff --git a/rust/render/gpui.rs b/rust/render/gpui.rs
+index 97f17b24e..eec2f6560 100644
+--- a/rust/render/gpui.rs
++++ b/rust/render/gpui.rs
+@@ -362,7 +362,7 @@ impl Presenter {
+         self.rows.swap(0, 1);
+         let committed = compiled.map(|()| {
+             let next = super::end();
+-            self.turns = !is_refused && (!turns || !next.is_still());
++            self.turns = !is_refused && (!turns || next.frame.as_ref().is_some_and(|f| !f.arcs.is_empty() || !f.cycles.is_empty()));
+             self.exits.commit(list, &next, sources);
+             self.swaps.commit(next.frame.clone(), swapped);
+             let same_environment = compare.is_some() && self.last.is_some_and(|(previous, stamp)| {
+diff --git a/rust/runtime/src/page.rs b/rust/runtime/src/page.rs
+index f1f180f41..0deb326e7 100644
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -1294,6 +1294,16 @@ impl<'doc> Page<'doc> {
+         self.schedule_without(false)
+     }
+ 
++    pub fn host_motion_schedule(&self) -> (bool, f64) {
++        let (immediate, frame, due) = self.schedule(false);
++        if !immediate && frame && self.display.drawing().is_some_and(|s| {
++            s.wake.into_iter().chain(s.field_wake).all(|delay| delay > crate::display::FRAME)
++        }) {
++            return (false, due.min(self.surface.now));
++        }
++        (immediate || frame, due)
++    }
++
+     pub fn set_host_clock(&mut self, clock: f64) {
+         if let Some(scene) = self.display.drawing_mut() {
+             scene.clock = clock;
+@@ -1325,7 +1335,14 @@ impl<'doc> Page<'doc> {
+     }
+ 
+     pub fn schedule_without(&self, turns: bool) -> (bool, f64) {
+-        let wake = self.display.drawing().and_then(|s| if turns { s.wake } else { s.next_wake() });
++        let (immediate, frame, due) = self.schedule(turns);
++        (immediate || frame, due)
++    }
++
++    fn schedule(&self, turns: bool) -> (bool, bool, f64) {
++        let scene = self.display.drawing();
++        let wake = scene.and_then(|s| if turns { s.wake } else { s.next_wake() });
++        let frame = self.surface.renders_frames && wake.is_some_and(|delay| delay <= crate::display::FRAME);
+         let immediate = self.layout.charts.waits()
+             || self.layout.content_moving()
+             || self.slides.moving()
+@@ -1341,11 +1358,11 @@ impl<'doc> Page<'doc> {
+                 .as_ref()
+                 .is_some_and(|i| i.controls.steps_move(self.surface.now) || i.edit_menus.moves())
+             || self.session.scene_moving()
+-            || self.display.drawing().is_some_and(|s| s.host_physics_moving())
+-            || wake.is_some_and(|delay| delay <= 0.0 || self.surface.renders_frames && delay <= crate::display::FRAME);
++            || scene.is_some_and(|s| s.host_physics_moving())
++            || wake.is_some_and(|delay| delay <= 0.);
+         let due = [
+             if self.host_timers { None } else { self.session.next_deadline() },
+-            self.display.drawing().and_then(|s| s.next(self.surface.now, turns)),
++            scene.and_then(|s| s.next(self.surface.now, turns)),
+             self.tips().and_then(|tips| tips.next_due()),
+             self.layout.row_drag.as_ref().and_then(|drag| drag.due()),
+             self.interaction.as_ref().and_then(|i| i.controls.step_wake(self.surface.now)).map(|wait| self.surface.now + wait),
+@@ -1354,7 +1371,7 @@ impl<'doc> Page<'doc> {
+         .into_iter()
+         .flatten()
+         .fold(f64::INFINITY, f64::min);
+-        (immediate, due)
++        (immediate, frame, due)
+     }
+ 
+     pub fn spoken_frame(

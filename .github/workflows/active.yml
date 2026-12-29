@@ -1,0 +1,113 @@
+name: Check animation at four refresh rates in both Linux window builds
+on:
+  push:
+    branches: [codex/qa28-turn-clock-active]
+permissions:
+  contents: read
+env:
+  SOURCE: 8f968c9d13fc27d9e1e1721e3f68cbbd0bfe2214
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  drive:
+    strategy:
+      fail-fast: false
+      matrix:
+        omit: [0, 1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 147
+    env:
+      LOOM_HOST_AVX2: 0
+      LOOM_NO_SWIFT_ENGINE: ${{ matrix.omit }}
+      OMIT: ${{ matrix.omit }}
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LOOM_PORTABLE: '1'
+      LOOM_HOST_CAPTURE: '1'
+      CARGO_BUILD_JOBS: 4
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends gir1.2-gtk-3.0 imagemagick libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Compare whole and clipped arcs at 60, 90, 120 and 144 Hz on an identical clock
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          mkdir -p "$RUNNER_TEMP/proof"
+          bash -n ../checks/Dial.sh
+          git apply --check ../checks/drive-turns.patch
+          git apply --check ../checks/rust-window.patch
+          cat ../checks/Active.swift >> Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppMotionTests.swift
+          sha256sum ../checks/{drive-turns.patch,rust-window.patch,Active.swift,Dial.sh} > "$RUNNER_TEMP/proof/inputs"
+          for label in before after early; do
+            test "$label" != after || git apply ../checks/rust-window.patch
+            test "$label" != early || git apply ../checks/drive-turns.patch
+            git diff --check
+            git diff --stat
+            bash ../checks/Dial.sh "$label"
+            git restore --worktree -- rust
+            git diff --exit-code -- rust
+          done
+          cd "$RUNNER_TEMP/proof"
+          python3 -B - <<'PY'
+          import re
+          from pathlib import Path
+          def read(mode):
+              lines=Path(mode+'-testArcPicturesOnFastDisplays.log').read_text().splitlines()
+              d={(k,int(hz),int(at)):int(mark) for l in lines if l.startswith('ARCFRAME ') for _,k,hz,at,mark,changed in [l.split()]}
+              assert len(d)==32
+              for shape in ('arc','cut'):
+                  for hz in [60,90,120,144]:
+                      print(mode,shape,hz,'distinct:',len({d[(shape,hz,i)] for i in range(4)}))
+              return d
+          before=read('before')
+          for mode in ['early','after']:
+              want=read(mode)
+              diff=[k for k in before if before[k]!=want[k]]
+              print(mode,'pixels differing from stock in',len(diff),'of 32 frames',diff)
+              if mode=='after':
+                  assert not diff
+                  wake=Path(mode+'-testHostDeadlineInAnActiveWindow.log').read_text()
+                  prints=[(s,t,n,p) for s,t,n,p in re.findall(r'CLOCK (\w+) ([\d.]+) redraw=(\d+) wakes=\[([^\]]*)\] rust=true', wake) if float(t)>300]
+                  assert len(prints)==15,prints
+                  for shape,t,n,asks in prints:
+                      waits=[float(f) for f in asks.split(',') if f.strip()]
+                      assert not any(w <= 0.02 for w in waits),(shape,t,n,waits)
+          for shape in ('arc','cut'):
+              for hz in [60,90,120,144]:
+                  assert len({before[(shape,hz,i)] for i in range(4)}) > 1, (shape,hz,'static reference')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: active-${{ matrix.omit }}
+          path: ${{ runner.temp }}/proof
+          retention-days: 5
