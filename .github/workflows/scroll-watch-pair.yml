@@ -1,0 +1,92 @@
+name: Compare wheel delivery in the Release bridge on Windows and Linux
+on:
+  push:
+    branches: [codex/qa28-scroll-watch-pair]
+permissions:
+  contents: read
+env:
+  REF: f35ac77432991f88a655d5f26981cf63d034fff5
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare stock and patch on the same runner
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo '544563f99db70fe91af2b3abac5e13c67b76aab558b716830f1836c4f0c26434  ../checks/observer-frame.patch
+          afe3c749305273c7513689c2c0dc431871c3d1aa2685944d79e6f61c4e98d02d  ../checks/two-tests.patch' | sha256sum --check
+          git apply ../checks/two-tests.patch
+          for phase in reference final; do
+            git diff --check
+            git diff |bash scripts/unsafe-diff.sh -
+            rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-bridge --no-fail-fast) > ../$phase.log 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tail -15 ../$phase.log
+            grep -q '^test result:' ../$phase.log
+            grep -E '^test .* [.][.][.] FAILED' ../$phase.log | sort > ../$phase.fail || true
+            grep -E '^test result:|^test .* [.][.][.] FAILED|left:|right:' ../$phase.log |head -40
+            runtime=0
+            (cd rust && cargo test --offline --locked -p loom-runtime --no-fail-fast) > ../runtime-$phase.log 2>&1 || runtime=$?
+            test "$runtime" = 0 || test "$runtime" = 101
+            echo "Runtime $phase exit $runtime"
+            grep -q '^test result:' ../runtime-$phase.log
+            grep -E '^test [^ ]+ [.][.][.] FAILED' ../runtime-$phase.log | sort > ../runtime-$phase.fail || true
+            grep -E '^test [^ ]+ [.][.][.] (ok|ignored)' ../runtime-$phase.log |sort > ../runtime-$phase.pass
+            cat ../runtime-$phase.fail
+            if test "$runtime" = 101; then test -s ../runtime-$phase.fail; fi
+            if test "$phase" = reference; then
+              git apply --reverse ../checks/two-tests.patch
+              git diff --exit-code HEAD
+              git apply ../checks/observer-frame.patch
+            fi
+          done
+          for probe in a_wheel_step_names_the_view_and_both_offsets_only_once removing_the_last_observer_still_closes_the_active_gesture; do
+            grep -F "${probe} ... FAILED" ../reference.fail
+            grep -F "${probe} ... ok" ../final.log
+          done
+          echo "Unrepaired in stock: $(wc -l < ../reference.fail). After: $(wc -l < ../final.fail)."
+          test "$(( $(wc -l < ../reference.fail) - $(wc -l < ../final.fail) ))" = 2
+          test -z "$(comm -13 ../reference.fail ../final.fail)"
+          test -z "$(comm -13 ../runtime-reference.fail ../runtime-final.fail)"
+          test -z "$(comm -23 ../runtime-reference.pass ../runtime-final.pass)"
+          wc -l ../runtime-*.pass ../runtime-*.fail
+          if test -s ../runtime-final.fail || test -s ../final.fail; then echo "::warning::Upstream failures are printed above on both builds."; fi
+      - name: Exercise optimized interactions and the observer lifetime
+        if: always() && !cancelled()
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          (cd .. && git apply --reverse --check ../checks/observer-frame.patch)
+          cargo test --offline --locked --release --lib -p loom-bridge page::interaction::tests::
+          cargo test --offline --locked --release --lib -p loom-bridge scroll::
