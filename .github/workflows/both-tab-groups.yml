@@ -1,0 +1,76 @@
+name: Check clipped tab icons and lifted groups in the native scene on both desktop systems
+on:
+  push:
+    branches: [codex/qa28-both-tab-groups]
+permissions:
+  contents: read
+env:
+  REF: 43841d6a6ef36a1bd09722d293945c6a373abe7d
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  editor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare stock and patch on the same runner
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo 'fc82053c5046578db3e0b6c11195ecb9394f3ef6aa4064fff0e2b3e826c6152f  ../checks/both-tab-groups.patch' | sha256sum --check
+          git apply --check ../checks/both-tab-groups.patch
+          for phase in reference final; do
+            git diff --check
+            if test "$phase" = final; then git diff |bash scripts/unsafe-diff.sh -; fi
+            rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-bridge --no-fail-fast) > ../$phase.log 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tail -15 ../$phase.log
+            grep -q '^test result:' ../$phase.log
+            grep -E '^test .* [.][.][.] FAILED' ../$phase.log | sort > ../$phase.fail || true
+            grep -E '^test result:|^test .* [.][.][.] FAILED|left:|right:' ../$phase.log |head -40
+            if test "$phase" = reference; then
+              git diff --exit-code HEAD
+              git apply ../checks/both-tab-groups.patch
+            fi
+          done
+          for probe in lifted_tabs_close_their_scale_before_the_next_tabs_opacity a_hosted_tab_bar_inks_its_icons_around_the_lens_and_again_inside_it; do
+            grep -F "${probe} ... FAILED" ../reference.fail
+            grep -F "${probe} ... ok" ../final.log
+          done
+          echo "Unrepaired in stock: $(wc -l < ../reference.fail). After: $(wc -l < ../final.fail)."
+          test "$(( $(wc -l < ../reference.fail) - $(wc -l < ../final.fail) ))" = 2
+          test -z "$(comm -13 ../reference.fail ../final.fail)"
+      - name: Check both scene tests with release optimizations
+        if: always() && !cancelled()
+        working-directory: engine/rust
+        run: |
+          set -euo pipefail
+          (cd .. && git apply --reverse --check ../checks/both-tab-groups.patch)
+          cargo test --offline --locked --release --lib -p loom-bridge -- lifted_tabs_close_their_scale_before_the_next_tabs_opacity a_hosted_tab_bar_inks_its_icons_around_the_lens_and_again_inside_it

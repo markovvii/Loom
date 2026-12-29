@@ -1,0 +1,28 @@
+diff --git a/rust/bridge/src/mac_display/steps.rs b/rust/bridge/src/mac_display/steps.rs
+index 38e0973fe..21a0a88b4 100644
+--- a/rust/bridge/src/mac_display/steps.rs
++++ b/rust/bridge/src/mac_display/steps.rs
+@@ -854,8 +854,8 @@ mod tests {
+             }
+         };
+         let translucent = source.replace("\"accent\"", "\"#2481cc80\"");
+-        let half = crate::page::host::tests::hosted_surface(&test_document(&translucent), 1, 0);
+-        let hosted = crate::page::host::tests::hosted_surface(&test_document(source), 1, 0);
++        let half = crate::page::motion_tests::hosted(hosted_document(&test_document(&translucent), 1));
++        let hosted = crate::page::motion_tests::hosted(hosted_document(&test_document(source), 1));
+         let drawn = crate::page::motion_tests::test_page(source);
+         for id in [hosted, drawn, half] {
+             let time = [b"LPI0".as_slice(), &0.1f64.to_le_bytes()].concat();
+diff --git a/rust/bridge/src/page.rs b/rust/bridge/src/page.rs
+index 6a4f8e27b..0e0bc9da9 100644
+--- a/rust/bridge/src/page.rs
++++ b/rust/bridge/src/page.rs
+@@ -3209,7 +3209,7 @@ pub(crate) mod motion_tests {
+                     }
+                 }.id("tabs.items").frame(width: 304, height: 48)
+             }.id("tabs").frame(width: 304, height: 48) }.fillWidth().fillHeight()"##);
+-        let id = host::tests::hosted_surface(&bytes, 1, 0);
++        let id = hosted(host::tests::hosted_document(&bytes, 1));
+         {
+             let handle = find::<PageHandle>(id).unwrap();
+             let mut guard = handle.lock().unwrap();
