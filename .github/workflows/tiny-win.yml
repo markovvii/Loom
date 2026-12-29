@@ -1,0 +1,117 @@
+name: Compare wheel notifications in both Windows LoomDesktop renderers
+on:
+  push:
+    branches: [codex/qa28-wheel-callback-windows]
+permissions:
+  contents: read
+env:
+  SOURCE: f544215a0adb39e40387a3f67448b81760f8d4ab
+  GIT_CONFIG_COUNT: '2'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  GIT_CONFIG_KEY_1: core.longpaths
+  GIT_CONFIG_VALUE_1: 'true'
+  LOOM_NO_SWIFT_ENGINE: '0'
+  LOOM_HOST_CAPTURE: '1'
+  LOOM_PORTABLE: '1'
+  LOOM_SWIFT_FLAGS: -j 2 --product LoomDesktop -Xswiftc -gnone
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  desktop:
+    if: github.repository == 'markovvii/Loom' && github.event.created && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+          cache: 'false'
+      - name: Check the unmodified source and build the release bridge
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = Windows
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          p="$(cygpath -u "$RUNNER_TEMP")/records"
+          mkdir -p "$p"
+          echo 'ec14d69c019f1403f2c54553c0a30832793af783abafcb5af9e3b09c2ea3d07c  ../checks/tiny-code.patch' | sha256sum -c
+          git apply --check ../checks/tiny-code.patch
+          git diff --check
+          {
+            git rev-parse HEAD
+            swift --version
+            python --version
+            where.exe swiftCore.dll
+            rustc -Vv
+            cargo --version
+            (cd Devkit/gpui && rustc -Vv)
+            df -h .
+          } 2>&1 | tee "$p/versions.log"
+          export LOOM_RUST_LIBRARY="$(pwd -W)/rust/target/release"
+          pwsh -NoProfile -File Scripts/build-rust.ps1 2>&1 | tee "$p/bridge.log"
+          pwsh -NoProfile -File Scripts/build-rust.ps1 -Check 2>&1 | tee -a "$p/bridge.log"
+          sha256sum "$LOOM_RUST_LIBRARY/loom_bridge.lib" | tee "$p/bridge.sha256"
+      - name: Package LoomDesktop.exe and compare Swift and Rust with the same CLI replay
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          p="$(cygpath -u "$RUNNER_TEMP")/records"
+          export LOOM_RUST_LIBRARY="$(pwd -W)/rust/target/release"
+          export LOOM_PHYSICS_LIBRARY="$LOOM_RUST_LIBRARY"
+          if ! python3 -c 'import sys; assert sys.platform == "win32"' 2>/dev/null; then
+            python3() { python "$@"; }
+            export -f python3
+          fi
+          for mode in before after; do
+            if test "$mode" = after; then
+              git apply ../checks/tiny-code.patch
+              git diff --check
+              git diff --stat
+              pwsh -NoProfile -File Scripts/build-rust.ps1 2>&1 | tee "$p/updated-bridge.log"
+              pwsh -NoProfile -File Scripts/build-rust.ps1 -Check 2>&1 | tee -a "$p/updated-bridge.log"
+              sha256sum "$LOOM_RUST_LIBRARY/loom_bridge.lib" | tee "$p/updated-bridge.sha256"
+            fi
+            log="$p/package-$mode.log"
+            if ! bash Devkit/desktop/package.sh > "$log" 2>&1; then
+              echo "::error::Failed to package $mode. See package-$mode.log in the wheel-callback-windows artifact."
+              grep -iaE 'error:|failed to|fatal |LNK[0-9]+|cannot |not found|No such file' "$log" | tail -25 | cut -c1-350 || true
+              tail -18 "$log" | cut -c1-350
+              df -h .
+              exit 1
+            fi
+            tail -4 "$log" | cut -c1-300
+            if test "$mode" = before; then sha256sum -c "$p/bridge.sha256"; else sha256sum -c "$p/updated-bridge.sha256"; fi
+            (
+              cd Devkit/desktop
+              sha256sum dist/LoomDesktop/{LoomDesktop.exe,loom_gpui.dll} | tee "$p/$mode.sha256"
+              ls -l dist/LoomDesktop > "$p/$mode-files.txt"
+              python -Bu ../../../checks/WheelProbe.py "$mode"
+            )
+          done
+          python -Bu ../checks/WheelProbe.py compare
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: wheel-callback-windows
+          path: ${{ runner.temp }}/records/
+          if-no-files-found: warn
+          retention-days: 4
