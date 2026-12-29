@@ -1,0 +1,87 @@
+name: Check actionable text inside containers and verify the nearest text handler
+on:
+  push:
+    branches: [codex/qa28-host-action-owner]
+permissions:
+  contents: read
+env:
+  REF: 2773adfcd4aa7839753807de4ea41e70d09f1a6d
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  labels:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 58
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare stock and patch on the same runner
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo '82b9e3c738e89630fa2b8cd1143b77d334324ff8024fe4c99898947689b001a8  ../checks/owner-tests.patch
+          577ce7d36e482ae2e5e842b5085dd43646aaef346e486b38a2f5b217774ce6aa  ../checks/owner-fix.patch' | sha256sum --check
+          git apply --check ../checks/owner-{tests,fix}.patch
+          run_bridge() {
+            local rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-bridge "${@:2}") > "../$1.log" 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tr -d '\r' < "../$1.log" | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' | LC_ALL=C sort > "../$1.fail"
+            tail -23 "../$1.log"
+            grep -q '^test result:' "../$1.log"
+          }
+          run_runtime() {
+            local rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-runtime) > "../$1-rt.log" 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tr -d '\r' < "../$1-rt.log" | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' | LC_ALL=C sort > "../$1-rt.fail"
+            tail -17 "../$1-rt.log"
+            grep -q '^test result:' "../$1-rt.log"
+          }
+          run_bridge old
+          run_runtime old
+          grep -Fxq 'page::interaction::tests::a_page_with_parts_that_only_swift_tells_is_left_to_it' ../old.fail
+          git apply ../checks/owner-tests.patch
+          run_bridge tests spoken_text_action
+          grep -Fxq 'page::state_tests::spoken_text_action_on_container' ../tests.fail
+          grep -Fq 'spoken_text_action_on_text ... ok' ../tests.log
+          git apply ../checks/owner-fix.patch
+          git diff --check
+          git diff |bash scripts/unsafe-diff.sh -
+          run_bridge new
+          run_runtime new
+          diff -u ../old-rt.fail ../new-rt.fail
+          if test -s ../new-rt.fail; then echo "::warning::Unchanged runtime failures"; cat ../new-rt.fail; fi
+          grep -Fq 'a_text_handler_without_action_ranges_leaves_the_label_readable ... ok' ../new.log
+          grep -Fq 'spoken_text_action_on_container ... ok' ../new.log
+          sed '/a_page_with_parts_that_only_swift_tells_is_left_to_it/d' ../old.fail > ../known.fail
+          grep -Fq 'a_protected_container_does_not_hide_unrelated_text_or_add_links ... ok' ../new.log
+          diff -u ../known.fail ../new.fail
+          if test -s ../new.fail; then echo "::warning::Unchanged failures on the stock branch"; cat ../new.fail; fi
+          cd rust
+          cargo test --offline --locked --lib -p loom-runtime access::
+          cargo test --offline --locked --lib -p loom-bridge --release -- a_protected_container_does_not_hide spoken_text_action a_text_handler_without_action_ranges_leaves_the_label_readable page_pointer_dispatches_only_the_hit_text_and_tracks_hover
