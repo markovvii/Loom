@@ -1,0 +1,78 @@
+name: Read and use real host action ranges on the Linux desktop
+on:
+  push:
+    branches: [codex/qa28-readout-of-hosted-text]
+permissions:
+  contents: read
+env:
+  SOURCE: 3b80707353002fbf979f109b5513bd9ba359698d
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  drive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 183
+    env:
+      LOOM_HOST_AVX2: 0
+      LOOM_NO_SWIFT_ENGINE: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LOOM_PORTABLE: '1'
+      LOOM_HOST_CAPTURE: '1'
+      CARGO_BUILD_JOBS: 4
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends gir1.2-gtk-3.0 imagemagick libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Exercise both desktop backends in an isolated X11 window
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          mkdir -p "$RUNNER_TEMP/proof"
+          bash -n ../checks/desktop.sh
+          echo '356a09d09ef37970dc42815ff8a57cc5cf065cb19e5eac92bc0b9d319a1a1cf1  ../checks/host-fix.patch' | sha256sum --check
+          git apply --check ../checks/host-fix.patch
+          cat ../checks/Range.swift >> Devkit/desktop/Tests/LoomDesktopTests/DesktopStageTests.swift
+          bash ../checks/desktop.sh before
+          git apply ../checks/host-fix.patch
+          git diff --check
+          git diff -- rust | bash scripts/unsafe-diff.sh -
+          bash ../checks/desktop.sh after
+          cd "$RUNNER_TEMP/proof"
+          diff -u before.tsv after.tsv || true
+          test "$(awk '$1=="rust" && $3~/^testRangeWith/ && $4=="pass" && $6>0{s++}END{print s+0}' after.tsv)" = 2
+          if awk 'NR==FNR{if($4=="pass")ok[$1 FS $3]=1;next} $4!="pass" && ok[$1 FS $3]{bad++}END{exit (bad>0)}' before.tsv after.tsv; then echo 'No new failure'; else exit 1;fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: readout-of-hosted-text
+          path: ${{ runner.temp }}/proof
+          retention-days: 5
