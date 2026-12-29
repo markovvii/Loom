@@ -1,0 +1,83 @@
+diff --git a/Devkit/gpui/src/desktop/window.rs b/Devkit/gpui/src/desktop/window.rs
+--- a/Devkit/gpui/src/desktop/window.rs
++++ b/Devkit/gpui/src/desktop/window.rs
+@@ -1975,6 +1975,12 @@
+     receive
+ }
+ 
++async fn dispatch_signals(mut events: impl futures::Stream<Item = bool> + Unpin, mut deliver: impl FnMut(bool)) {
++    while let Some(event) = events.next().await {
++        deliver(event);
++    }
++}
++
+ fn attend() {
+     if let Ok(mut signals) = SIGNALS.lock() {
+         signals.waiting = false;
+@@ -2220,7 +2226,7 @@
+         follow_memory(cx);
+         let first = options(0, title, extent, None, cx);
+         let window = cx.open_window(first, screen);
+-        let mut ready = futures::stream::select(media::notify().map(|_| false), signals().map(|_| true));
++        let ready = futures::stream::select(media::notify().map(|_| false), signals().map(|_| true));
+         cx.spawn(async move |cx| {
+             let Some(window) = opened(window, cx).await else {
+                 cx.update(refuse);
+@@ -2236,7 +2242,7 @@
+             if TICK.get().is_some() {
+                 window.update(cx, |_, window, _| window.resize(extent))?;
+             }
+-            while let Some(signalled) = ready.next().await {
++            dispatch_signals(ready, |signalled| {
+                 if signalled {
+                     attend();
+                 }
+@@ -2264,7 +2270,7 @@
+                     }
+                     stay::settle(cx);
+                 });
+-            }
++            }).await;
+             gpui::Result::<()>::Ok(())
+         })
+         .detach_and_log_err(cx);
+@@ -2784,6 +2790,39 @@
+ pub(crate) mod tests {
+     use super::*;
+     use gpui::TestAppContext;
++
++    #[test]
++    fn the_window_gets_a_turn_between_signals_even_if_each_queues_the_next() {
++        use std::{sync::Arc, task::{Context, Wake, Waker}};
++
++        struct Notified(AtomicBool);
++        impl Wake for Notified {
++            fn wake(self: Arc<Self>) { self.0.store(true, Ordering::SeqCst); }
++        }
++
++        let notified = Arc::new(Notified(AtomicBool::new(false)));
++        let waker = Waker::from(notified.clone());
++        let mut task = Context::from_waker(&waker);
++        let (send, receive) = futures::channel::mpsc::unbounded();
++        let seen = RefCell::new(Vec::new());
++        let mut work = std::pin::pin!(dispatch_signals(receive, |signal| {
++            seen.borrow_mut().push(signal);
++            if signal { send.unbounded_send(false).unwrap(); }
++        }));
++
++        send.unbounded_send(true).unwrap();
++        assert!(work.as_mut().poll(&mut task).is_pending());
++        assert_eq!(*seen.borrow(), [true]);
++        assert!(notified.0.swap(false, Ordering::SeqCst));
++        assert!(work.as_mut().poll(&mut task).is_pending());
++        assert_eq!(*seen.borrow(), [true, false]);
++        assert!(!notified.0.load(Ordering::SeqCst));
++        send.unbounded_send(false).unwrap();
++        assert!(notified.0.load(Ordering::SeqCst));
++        send.close_channel();
++        assert!(work.as_mut().poll(&mut task).is_ready());
++        assert_eq!(*seen.borrow(), [true, false, false]);
++    }
+ 
+     #[test]
+     fn a_bare_window_made_key_before_it_opens_takes_the_keyboard() {
