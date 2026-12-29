@@ -1,0 +1,23 @@
+diff --git a/rust/bridge/src/page.rs b/rust/bridge/src/page.rs
+index b7e2cff1e..95c29d6d6 100644
+--- a/rust/bridge/src/page.rs
++++ b/rust/bridge/src/page.rs
+@@ -3758,6 +3758,18 @@ VStack {
+         assert_eq!(e.state, crate::DONE);
+         assert!(page_wait(id, 5.0, false).unwrap().is_finite());
+         assert!(crate::free(id));
++
++        let shown = open(Some(&bytes), 2, Some(&step_packet(0., 4096, None)));
++        assert_eq!(shown.state, crate::DONE);
++        let id = shown.id;
++        assert_eq!(page_wait(id, 0., true), Some(0.));
++        assert_eq!(step(id, Some(&step_packet(0.1, 4096, None)), Output::Advance).state, crate::DONE);
++        let (moves, due) = motion_tests::schedule(id);
++        assert!(due.is_finite() && due > 0.1);
++        assert_eq!(page_wait(id, 0.1, true), Some(f64::INFINITY));
++        assert_eq!(page_wait(id, 0.1, false), Some(0.));
++        assert!(!moves, "the arc already has a deadline at {due}");
++        assert!(crate::free(id));
+     }
+ 
+     #[test]

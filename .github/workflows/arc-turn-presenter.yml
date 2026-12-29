@@ -1,0 +1,82 @@
+name: Let the presenter drive arc frames and preserve window and fallback scheduling
+on:
+  push:
+    branches: [codex/qa28-arc-turn-presenter]
+permissions:
+  contents: read
+env:
+  REF: d3d17e12084e37a8def88b95f544784bf9ec34ef
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  motion:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 58
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure Git for the runner
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          path: engine
+          persist-credentials: false
+      - name: Compare stock and patch on the same runner
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$(git rev-parse HEAD)" = "$REF"
+          rustup default stable
+          rustc --version
+          echo '04468c9419286c4b6302f58e696e502688370509c3ba5c6b06088dc62ef52b09  ../checks/host-tests.patch
+          4a6d7fed561917dde5474d75c0f199fed95bb5ea474705f6521e2bbe71d61b05  ../checks/host-fix.patch' | sha256sum --check
+          git apply --check ../checks/host-{tests,fix}.patch
+          run_bridge() {
+            local rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-bridge "${@:2}") > "../$1.log" 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tr -d '\r' < "../$1.log" | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' | LC_ALL=C sort > "../$1.fail"
+            tail -23 "../$1.log"
+            grep -q '^test result:' "../$1.log"
+          }
+          run_runtime() {
+            local rc=0
+            (cd rust && cargo test --offline --locked --lib -p loom-runtime) > "../$1-rt.log" 2>&1 || rc=$?
+            test "$rc" = 0 || test "$rc" = 101
+            tr -d '\r' < "../$1-rt.log" | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' | LC_ALL=C sort > "../$1-rt.fail"
+            tail -17 "../$1-rt.log"
+            grep -q '^test result:' "../$1-rt.log"
+          }
+          run_bridge old
+          run_runtime old
+          git apply ../checks/host-tests.patch
+          run_bridge tests inactive_window_pauses_endless_marks_and_asks_for_no_frames
+          grep -Fq 'the arc already has a deadline at' ../tests.log
+          git apply ../checks/host-fix.patch
+          git diff --check
+          git diff |bash scripts/unsafe-diff.sh -
+          run_bridge new
+          run_runtime new
+          diff -u ../old-rt.fail ../new-rt.fail
+          diff -u ../old.fail ../new.fail
+          grep -Fq 'inactive_window_pauses_endless_marks_and_asks_for_no_frames ... ok' ../new.log
+          if test -s ../new-rt.fail; then echo "::warning::Unchanged runtime failures"; cat ../new-rt.fail; fi
+          if test -s ../new.fail; then echo "::warning::Unchanged failures on the stock branch"; cat ../new.fail; fi
+          cd rust
+          cargo test --offline --locked --lib -p loom-bridge --release -- inactive_window_pauses_endless_marks_and_asks_for_no_frames page::motion_tests
+          cargo test --offline --locked -p loom-render --test runtime -- spinner radial_progress endless_keyframe wakes_the_page keyframes_the_display delayed_keyframe
