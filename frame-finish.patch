@@ -1,0 +1,269 @@
+diff --git a/Sources/LoomUI/Renderer/Glide.swift b/Sources/LoomUI/Renderer/Glide.swift
+index 619ac5697..f59738460 100644
+--- a/Sources/LoomUI/Renderer/Glide.swift
++++ b/Sources/LoomUI/Renderer/Glide.swift
+@@ -186,13 +186,11 @@ extension Screen {
+         _ = deliverScroll(to: e, at: last, dx: 0, dy: 0, timestamp: clock.now, precise: true, momentum: "ended", modifiers: Self.pointerModifiers(scrollModifiers))
+     }
+ 
+-    static var endsScrollAtRest: Bool = {
+-        #if os(Linux)
+-        return false
+-        #else
+-        return true
+-        #endif
+-    }()
++    #if os(Linux)
++    static var endsScrollAtRest = false
++    #else
++    static var endsScrollAtRest = true
++    #endif
+ 
+     static let wheelLineHeight = 40.0
+     static let wheelNotchLines = 3.0
+@@ -234,9 +232,7 @@ extension Screen {
+             return child.glide(child.local(p), dx: dx, dy: dy)
+         }
+         if owner.kind == .host { return hostWheel?(p, HostWheel(dx: dx, dy: dy, momentum: owner.last == nil ? .began : .changed)) == true }
+-        #if LOOM_PORTABLE && !os(Android)
+         if owner.kind == .page { return turnRustPage(p, dx: dx, dy: dy, precise: true, momentum: 4) == true }
+-        #endif
+         if owner.kind == .field {
+             guard let field = owner.field, field === painter.field, let e = field.element else { return false }
+             let limit = FieldLayout(e, type, field: field, texts: painter.texts).overflow, step = GlideOwner.step(min(field.scroll, limit), limit, by: dy)
+diff --git a/Sources/LoomUI/Renderer/LiveScroll.swift b/Sources/LoomUI/Renderer/LiveScroll.swift
+index 5f25b64f5..0c729487d 100644
+--- a/Sources/LoomUI/Renderer/LiveScroll.swift
++++ b/Sources/LoomUI/Renderer/LiveScroll.swift
+@@ -13,16 +13,15 @@ extension Screen: DocumentEventHost {
+     func scrollLive(_ step: ScrollStep, on e: Element, precise: Bool, fromPage: Bool = false) {
+         userScrolled()
+         guard step.axis == .vertical, e.kind == .scroll, followsLiveScroll else { return apply(step, to: e) }
+-        var step = step
++        var offset = CGFloat(step.newOffset)
+         if documentLiveScroll !== e || liveScrollIsGesture != precise {
+             let start = e.scrollOffset.y
+             endLiveScroll()
+             liveScrollIsGesture = precise
+             reportLiveScroll(e, started: true)
+-            let offset = step.newOffset + (fromPage ? 0 : Double(e.scrollOffset.y - start))
+-            step = ScrollStep(targetID: step.targetID, axis: step.axis, newOffset: Double(e.clampedScrollOffset(CGFloat(offset))), consumed: step.consumed)
++            offset = e.clampedScrollOffset(offset + (e.scrollOffset.y - start))
+         }
+-        apply(step, to: e, fromAction: fromPage)
++        apply(ScrollStep(to: offset, of: e), to: e, fromAction: fromPage && offset == CGFloat(step.newOffset))
+         reportLiveScrollStep(e)
+         cancelLiveEnd()
+         cancelLiveEnd = clock.schedule(precise ? scrollRouter.gestureTimeout : Self.wheelRest) { [weak self] in self?.liveScrollRests = true }
+diff --git a/Sources/LoomUI/Renderer/RustHostedPage.swift b/Sources/LoomUI/Renderer/RustHostedPage.swift
+index 583fe4ec3..9a18e953c 100644
+--- a/Sources/LoomUI/Renderer/RustHostedPage.swift
++++ b/Sources/LoomUI/Renderer/RustHostedPage.swift
+@@ -24,7 +24,6 @@ final class RustHostedPage: ElementBodies, HostTextCache {
+     private var holdsTab = false { didSet { if holdsTab != oldValue { TabGroup.holdHand(holdsTab) } } }
+     private let swipes: RowSwipes
+     private(set) var usesSwipes = false, holdsSwipes = true, isSwiping = false
+-    private var held: LoomRustSwipe.Held?
+     var rowRules = RowRules() { didSet { if rowRules != oldValue { sendRowRules() } } }
+ 
+     private let clock: Clock
+@@ -401,20 +400,14 @@ final class RustHostedPage: ElementBodies, HostTextCache {
+         return (ask([.string(name)]) ?? []).compactMap(LoomRustSwipe.Call.init).compactMap { call in element(call.id, call.node).map { ($0, call.argument) } }
+     }
+ 
+-    func takeSwipes() {
++    func takeSwipes(wake: (() -> Void)? = nil) {
+         guard usesSwipes, !holdsSwipes else { return }
+-        guard isSwiping || !swipes.isEmpty else { holdsSwipes = true; return }
++        let follows = wake != nil
++        guard follows || isSwiping || !swipes.isEmpty else { holdsSwipes = true; return }
+         guard let read = ask([.string("swipes")]).flatMap(LoomRustSwipe.read) else { return }
+-        (holdsSwipes, held) = (true, read.held)
+-        swipes.take(read.rows, held: held, root: runtime?.root) { element($0, $1) }
+-    }
+-
+-    func followSwipes(wake: () -> Void) {
+-        guard usesSwipes, !holdsSwipes, let read = ask([.string("swipes")]).flatMap(LoomRustSwipe.read) else { return }
+-        held = read.held
+-        if read.rows.allSatisfy(swipes.holds) {
+-            swipes.take(read.rows, held: held, root: nil) { _, _ in nil }
+-        } else { wake() }
++        if let wake, !read.rows.allSatisfy(swipes.holds) { return wake() }
++        if !follows { holdsSwipes = true }
++        swipes.take(read.rows, held: read.held, root: follows ? nil : runtime?.root) { follows ? nil : element($0, $1) }
+     }
+ 
+     private func giveSwipes() -> Bool {
+@@ -493,7 +486,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
+         (session, self.surface) = (nil, surface)
+         (pins, pinEntriesRead, pinTable) = ([:], nil, nil)
+         (slides, ghosts, hasTurned, drafts, raised, found, uncovered) = ([], [:], false, [], [], [], [:])
+-        (usesSwipes, isSwiping, held, followed) = (runtime.document.uses(.reveal, .onSwipe), false, nil, nil)
++        (usesSwipes, isSwiping, followed) = (runtime.document.uses(.reveal, .onSwipe), false, nil)
+         let glass = ["glassBase": nil, "glassBaseLight": "light", "glassBaseDark": "dark"].compactMapValues { palette.baseGlassTint($0) }
+         (colors, wallpaper) = (.record(palette.colors.merging(glass) { $1 }.mapValues { ink in .list([ink.r, ink.g, ink.b, ink.a].map { .double(min(1, max(0, $0))) }) }), (nil, 0))
+         (concealed, hasAirborne, holds) = ([], false, [])
+@@ -541,7 +534,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
+         pins.isEmpty || slidePins(state.projection(pins, scale: scale, shift: shift), state)
+     }
+ 
+-    private func path(_ element: Element) -> [Value]? { var known: [ObjectIdentifier: [Value]] = [:]; return runtime?.pagePath(to: element, &known) }
++    func path(_ element: Element) -> [Value]? { var known: [ObjectIdentifier: [Value]] = [:]; return runtime?.pagePath(to: element, &known) }
+ 
+     func mark(_ selection: TextSelection?, _ ink: (Element) -> Ink) -> Bool {
+         let next: [Value]? = selection.flatMap { selection in
+@@ -947,7 +940,7 @@ extension Screen {
+         physicsSimulation?.sync()
+         #endif
+         if !painter.swipes.isEmpty || held.isSwiping {
+-            held.followSwipes { held.wake { relayout() } }
++            held.takeSwipes { held.wake { self.relayout() } }
+             if held.holdsSwipes { _ = held.settle() }
+             painter.swipes.playIcons()
+         }
+diff --git a/Sources/LoomUI/Renderer/Screen.swift b/Sources/LoomUI/Renderer/Screen.swift
+index 6d83b911b..6299168d9 100644
+--- a/Sources/LoomUI/Renderer/Screen.swift
++++ b/Sources/LoomUI/Renderer/Screen.swift
+@@ -115,6 +115,11 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         } else if let reason = updateHostedPage(size, scale: scale, time: time) { return decline(reason) }
+         else if let handle = hostedPage?.handle { page = (handle, []) }
+         else { return decline("hosted page lost") }
++        if let list = documentLiveScroll {
++            if let y = hostedPage?.scrollOffsets(of: list)?.shown.y { list.settleScroll(at: y) }
++            if liveScrollRests { endLiveScroll() } else { followLiveScroll() }
++            if runtime.hasPendingChanges, let reason = updateHostedPage(size, scale: scale, time: time) { return decline(reason) }
++        }
+         #endif
+         (painter.time, rustPageTime) = (time, (time, clock.uptime()))
+         if rustWheelMoves {
+@@ -347,14 +352,17 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+ 
+     func turnRustPage(_ p: CGPoint, dx: Double, dy: Double, precise: Bool, phase: Int = 0, momentum: Int = 0, velocity: CGPoint = .zero) -> Bool? {
+         guard drawsRustPage, usesRustWheel, let page = rustPagePlace, hostedPage?.settle() != false else { return nil }
+-        if momentum == 0, turnsSwiftPage(dx: dx, dy: dy) { wakeHostedPage(); return nil }
++        if momentum == 0, hostedPage != nil, runtime.hasPagers, clock.now - rustTurnedAt > scrollRouter.gestureTimeout,
++           abs(dx) > abs(dy) || scrollRouter.isLocked(at: clock.now) {
++            wakeHostedPage()
++            return nil
++        }
+         let begins = phase == 0 && momentum == 0
+         if begins, refusesWheel?(p, HostWheel(dx: dx, dy: dy, precise: precise)) == true { return true }
+         if begins, documentLiveScroll != nil, liveScrollIsGesture != precise { endLiveScroll() }
+         if momentum != 0, runtime.hasPendingChanges { hostedPage?.follow(runtime) }
+         let before = hostedPage?.scrolls, field = painter.field
+-        var paths: [ObjectIdentifier: [Value]] = [:]
+-        if let field, let e = field.element, Field.multiline(e), let path = runtime.pagePath(to: e, &paths) {
++        if let field, let e = field.element, Field.multiline(e), let path = hostedPage?.path(e) {
+             _ = hostedPage?.observe([.string("editorWheel"), .list(path), .double(field.scroll), .double(FieldLayout(e, type, field: field, texts: painter.texts).overflow)])
+         }
+         let answer = wheelRustPage(page.handle, page.size, scale: page.scale, at: p, dx: dx, dy: dy, precise: precise, phase: phase, momentum: momentum, velocity: velocity)
+@@ -365,14 +373,21 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         if answer.moved {
+             rowsChanged?()
+             if let place = hostedPage?.turnedList, let list = place.element, list.kind == .scroll {
+-                if followsLiveScroll { scrollLive(ScrollStep(to: place.offset.y, of: list), on: list, precise: precise, fromPage: true) }
+-                else { userScrolled(); _ = list.adoptRustScroll(content: place.content, size: place.size, offset: place.offset) }
++                if followsLiveScroll {
++                    if begins && precise { Self.touchedScroll = list }
++                    if documentLiveScroll !== list, let start = before?.first(where: { $0.instance == place.instance }) {
++                        wakeForReading()
++                        list.settleScroll(at: start.offset.y)
++                    }
++                    scrollLive(ScrollStep(to: place.offset.y, of: list), on: list, precise: precise, fromPage: true)
++                    if hostedPage?.isAwake == true { _ = hostedPage?.readMotion() }
++                } else { userScrolled(); _ = list.adoptRustScroll(content: place.content, size: place.size, offset: place.offset) }
+             }
+         }
+         if begins { glideOwner = .page }
+         (rustWheelMoves, rustWheelPoint, rustRollPoint) = (true, begins && precise ? p : nil, precise ? nil : p)
+         if hostedPage?.usesSwipes == true {
+-            hostedPage?.followSwipes { wakeHostedPage() }
++            hostedPage?.takeSwipes { self.wakeHostedPage() }
+             if painter.swipes.tracksReveal { claimedWheel?(p, HostWheel(dx: dx, dy: dy, precise: precise)) }
+         }
+         if begins, precise, answer.consumed || answer.moved {
+@@ -395,11 +410,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+         return true
+     }
+ 
+-    private func turnsSwiftPage(dx: Double, dy: Double) -> Bool {
+-        guard hostedPage != nil, runtime.hasPagers, clock.now - rustTurnedAt > scrollRouter.gestureTimeout else { return false }
+-        return abs(dx) > abs(dy) || scrollRouter.isLocked(at: clock.now)
+-    }
+-
+     @discardableResult
+     func rollRustWheel(stopping: Bool = false) -> Bool {
+         guard rustWheelMoves, stopping || rustRollPoint != nil, let page = rustPagePlace else { return false }
+@@ -419,7 +429,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+     private func dropRustSwipe() {
+         guard drawsRustPage, let hostedPage, hostedPage.settle(), let page = rustPagePlace else { return }
+         _ = inputRustPage(page.handle, page.size, scale: page.scale, at: .zero, events: [[.int(14)]])
+-        hostedPage.followSwipes { wakeHostedPage() }
++        hostedPage.takeSwipes { self.wakeHostedPage() }
+         loom_host_redraw()
+     }
+     #else
+@@ -446,6 +456,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+     private func hostedMove(_ p: CGPoint, held: Bool, modifiers: UInt32) -> Bool { false }
+     private func followCursor(_ p: CGPoint) {}
+     func lookAfterRustScroll(_ p: CGPoint) {}
++    func turnRustPage(_ p: CGPoint, dx: Double, dy: Double, precise: Bool, momentum: Int = 0) -> Bool? { nil }
+     @discardableResult func rollRustWheel(stopping: Bool = false) -> Bool { false }
+     @discardableResult func endRustWheel(_ phase: Int, velocity: CGPoint = .zero) -> Bool { false }
+     func stretchRustPage(_ p: CGPoint, by delta: Double, vertical: Bool) -> Bool { false }
+@@ -2922,9 +2933,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+             wheelPath = WheelPath()
+         }
+         if top.painter.menu != nil { return true }
+-        #if LOOM_PORTABLE && !os(Android)
+         if !runtime.scrollHandlers, let moved = turnRustPage(p, dx: dx, dy: dy, precise: precise) { return moved }
+-        #endif
+         if precise, pullEdge(p, dx: dx, dy: dy) { return false }
+         if painter.swipes.tracks, swipe(p, dx: dx, dy: dy, precise: precise) { return true }
+         var topHit: Element?
+@@ -2982,9 +2991,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
+             return true
+         }
+         if receiver != nil, container == nil, wheelPath.owner != nil { return false }
+-        #if LOOM_PORTABLE && !os(Android)
+         if runtime.scrollHandlers, let moved = turnRustPage(p, dx: dx, dy: dy, precise: precise) { return moved }
+-        #endif
+         if let e = tokens {
+             apply(ScrollStep(to: e.clampedScrollOffset(e.scrollOffset.y - CGFloat(dy)), of: e), to: e)
+             glideOwner = GlideOwner(e, .scroll)
+diff --git a/rust/bridge/src/scroll.rs b/rust/bridge/src/scroll.rs
+index a2bb21ddb..6973578c5 100644
+--- a/rust/bridge/src/scroll.rs
++++ b/rust/bridge/src/scroll.rs
+@@ -2005,12 +2005,12 @@ pub fn live_event(
+     offset: f64,
+     previous: f64,
+ ) -> u8 {
+-    if !vertical || !follows {
++    if !vertical {
+         return 0;
+     }
+     match phase {
+-        1 => 1,
+-        2 if current && previous != offset => 2,
++        1 if follows => 1,
++        2 if follows && current && previous != offset => 2,
+         3 if current => 3,
+         _ => 0,
+     }
+@@ -2029,6 +2029,14 @@ fn live_events_follow_only_the_claimed_vertical_list() {
+     assert_eq!(live_event(1, true, false, true, 0., 0.), 0);
+ }
+ 
++#[test]
++fn removing_the_last_observer_still_closes_the_active_gesture() {
++    assert_eq!(live_event(1, true, false, false, 0., 0.), 0);
++    assert_eq!(live_event(2, true, false, true, 10., 0.), 0);
++    assert_eq!(live_event(3, true, false, true, 10., 0.), 3);
++    assert_eq!(live_event(3, true, false, false, 10., 0.), 0);
++}
++
+ use loom_runtime::{
+     controls::segments_wheel::{Route as SegmentRoute, SegmentsWheel, WheelEvent},
+     identity::InstanceId,
