@@ -1,0 +1,249 @@
+diff --git a/Sources/LoomSpelling/LoomSpellingText.swift b/Sources/LoomSpelling/LoomSpellingText.swift
+index ee97f998c..640a5abfd 100644
+--- a/Sources/LoomSpelling/LoomSpellingText.swift
++++ b/Sources/LoomSpelling/LoomSpellingText.swift
+@@ -36,42 +36,11 @@ public enum LoomSpellingScript: Hashable, Sendable, CaseIterable {
+     }
+ 
+     public init?(tag: String) {
+-        let parts = tag.lowercased().split { $0 == "-" || $0 == "_" }
+-        guard let language = parts.first else { return nil }
+-        if parts.contains("latn") || parts.contains("latin") {
+-            self = .latin
+-        } else if parts.contains("cyrl") {
+-            self = .cyrillic
+-        } else if parts.contains("arab") {
+-            self = .arabic
+-        } else if parts.contains("mong") {
+-            return nil
+-        } else {
+-            self.init(language: String(language))
+-        }
++        self.init(code: loom_spelling_script(tag, tag.utf8.count, true))
+     }
+ 
+     public init?(language: String) {
+-        switch language.lowercased() {
+-        case "el": self = .greek
+-        case "ru", "uk", "be", "bg", "mk", "sr", "kk", "ky", "tg", "tt", "mn", "ba", "cv", "os", "sah", "rue", "ce", "kv", "udm": self = .cyrillic
+-        case "hy": self = .armenian
+-        case "he", "iw", "yi": self = .hebrew
+-        case "ar", "fa", "ur", "ug", "ps", "ckb", "sd": self = .arabic
+-        case "hi", "mr", "ne", "sa", "bho", "mai": self = .devanagari
+-        case "bn", "as": self = .bengali
+-        case "pa": self = .gurmukhi
+-        case "gu": self = .gujarati
+-        case "ta": self = .tamil
+-        case "te": self = .telugu
+-        case "kn": self = .kannada
+-        case "ml": self = .malayalam
+-        case "si": self = .sinhala
+-        case "ka": self = .georgian
+-        case "ko": self = .hangul
+-        case "th", "lo", "km", "my", "bo", "ja", "zh": return nil
+-        default: self = .latin
+-        }
++        self.init(code: loom_spelling_script(language, language.utf8.count, false))
+     }
+ }
+ 
+diff --git a/rust/bridge/include/loom_spelling.h b/rust/bridge/include/loom_spelling.h
+index 8708b65d6..f91ed6228 100644
+--- a/rust/bridge/include/loom_spelling.h
++++ b/rust/bridge/include/loom_spelling.h
+@@ -5,6 +5,7 @@
+ 
+ typedef struct { size_t start; size_t end; bool ok; } LoomSpellingRange;
+ 
++uint8_t loom_spelling_script(const char *_Nonnull text, size_t length, bool tag);
+ LoomBridgeAnswer loom_spelling_words(const uint16_t *_Nonnull text, size_t length);
+ LoomBridgeAnswer loom_spelling_scan(const uint16_t *_Nonnull text, size_t length, size_t start, size_t end);
+ LoomSpellingRange loom_spelling_surroundings(const uint16_t *_Nonnull text, size_t length, size_t start, size_t end);
+diff --git a/rust/bridge/src/border.rs b/rust/bridge/src/border.rs
+index 1405f683f..63ef2843c 100644
+--- a/rust/bridge/src/border.rs
++++ b/rust/bridge/src/border.rs
+@@ -603,6 +603,11 @@ extern "C" fn loom_wire_bytes_json(
+     })
+ }
+ 
++#[unsafe(no_mangle)]
++extern "C" fn loom_spelling_script(text: *const c_char, length: usize, tag: bool) -> u8 {
++    guard(u8::MAX, || code_text(text.cast(), length, u8::MAX, |text| spelling::script(text, tag)))
++}
++
+ #[unsafe(no_mangle)]
+ extern "C" fn loom_spelling_words(text: *const u16, length: usize) -> LoomBridgeAnswer {
+     guard(FAILED_ANSWER, || lend(text, length, spelling::words))
+@@ -9078,6 +9083,28 @@ mod spelling_tests {
+     use super::*;
+     use std::ptr::{null, null_mut};
+ 
++    #[test]
++    fn dictionary_tags_choose_one_script_and_preserve_character_boundaries() {
++        let read = |s: &str, tag| loom_spelling_script(s.as_ptr().cast(), s.len(), tag);
++        assert_eq!(read("sR-LATIN-rs", true), 0);
++        assert_eq!(read("el_Mong_Cyrl_Arab_Latn", true), 0);
++        assert_eq!(read("el_Mong_Arab_cyrL", true), 2);
++        assert_eq!(read("el_Mong_Arab", true), 5);
++        assert_eq!(read("mn-Mong", true), u8::MAX);
++        assert_eq!(read("___el--GR", true), 1);
++        assert_eq!(read("ru-\u{301}", true), 0);
++        assert_eq!(read("ru-🇺🇸", true), 2);
++        assert_eq!(read("Ko", true), 16);
++        assert_eq!(read("sr-Cyrl", false), 0);
++        assert_eq!(read("sr-Cyrl", true), 2);
++        assert_eq!(read("zh", false), u8::MAX);
++        assert_eq!(read("-_", true), u8::MAX);
++        assert_eq!(read("", true), u8::MAX);
++        assert_eq!(read("", false), 0);
++        assert_eq!(loom_spelling_script(null(), 1, false), u8::MAX);
++        assert_eq!(loom_spelling_script([0xff_u8].as_ptr().cast(), 1, true), u8::MAX);
++    }
++
+     #[test]
+     fn spelling_c_entry_points_refuse_null_and_round_trip() {
+         let aff = b"SET UTF-8\nTRY aehlorstw\n";
+diff --git a/rust/bridge/src/spelling.rs b/rust/bridge/src/spelling.rs
+index a990c9705..fa8ce8e3a 100644
+--- a/rust/bridge/src/spelling.rs
++++ b/rust/bridge/src/spelling.rs
+@@ -332,6 +332,29 @@ fn push_header(word: &Word, parts: usize, joined: usize, out: &mut Vec<u8>) {
+     push_utf8_u16(&word.letters, out);
+ }
+ 
++pub(crate) fn script(text: &str, tag: bool) -> u8 {
++    let script = if !tag {
++        Script::language(text)
++    } else if text.is_ascii() {
++        Script::from_tag_parts(text.split(['-', '_']))
++    } else {
++        let mut rest = text;
++        Script::from_tag_parts(std::iter::from_fn(|| {
++            if rest.is_empty() {
++                return None;
++            }
++            let length = loom_strings::characters(rest)
++                .take_while(|c| !matches!(*c, "-" | "_"))
++                .map(str::len)
++                .sum();
++            let (part, tail) = rest.split_at(length);
++            rest = tail.get(1..).unwrap_or_default();
++            Some(part)
++        }))
++    };
++    script.map_or(u8::MAX, script_code)
++}
++
+ fn script_code(script: Script) -> u8 {
+     match script {
+         Script::Latin => 0,
+diff --git a/rust/spelling/src/text.rs b/rust/spelling/src/text.rs
+index 3fe0f12a9..c4d5534e1 100644
+--- a/rust/spelling/src/text.rs
++++ b/rust/spelling/src/text.rs
+@@ -27,6 +27,62 @@ pub enum Script {
+ }
+ 
+ impl Script {
++    pub fn from_tag_parts<'a>(parts: impl Iterator<Item = &'a str>) -> Option<Self> {
++        let mut parts = parts.filter(|part| !part.is_empty());
++        let language = parts.next()?;
++        let mut cyrillic = false;
++        let mut arabic = false;
++        let mut mongolian = false;
++        for part in std::iter::once(language).chain(parts) {
++            if part.eq_ignore_ascii_case("latn") || part.eq_ignore_ascii_case("latin") {
++                return Some(Self::Latin);
++            }
++            cyrillic |= part.eq_ignore_ascii_case("cyrl");
++            arabic |= part.eq_ignore_ascii_case("arab");
++            mongolian |= part.eq_ignore_ascii_case("mong");
++        }
++        if cyrillic {
++            Some(Self::Cyrillic)
++        } else if arabic {
++            Some(Self::Arabic)
++        } else if mongolian {
++            None
++        } else {
++            Self::language(language)
++        }
++    }
++
++    pub fn language(language: &str) -> Option<Self> {
++        let lower;
++        let language = if language.bytes().all(|c| c.is_ascii_lowercase()) {
++            language
++        } else {
++            lower = language.to_lowercase();
++            &lower
++        };
++        Some(match language {
++            "el" => Self::Greek,
++            "ru" | "uk" | "be" | "bg" | "mk" | "sr" | "kk" | "ky" | "tg" | "tt" | "mn" | "ba" | "cv" | "os"
++            | "sah" | "rue" | "ce" | "kv" | "udm" => Self::Cyrillic,
++            "hy" => Self::Armenian,
++            "he" | "iw" | "yi" => Self::Hebrew,
++            "ar" | "fa" | "ur" | "ug" | "ps" | "ckb" | "sd" => Self::Arabic,
++            "hi" | "mr" | "ne" | "sa" | "bho" | "mai" => Self::Devanagari,
++            "bn" | "as" => Self::Bengali,
++            "pa" => Self::Gurmukhi,
++            "gu" => Self::Gujarati,
++            "ta" => Self::Tamil,
++            "te" => Self::Telugu,
++            "kn" => Self::Kannada,
++            "ml" => Self::Malayalam,
++            "si" => Self::Sinhala,
++            "ka" => Self::Georgian,
++            "ko" => Self::Hangul,
++            "th" | "lo" | "km" | "my" | "bo" | "ja" | "zh" => return None,
++            _ => Self::Latin,
++        })
++    }
++
+     pub fn of(letter: u16) -> Option<Self> {
+         Some(match letter {
+             0x41..=0x5A | 0x61..=0x7A | 0xAA | 0xBA => Self::Latin,
+diff --git a/rust/spelling/tests/text.rs b/rust/spelling/tests/text.rs
+index e9bd9974d..98a5b24f9 100644
+--- a/rust/spelling/tests/text.rs
++++ b/rust/spelling/tests/text.rs
+@@ -1,5 +1,37 @@
+ use loom_spelling::{Script, finished, surroundings, words};
+ 
++#[test]
++fn languages_of_the_system_dictionaries() {
++    use Script::*;
++    for (languages, script) in [
++        ("en EN xyz Hİ", Latin),
++        ("el", Greek),
++        ("ru uk be bg mk sr kk ky tg tt mn ba cv os sah rue ce kv udm", Cyrillic),
++        ("hy", Armenian),
++        ("he iw yi", Hebrew),
++        ("ar fa ur ug ps ckb sd", Arabic),
++        ("hi mr ne sa bho mai", Devanagari),
++        ("bn as", Bengali),
++        ("pa", Gurmukhi),
++        ("gu", Gujarati),
++        ("ta", Tamil),
++        ("te", Telugu),
++        ("kn", Kannada),
++        ("ml", Malayalam),
++        ("si", Sinhala),
++        ("ka", Georgian),
++        ("ko", Hangul),
++    ] {
++        for language in languages.split_whitespace() {
++            assert_eq!(Script::language(language), Some(script), "{language}");
++            assert_eq!(Script::language(&language.to_uppercase()), Some(script), "{language}");
++        }
++    }
++    for language in ["th", "lo", "km", "my", "bo", "ja", "zh"] {
++        assert_eq!(Script::language(language), None, "{language}");
++    }
++}
++
+ fn shown(text: &str) -> Vec<String> {
+     let letters: Vec<u16> = text.encode_utf16().collect();
+     words(&letters, 0..letters.len())
