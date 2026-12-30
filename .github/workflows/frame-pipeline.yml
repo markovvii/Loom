@@ -1,0 +1,121 @@
+name: Render real sample pictures through the desktop frame store
+on:
+  push:
+    branches: [codex/qa28-frame-pipeline]
+permissions:
+  contents: read
+env:
+  SOURCE: 89474a12da43e36d95cbde40574b1512e0cd540c
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -q
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+      - name: Verify the exact inputs and add only the probe
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          sha256sum --check <<'FILES'
+          7387683378fa1ff3e54f07316ea98815c25a3be82d4ca7f85b800e841280b085  Devkit/gpui/Cargo.lock
+          58e2dbc3b07a94b51a746feff106628295fefefd8e0bc005cfa7c57201db72d2  ../checks/LivePanel.rs
+          c133fc4379c37b6840e34f64e12313e76ac722b8a91f7e104835320b8f5a292a  ../checks/FrameCompare.py
+          2b3696917eabedbee81c7967e12c3edfd822488408df276a3892d0340c39da13  ../checks/visible.patch
+          FILES
+          git apply --whitespace=error --check ../checks/visible.patch
+          python -B - <<'PY'
+          from pathlib import Path
+          manifest=Path("Devkit/gpui/Cargo.toml")
+          lock=manifest.with_suffix(".lock")
+          rev='92df98dc209bc39b1e567ec74a8c86a0af5239de'
+          repo='https://github.com/dkaraush/tlottie'
+          text=lock.read_text()
+          assert "git+"+repo+"?rev="+rev+"#"+rev in text
+          p=manifest.read_text()
+          assert p.count('[dev-dependencies]')==1 and 'tlottie =' not in p
+          manifest.write_bytes(p.replace('[dev-dependencies]', '[dev-dependencies]\ntlottie = { git = "'+repo+'", rev = "'+rev+'" }').encode())
+          start=text.index('name = "loom-gpui"\n')
+          end=text.index('\n\n',start)
+          spec=text[start:end]
+          assert spec.count(' "tiny-skia-path",')==1 and '"tlottie"' not in spec
+          lock.write_bytes((text[:start]+spec.replace(' "tiny-skia-path",', ' "tiny-skia-path",\n "tlottie",')+text[end:]).encode())
+          PY
+          cat ../checks/LivePanel.rs >> rust/render/frame_pictures.rs
+          git diff |bash scripts/unsafe-diff.sh -
+          cargo --version && rustc --version
+          (cd Devkit/gpui && cargo metadata --format-version 1 --locked > /dev/null)
+      - name: Build both versions of the GPUI tests in Release
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_STRIP: 'debuginfo'
+        run: |
+          set -euo pipefail
+          ext=
+          if [[ "$RUNNER_OS" = Windows ]]; then ext=.exe; fi
+          for variant in before after; do
+            if [[ "$variant" = after ]]; then git apply --whitespace=error ../checks/visible.patch; fi
+            if ! (cd Devkit/gpui && cargo test -j 3 --locked --release --no-run --features capture --lib --message-format json-render-diagnostics) > "../$variant-compiler.jsonl" 2> "../$variant-output.log"; then
+              tail -80 "../$variant-output.log"
+              exit 1
+            fi
+            python -B - "$variant" "$ext" <<'PY'
+          import sys, json, shutil
+          from pathlib import Path
+          v, ext = sys.argv[1:]
+          all_rows=[json.loads(line) for line in Path('../'+v+'-compiler.jsonl').read_text(encoding="utf-8").splitlines()]
+          candidates=[r['executable'] for r in all_rows if r.get('executable') and r.get('target',{}).get('name')=='loom_gpui']
+          assert len(candidates)==1, candidates
+          shutil.copy2(candidates[0], '../'+v+ext)
+          PY
+            LOOM_COST_GROUP=4 "../$variant$ext" checked_finite_passes::picture_round_trip_cost --nocapture --test-threads=1
+            "../$variant$ext" a_finite_picture_in_a_fling_matches_a_fresh_page_on_every_display_tick --nocapture --test-threads=1
+          done
+          git diff --check
+          git diff --exit-code -- Devkit/gpui/Cargo.lock
+      - name: Alternate the two binaries
+        run: |
+          set -euo pipefail
+          ext=
+          if [[ "$RUNNER_OS" = Windows ]]; then ext=.exe; fi
+          python -B ../checks/FrameCompare.py "../before$ext" "../after$ext" | tee ../panels.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: frame-pipeline-${{ matrix.os }}
+          path: |
+            panels.json
+            panels.txt
+            before-output.log
+            after-output.log
+          retention-days: 7
+          if-no-files-found: warn
