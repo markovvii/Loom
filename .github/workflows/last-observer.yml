@@ -1,0 +1,123 @@
+name: End a scroll when its last listener disappears
+on:
+  push:
+    branches: [codex/qa28-last-observer]
+permissions:
+  contents: read
+env:
+  SOURCE: 3068bb5c7bd43319e8b4fda302a2868edfa52a43
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Check the real bridge with and without the fix
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo 'b93e746314111128f0e4c5ceee256a867a9e672ad0eaaf277d5d21ff033aeea3  rust/bridge/src/scroll.rs' | sha256sum --check
+          echo '9640be2bda465b617d3bd353d65f180f7d04b88c2e117ed5c2e8ede8275caeac  ../checks/observer.patch' | sha256sum --check
+          echo '676b69d3e1a2fbb119d735ff2d6cdca741cf4c4dd78935c882b6f994cbcf408c  ../checks/observer-test.patch' | sha256sum --check
+          rustup default stable
+          rustc --version
+          git apply ../checks/observer-test.patch
+          result=0
+          (cd rust; cargo test --locked -p loom-bridge --lib the_current_scroll_ends_even_after_the_last_observer_leaves) > ../before.log 2>&1 || result=$?
+          tail -32 ../before.log
+          test "$result" -ne 0
+          grep -F 'the_current_scroll_ends_even_after_the_last_observer_leaves ... FAILED' ../before.log
+          git apply --reverse ../checks/observer-test.patch
+          git diff --exit-code HEAD
+          git apply --whitespace=error ../checks/observer.patch
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          (cd rust; cargo test --locked -p loom-bridge --lib scroll:: -- --test-threads=3) | tee ../after.log
+          grep -F 'the_current_scroll_ends_even_after_the_last_observer_leaves ... ok' ../after.log
+  drive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 183
+    env:
+      LOOM_HOST_AVX2: 0
+      LOOM_NO_SWIFT_ENGINE: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LOOM_PORTABLE: '1'
+      LOOM_HOST_CAPTURE: '1'
+      CARGO_BUILD_JOBS: 4
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: c3b6f606125649fbe50f592fc82a694f741a71f1
+          path: engine
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -q install -y --no-install-recommends gir1.2-gtk-3.0 imagemagick libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Exercise the two gestures through the host with identical bridge source
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "c3b6f606125649fbe50f592fc82a694f741a71f1"
+          echo 'b93e746314111128f0e4c5ceee256a867a9e672ad0eaaf277d5d21ff033aeea3  rust/bridge/src/scroll.rs' | sha256sum --check
+          echo '9640be2bda465b617d3bd353d65f180f7d04b88c2e117ed5c2e8ede8275caeac  ../checks/observer.patch' | sha256sum --check
+          echo 'ba84a3fbeb6265546fbf7749e01a3f00c8f000d014927997dd633c40b6852e56  ../checks/Gesture.swift' | sha256sum --check
+          echo '9ef80ceb8e50d42299b68c6095f49c8f4c1e26f06da3b6a8b945fa1e93177d3b  ../checks/Observed.sh' | sha256sum --check
+          cat ../checks/Gesture.swift >> Devkit/desktop/Tests/LoomDesktopTests/RustHostedAppScrollTests.swift
+          bash ../checks/Observed.sh before
+          git apply --whitespace=error ../checks/observer.patch
+          bash ../checks/Observed.sh after
+          logs="$RUNNER_TEMP/proof"
+          LC_ALL=C comm -13 "$logs/before.fail" "$logs/after.fail" |tee "$logs/new.fail"
+          test ! -s "$logs/new.fail"
+          diff -u "$logs/before.pass" "$logs/after.pass"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: two-scrolls
+          path: ${{ runner.temp }}/proof
+          retention-days: 3
