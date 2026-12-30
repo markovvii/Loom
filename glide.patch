@@ -1,0 +1,31 @@
+diff --git a/Devkit/gpui/src/desktop/window/contact.rs b/Devkit/gpui/src/desktop/window/contact.rs
+index e1c27671b..ff10efb96 100644
+--- a/Devkit/gpui/src/desktop/window/contact.rs
++++ b/Devkit/gpui/src/desktop/window/contact.rs
+@@ -451,12 +451,26 @@ pub(in crate::desktop) fn move_scene(scene: stage::Scene, at: Point<Pixels>) ->
+     super::GLIDES_AFTER_LIFT.set(Some(false));
+     MOMENTUM.set(super::Momentum::lifted(false, 0.04));
+     MOVES.set((0, 0.));
++    let route = ROUTE.get();
+     let one = advance(0.05, 2., TouchPhase::Moved, ScrollSource::default());
+     let two = advance(0.06, 3., TouchPhase::Moved, ScrollSource::default());
+     assert!(one.scene.shares_strip(&two.scene));
+     assert_eq!(MOVES.get(), (0, 0.));
+     advance(0.07, 0., TouchPhase::Moved, ScrollSource::default());
+     assert_eq!(MOVES.get(), (2, 5.));
++    ROUTE.set(route);
++    MOMENTUM.set(super::Momentum::lifted(false, 0.08));
++    MOVES.set((0, 0.));
++    advance(0.09, 2., TouchPhase::Moved, ScrollSource::default());
++    advance(0.10, 3., TouchPhase::Moved, ScrollSource::default());
++    assert_eq!(MOVES.get(), (0, 0.));
++    finish();
++    assert_eq!(MOVES.get(), (2, 5.));
++    advance(0.11, 4., TouchPhase::Moved, ScrollSource::default());
++    flush();
++    assert_eq!(MOVES.get(), (2, 5.), "a stopped glide sent a late delta");
++    advance(0.12, -1., TouchPhase::Started, ScrollSource::default());
++    assert_eq!(MOVES.get(), (3, 4.), "a new gesture must scroll");
+     super::GLIDES_AFTER_LIFT.set(None);
+     thread_local! { static LIFTS: Cell<usize> = const { Cell::new(0) }; }
+     extern "C" fn lifted(_: f64, _: f64) -> bool {
