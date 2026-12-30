@@ -1,0 +1,54 @@
+name: Verify the button seen by a reader before and after a neighboring update
+on:
+  push:
+    branches: [codex/qa28-reader-tick]
+permissions:
+  contents: read
+env:
+  SOURCE: a4bb65a3362497a677a66db11c7d60f96705d9e9
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Check the published row guards and a stable button in a changing page
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo '27fe4d35e7ea42a82e0c2234d67a6ff3d74c2033ba78dc851aab61261fd96229  ../checks/ReaderProbe.rs' | sha256sum --check
+          python3 -B - <<'PY'
+          from pathlib import Path
+          file=Path('rust/bridge/src/page/interaction.rs')
+          src=file.read_text()
+          marker="    #[test]\n    fn a_reader_presses_a_page_that_only_moved_since_it_was_told()"
+          assert src.count(marker)==1
+          file.write_text(src.replace(marker,Path('../checks/ReaderProbe.rs').read_text()+"\n"+marker))
+          PY
+          cd rust
+          rustup default stable
+          rustc --version
+          cargo test --locked -p loom-bridge --lib -- a_reader_reads_the_same_button_again_after_a_tick a_reader_presses_a_page_that_only_moved_since_it_was_told spoken_actions_stop_when --nocapture --test-threads=1
