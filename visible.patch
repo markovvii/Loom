@@ -1,0 +1,177 @@
+diff --git a/rust/motion/src/frame_source.rs b/rust/motion/src/frame_source.rs
+index 36b686a8a..c0f4e4da7 100644
+--- a/rust/motion/src/frame_source.rs
++++ b/rust/motion/src/frame_source.rs
+@@ -411,26 +411,30 @@ impl<P> FrameStore<P> {
+         let mut seen: HashSet<&ClockId> = HashSet::new();
+         self.swept = true;
+         let mut held: HashSet<(&FrameKey, usize)> = HashSet::new();
+-        let mut frames: HashSet<&FrameKey> = HashSet::new();
++        #[derive(Default)]
++        struct VisibleFrame {
++            wanted: bool,
++            replay: bool,
++        }
++        let mut frames: HashMap<&FrameKey, VisibleFrame> = HashMap::new();
+         for element in self.elements.values() {
+             seen.insert(&element.clock);
+-            frames.insert(&element.frame);
++            frames.entry(&element.frame).or_default().wanted = true;
+             if !element.ahead.is_empty() && !self.pictures.get(&element.frame).is_some_and(|pictures| pictures.loops) {
+                 held.extend(element.ahead.iter().map(|&index| (&element.frame, index)));
+             }
+             if let Some((frame, index)) = &element.picture {
+-                frames.insert(frame);
++                frames.entry(frame).or_default();
+                 held.insert((frame, *index));
+             }
+         }
+-        let keys: HashSet<&str> = frames.iter().map(|frame| frame.key.as_str()).collect();
++        let keys: HashSet<&str> = frames.keys().map(|frame| frame.key.as_str()).collect();
+         for (key, source) in &mut self.sources {
+             source.visible = keys.contains(key.as_str());
+             if source.visible {
+                 source.used = now;
+             }
+         }
+-        let wanted: HashSet<&FrameKey> = self.elements.values().map(|element| &element.frame).collect();
+         let mut unsent: HashSet<String> = HashSet::new();
+         self.asks.retain(|ask| match ask {
+             FrameAsk::Open { key } => {
+@@ -441,7 +445,7 @@ impl<P> FrameStore<P> {
+                 keeps
+             }
+             FrameAsk::Frames { request, frame, .. } => {
+-                let keeps = wanted.contains(frame);
++                let keeps = frames.get(frame).is_some_and(|visible| visible.wanted);
+                 if !keeps
+                     && let Some(pictures) = self.pictures.get_mut(frame)
+                 {
+@@ -452,12 +456,19 @@ impl<P> FrameStore<P> {
+             FrameAsk::Close { .. } => true,
+         });
+         let sources = &self.sources;
++        let room_for_replays = self.bytes <= STORE_BYTES - BATCH_BYTES;
+         self.clocks.retain(|id, clock| {
+-            if !seen.contains(id) {
++            let visible = seen.contains(id);
++            if !visible {
+                 clock.clock.leave_sight(clock.at);
++            } else if room_for_replays && let ClockId::Own(owner, element) = id
++                && clock.clip.is_some_and(|clip| clip.passes > 1 && !clip.retained)
++                && let Some(item) = self.elements.get(&(*owner, *element))
++            {
++                frames.entry(&item.frame).or_default().replay = true;
+             }
+             match id {
+-                ClockId::Own(..) => seen.contains(id),
++                ClockId::Own(..) => visible,
+                 ClockId::Shared(name) => frame_key(name)
+                     .and_then(|key| sources.get(key))
+                     .is_some_and(|source| now - source.used <= KEEP_SECONDS),
+@@ -465,14 +476,17 @@ impl<P> FrameStore<P> {
+         });
+         let bytes = &mut self.bytes;
+         self.pictures.retain(|frame, pictures| {
+-            let is_seen = frames.contains(frame);
++            let visible = frames.get(frame);
++            let is_seen = visible.is_some();
+             pictures.visible = is_seen;
+             if is_seen {
+                 pictures.used = now;
+             } else {
+                 (pictures.failed, pictures.asked) = (false, None);
+             }
+-            if !pictures.loops {
++            let replay = visible.is_some_and(|active| active.replay) && !pictures.failed
++                && pictures.frames.values().all(|(_, size)| size.saturating_mul(pictures.total) <= BATCH_BYTES);
++            if !pictures.loops && !replay {
+                 pictures.frames.retain(|&index, (_, size)| {
+                     let keeps = if is_seen {
+                         held.contains(&(frame, index))
+@@ -839,6 +853,85 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn two_turns_share_pixels_without_looping_after_the_stop() {
++        for (name, end) in [
++            ("frames:a:once:count=2:end=first:rate=30:tint", 0),
++            ("frames:a:once:count=2:end=last:rate=30:tint", 15),
++        ] {
++            let mut host = Host::started(16, 16, name);
++            host.see(0., &[(1, name)]);
++            assert!(host.answer());
++            for tick in 0..=32 {
++                let frame = if tick == 32 { end } else { tick % 16 };
++                assert_eq!(host.see(tick as f64 / 16., &[(1, name)]), [Some(frame)]);
++                if tick % 2 == 1 {
++                    host.answer();
++                }
++            }
++            assert_eq!(host.log(), ["0+4/1", "4+4/1", "8+4/1", "12+4/1"]);
++            assert_eq!(host.store.bytes(), 256);
++            assert!(host.store.loop_frame(0, 1, 3.).is_none());
++            assert_eq!(host.see(3., &[(1, name)]), [Some(end)]);
++            assert!(host.log().is_empty());
++        }
++    }
++
++    #[test]
++    fn pictures_for_a_second_turn_can_make_room_or_leave_early() {
++        let name = "frames:a:once:count=2";
++        let mut host = Host::started(32, 32, name);
++        host.see(0., &[(1, name)]);
++        assert!(host.answer());
++        for tick in 0..=18 {
++            host.see(tick as f64 / 32., &[(1, name)]);
++            host.answer();
++        }
++        assert!(host.store.bytes() >= 19 * 256);
++        host.store.make_room(STORE_BYTES - 8 * 256);
++        assert!(host.store.bytes() <= 8 * 256);
++        assert_eq!(host.see(19. / 32., &[(1, name)]), [Some(19)]);
++        host.see(0.7, &[]);
++        assert_eq!(host.store.bytes(), 256);
++    }
++
++    #[test]
++    fn large_replays_do_not_keep_an_earlier_pass() {
++        let name = "frames:a:once:count=2";
++        for (frames, row) in [(5000, 32), (32, 8192)] {
++            let mut host = Host::started(frames, 32, name);
++            host.see(0., &[(1, name)]);
++            for tick in 0..=18 {
++                if let Some((request, _, _, count, _)) = host.waiting.pop_front() {
++                    assert!(host.store.deliver(request, row, &vec![0; row * 8 * count]));
++                }
++                assert_eq!(host.see(tick as f64 / 32., &[(1, name)]), [Some(tick)]);
++            }
++            assert!(host.store.bytes() <= 7 * row * 8);
++        }
++    }
++
++    #[test]
++    fn replay_leaves_room_to_retain_another_clip() {
++        let mut store: FrameStore = FrameStore::default();
++        for tick in 0..2 {
++            draw(&mut store, tick as f64 / 30., &[(99, 4064)]);
++        }
++        let first = (1, "frames:a:once:count=2", 60);
++        let second = (2, "frames:a:once", 62);
++        pass(&mut store, 0.1, &[first]);
++        store.opened("a", FrameInfo { width: 60, height: 60, frames: 60, rate: 30, tintable: false });
++        for tick in 4..20 {
++            pass(&mut store, tick as f64 / 30., &[first]);
++            answer(&mut store);
++        }
++        for tick in 20..24 {
++            pass(&mut store, tick as f64 / 30., &[first, second]);
++            answer(&mut store);
++        }
++        assert!(store.retain_clip(0, 2));
++    }
++
+     #[test]
+     fn equal_pictures_open_once_ask_one_batch_and_keep_one_copy() {
+         let mut host = Host::new(30, 30);
