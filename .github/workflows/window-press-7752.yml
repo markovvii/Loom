@@ -1,0 +1,155 @@
+name: Check Windows wheel and press events before and after the landed repair
+on:
+  push:
+    branches: [codex/qa28-window-press-7752]
+permissions:
+  contents: read
+env:
+  BASE: cdc3e0a324c7d71b622fde6c1f89abf28dc5778d
+  SOURCE: 128375b064f39a18e46d894111c785a641c0a59d
+  GIT_CONFIG_COUNT: '2'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  GIT_CONFIG_KEY_1: core.longpaths
+  GIT_CONFIG_VALUE_1: 'true'
+  LOOM_NO_SWIFT_ENGINE: '0'
+  LOOM_HOST_CAPTURE: '1'
+  LOOM_PORTABLE: '1'
+  LOOM_SWIFT_FLAGS: -j 2 --product LoomDesktop -Xswiftc -gnone
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  desktop:
+    if: github.repository == 'markovvii/Loom' && github.event.created && github.run_attempt == 1
+    runs-on: windows-2022
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Swift and the tools
+        shell: pwsh
+        run: |
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, Free
+          $kind = 'windows10'
+          curl.exe --retry 3 --retry-all-errors -fsSLo "$env:RUNNER_TEMP\swift.exe" "https://download.swift.org/swift-6.4.4-release/$kind/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-$kind.exe"
+          if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP\swift.exe").Status -ne 'Valid') { throw 'the installer is not signed' }
+          $p = Start-Process -Wait -PassThru "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install', '/quiet', '/norestart', 'OptionsInstallAssertsToolchain=0', 'OptionsInstallNoAssertsToolchain=1'
+          if ($p.ExitCode -notin 0,3010) { throw "installer: $($p.ExitCode)" }; Remove-Item "$env:RUNNER_TEMP\swift.exe"
+          $swift = @("$env:LOCALAPPDATA\Programs\Swift", "$env:ProgramFiles\Swift", 'C:\Library\Developer') | Where-Object { Test-Path "$_\Toolchains" } | Select-Object -First 1
+          Get-ChildItem "$swift\Toolchains" | Select-Object -ExpandProperty Name
+          python -c "import platform, sys; print(platform.machine(), sys.version)"
+          'C:\Program Files\Git\bin', 'C:\Program Files\Git\usr\bin', "$env:ProgramData\chocolatey\bin", 'C:\Program Files\Git\cmd', "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SDKROOT=$swift\Platforms\6.4.4\Windows.platform\Developer\SDKs\Windows.sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Check the unmodified source and build the release bridge
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = Windows
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          p="$(cygpath -u "$RUNNER_TEMP")/records"
+          mkdir -p "$p"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git diff --exit-code "$BASE" "$SOURCE" -- Devkit/gpui
+          git switch --detach "$BASE"
+          git diff --check
+          {
+            git rev-parse HEAD
+            swift --version | tee "$p/swift-version.txt"
+            grep -q '6\.4\.4' "$p/swift-version.txt"
+            python --version
+            where.exe swiftCore.dll
+            rustc -Vv
+            cargo --version
+            (cd Devkit/gpui && rustc -Vv)
+            df -h .
+          } 2>&1 | tee "$p/versions.log"
+          export LOOM_RUST_LIBRARY="$(pwd -W)/rust/target/release"
+          pwsh -NoProfile -File Scripts/build-rust.ps1 2>&1 | tee "$p/bridge.log"
+          pwsh -NoProfile -File Scripts/build-rust.ps1 -Check 2>&1 | tee -a "$p/bridge.log"
+          sha256sum "$LOOM_RUST_LIBRARY/loom_bridge.lib" | tee "$p/bridge.sha256"
+      - name: Replay nested wheels on both sides of the Rust document event change
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          p="$(cygpath -u "$RUNNER_TEMP")/records"
+          export LOOM_RUST_LIBRARY="$(pwd -W)/rust/target/release"
+          export LOOM_PHYSICS_LIBRARY="$LOOM_RUST_LIBRARY"
+          if ! python3 -c 'import sys; assert sys.platform == "win32"' 2>/dev/null; then
+            python3() { python "$@"; }
+            export -f python3
+          fi
+          for mode in before after; do
+            if test "$mode" = after; then
+              git switch --detach "$SOURCE"
+              test "$(git rev-parse HEAD)" = "$SOURCE"
+              echo 'Finding the staged Swift executable through SwiftPM'
+              (
+                cd Devkit/desktop
+                bin=$(swift build -c release --show-bin-path ${LOOM_SWIFT_FLAGS:-} | tr -d '\r')
+                products=$(cygpath -u "$bin")
+                exe="$products/LoomDesktop.exe"
+                test -f "$exe" || { find .build -iname 'loomdesktop.exe'; exit 1; }
+                cmp "$exe" dist/LoomDesktop/LoomDesktop.exe
+                sha256sum "$exe" > "$p/first-link.sha256"
+                mv "$exe" "$RUNNER_TEMP/stock-LoomDesktop.exe"
+              )
+              git diff --check
+              git diff --stat
+              pwsh -NoProfile -File Scripts/build-rust.ps1 2>&1 | tee "$p/updated-bridge.log"
+              pwsh -NoProfile -File Scripts/build-rust.ps1 -Check 2>&1 | tee -a "$p/updated-bridge.log"
+              sha256sum "$LOOM_RUST_LIBRARY/loom_bridge.lib" | tee "$p/updated-bridge.sha256"
+            fi
+            log="$p/package-$mode.log"
+            if ! bash Devkit/desktop/package.sh > "$log" 2>&1; then
+              echo "::error::Failed to package $mode. See package-$mode.log in the verify-wheel-7752 artifact."
+              grep -iaE 'error:|failed to|fatal |LNK[0-9]+|cannot |not found|No such file' "$log" | tail -25 | cut -c1-350 || true
+              tail -18 "$log" | cut -c1-350
+              df -h .
+              exit 1
+            fi
+            tail -4 "$log" | cut -c1-300
+            if test "$mode" = before; then sha256sum -c "$p/bridge.sha256"; else sha256sum -c "$p/updated-bridge.sha256"; fi
+            (
+              cd Devkit/desktop
+              sha256sum dist/LoomDesktop/{LoomDesktop.exe,loom_gpui.dll} | tee "$p/$mode.sha256"
+              ls -l dist/LoomDesktop > "$p/$mode-files.txt"
+              python -Bu ../../../checks/RouteProbe.py "$mode"
+              python -Bu ../../../checks/Press.py "$mode"
+            )
+          done
+          git diff --exit-code HEAD
+          python -Bu ../checks/RouteProbe.py compare
+          python -Bu - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"records"
+          summary=json.loads((p/"scroll"/"comparison.json").read_bytes())
+          assert not summary["errors"] and summary["bridge_changed"]
+          print("Newly matching",summary["restored"],"already matched",summary["already_matched"])
+          assert len(summary["restored"])+len(summary["already_matched"])==6
+          before,after=[json.loads((p/"press"/(stage+".json")).read_bytes()) for stage in ("before","after")]
+          assert len(after)==3 and all(i["match"] for i in after.values()),(before,after)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: verify-wheel-7752
+          path: ${{ runner.temp }}/records/
+          if-no-files-found: warn
+          retention-days: 4
