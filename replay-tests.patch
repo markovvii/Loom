@@ -1,0 +1,76 @@
+diff --git a/rust/motion/src/frame_source.rs b/rust/motion/src/frame_source.rs
+index f007dbd7e..d9d462fd5 100644
+--- a/rust/motion/src/frame_source.rs
++++ b/rust/motion/src/frame_source.rs
+@@ -766,6 +766,71 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn two_turns_share_pixels_without_looping_after_the_stop() {
++        let name = "frames:a:once:count=2:end=first:rate=30:tint";
++        let mut host = Host::started(16, 16, name);
++        host.see(0., &[(1, name)]);
++        assert!(host.answer());
++        for tick in 0..=32 {
++            let frame = tick % 16;
++            assert_eq!(host.see(tick as f64 / 16., &[(1, name)]), [Some(frame)]);
++            host.answer();
++        }
++        assert_eq!(host.log(), ["0+4/1", "4+4/1", "8+4/1", "12+4/1"]);
++        assert_eq!(host.store.bytes(), 256);
++        assert!(host.store.loop_frame(0, 1, 3.).is_none());
++        assert_eq!(host.see(3., &[(1, name)]), [Some(0)]);
++        assert!(host.log().is_empty());
++    }
++
++    #[test]
++    fn returning_to_the_first_picture_needs_only_that_picture() {
++        let name = "frames:a:once:end=first";
++        let mut host = Host::started(16, 16, name);
++        host.see(0., &[(1, name)]);
++        assert!(host.answer());
++        for tick in 0..=16 {
++            assert_eq!(host.see(tick as f64 / 16., &[(1, name)]), [Some(tick % 16)]);
++            host.answer();
++        }
++        assert_eq!(host.log(), ["0+4/1", "4+4/1", "8+4/1", "12+4/1", "0+1/1"]);
++    }
++
++    #[test]
++    fn pictures_for_a_second_turn_can_make_room_or_leave_early() {
++        let name = "frames:a:once:count=2";
++        let mut host = Host::started(32, 32, name);
++        host.see(0., &[(1, name)]);
++        assert!(host.answer());
++        for tick in 0..=18 {
++            host.see(tick as f64 / 32., &[(1, name)]);
++            host.answer();
++        }
++        assert!(host.store.bytes() >= 19 * 256);
++        host.store.make_room(STORE_BYTES - 8 * 256);
++        assert!(host.store.bytes() <= 8 * 256);
++        assert_eq!(host.see(19. / 32., &[(1, name)]), [Some(19)]);
++        host.see(0.7, &[]);
++        assert_eq!(host.store.bytes(), 256);
++    }
++
++    #[test]
++    fn large_replays_do_not_keep_an_earlier_pass() {
++        let name = "frames:a:once:count=2";
++        for (frames, row) in [(5000, 32), (32, 8192)] {
++            let mut host = Host::started(frames, 32, name);
++            host.see(0., &[(1, name)]);
++            for tick in 0..=18 {
++                if let Some((request, _, _, count, _)) = host.waiting.pop_front() {
++                    assert!(host.store.deliver(request, row, &vec![0; row * 8 * count]));
++                }
++                assert_eq!(host.see(tick as f64 / 32., &[(1, name)]), [Some(tick)]);
++            }
++            assert!(host.store.bytes() <= 7 * row * 8);
++        }
++    }
++
+     #[test]
+     fn equal_pictures_open_once_ask_one_batch_and_keep_one_copy() {
+         let mut host = Host::new(30, 30);

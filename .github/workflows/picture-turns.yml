@@ -1,0 +1,91 @@
+name: Play a topic twice on the same clock and release its unused pictures
+on:
+  push:
+    branches: [codex/qa28-picture-turns]
+permissions:
+  contents: read
+env:
+  SOURCE: 0db24179a8ca2a1e9e8c16ff692765af872e4fbf
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Exercise one pass, two passes, the memory limit and loss of visibility
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          sha256sum --check <<'FILES'
+          980c3823b4bc22d4f11352502184b557854a6ca44cf244456b543751b7b574ac  ../checks/replay-source.patch
+          658a83fc41dd7ed03cbb271cb52fa4a583e4f5536cc8536178b2a29c510ad3bd  ../checks/replay-tests.patch
+          662a169de262c843e18244b423f90e6d39f00f4a182a68dfeb01a19c08882d79  ../checks/replay.patch
+          425175dc2365566da5ef20ab41d27301f43274a4debf0334fc99dc6fc71799aa  ../checks/FrameProof.rs
+          FILES
+          rustc --version
+          test ! -e rust/motion/examples/FrameProof.rs
+          git apply --whitespace=error --check ../checks/replay.patch
+          git apply --whitespace=error ../checks/replay-tests.patch
+          mkdir -p rust/motion/examples
+          cp ../checks/FrameProof.rs rust/motion/examples/FrameProof.rs
+          (cd rust && cargo run --release --locked -p loom-motion --example FrameProof -- before) > ../requests-before.txt
+          grep '^frames:' ../requests-before.txt
+          result=0
+          (cd rust && cargo test --locked -p loom-motion --lib frame_source::tests -- --test-threads=2) > ../old-cases.txt 2>&1 || result=$?
+          test "$result" -ne 0
+          grep -F 'two_turns_share_pixels_without_looping_after_the_stop ... FAILED' ../old-cases.txt
+          grep -F 'returning_to_the_first_picture_needs_only_that_picture ... FAILED' ../old-cases.txt
+          grep -F 'pictures_for_a_second_turn_can_make_room_or_leave_early ... FAILED' ../old-cases.txt
+          grep -F 'large_replays_do_not_keep_an_earlier_pass ... ok' ../old-cases.txt
+          grep -F '31 passed; 3 failed;' ../old-cases.txt
+          git apply --whitespace=error ../checks/replay-source.patch
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          git apply --cached --whitespace=error ../checks/replay.patch
+          git diff --exit-code -- rust/motion
+          (cd rust && cargo run --release --locked -p loom-motion --example FrameProof -- after) > ../requests-after.txt
+          grep '^frames:' ../requests-after.txt
+          (cd rust && cargo test --locked -p loom-motion -- --test-threads=2) > ../motion-checks.txt 2>&1 || { tail -60 ../motion-checks.txt; exit 1; }
+          grep -F 'two_turns_share_pixels_without_looping_after_the_stop ... ok' ../motion-checks.txt
+          grep -F 'test result:' ../motion-checks.txt
+          rm rust/motion/examples/FrameProof.rs
+      - name: Picture drawing and motion in the renderer
+        run: |
+          set -euo pipefail
+          cd rust
+          cargo test --locked --no-fail-fast -p loom-render --lib --test environment_motion --test picture_layer --test picture_layout --test software_pictures --test media_dust -- --test-threads=2 > ../../render-checks.txt 2>&1 || { tail -50 ../../render-checks.txt; exit 1; }
+          grep -F 'test result:' ../../render-checks.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: picture-turns-${{ matrix.os }}
+          path: |
+            requests-*.txt
+            old-cases.txt
+            motion-checks.txt
+            render-checks.txt
+          retention-days: 7
+          if-no-files-found: warn
