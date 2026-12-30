@@ -1,0 +1,69 @@
+name: Observe the progress and slider tests before retiring the old Mac layer
+on:
+  push:
+    branches: [codex/qa28-bar-before]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 85
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      BASE: 88018d17d3a631c8e689364a5a033de07af44a0e
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          path: engine
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - name: Record the unmodified revision and build the Mac bridge
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test -z "$(git status --porcelain)"
+          mkdir -p "$RUNNER_TEMP/records"
+          if [ -d /Applications/Xcode_26.2.app ]; then sudo xcode-select --switch /Applications/Xcode_26.2.app; fi
+          rustup default stable
+          { sw_vers; uname -m; xcodebuild -version; swift --version; rustc --version; git rev-parse HEAD; } | tee "$RUNNER_TEMP/records/metadata.txt"
+          bash Scripts/build-rust.sh
+      - name: Build every test target and list the known slider tests
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          swift test -j 3 -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types list > "$out/list.txt" 2> "$out/build.txt" || {
+            grep -E 'error:|failed' "$out/build.txt" | head -40 || true
+            tail -15 "$out/build.txt"
+            exit 1
+          }
+          grep -E 'ProgressTests|Linear(BarState|LayerState|Layout)Tests|SliderDirectionTests' "$out/list.txt" |head -35 || true
+      - name: Record existing failures by test name on the unmodified branch
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          for test in ProgressTests RustPageProgressTests SliderDirectionTests LayerHelpersTests InteractionTests LinearBarStateTests LinearLayerStateTests LinearLayoutTests SliderControlTests InputGestureSliderRulesTests; do
+            grep -q "[.]${test}/" "$out/list.txt" || { echo "missing $test"; exit 1; }
+            status=0
+            swift test --skip-build --filter "[.]${test}/" > "$out/$test.txt" 2>&1 || status=$?
+            echo "$test status $status" | tee -a "$out/status.txt"
+            grep -E 'error:|Executed [1-9]|Test Case .* failed' "$out/$test.txt" | tail -10 | cut -c1-220 || true
+            grep -q 'Executed [1-9]' "$out/$test.txt" || { tail -15 "$out/$test.txt"; exit 1; }
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: mac-bar-baseline
+          path: ${{ runner.temp }}/records/*.txt
+          retention-days: 3
+          if-no-files-found: warn
