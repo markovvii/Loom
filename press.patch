@@ -1,0 +1,63 @@
+diff --git a/Devkit/gpui/src/desktop/window/contact.rs b/Devkit/gpui/src/desktop/window/contact.rs
+index e1c27671b..14fae34ef 100644
+--- a/Devkit/gpui/src/desktop/window/contact.rs
++++ b/Devkit/gpui/src/desktop/window/contact.rs
+@@ -1206,3 +1206,58 @@ fn applying_a_held_drag_in_a_frame_does_not_ask_for_a_second_frame() {
+     }).unwrap();
+     forget();
+ }
++
++#[cfg(all(test, feature = "capture"))]
++#[test]
++fn a_press_stops_the_held_glide_and_its_late_trackpad_steps() {
++    use super::{TEST_TIME, capture_context, forget, install_hooks, screen};
++    use gpui::{AnyWindowHandle, AppContext, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px, size};
++    use std::cell::RefCell;
++    thread_local! { static MOVES: RefCell<Vec<(bool, f32)>> = RefCell::default(); }
++    extern "C" fn frame(_: f32, _: f32, _: f32, _: f64) {}
++    extern "C" fn mouse(_: u32, _: f32, _: f32, _: u32, _: u32, _: u32) {}
++    extern "C" fn key(_: u32, _: u32, _: u32) {}
++    extern "C" fn scroll(_: f32, _: f32, _: f32, dy: f32, _: bool) { MOVES.with_borrow_mut(|m| m.push((false, dy))); }
++    extern "C" fn glide(_: f32, _: f32, _: f32, dy: f32) -> bool {
++        MOVES.with_borrow_mut(|m| m.push((true, dy)));
++        dy != 0.
++    }
++    let _guard = crate::desktop::media::tests::exclusive();
++    forget();
++    install_hooks(frame, mouse, scroll, key);
++    super::STEP.set(Some(glide));
++    super::GLIDES_AFTER_LIFT.set(Some(false));
++    let mut cx = capture_context();
++    let handle: AnyWindowHandle = cx.open_headless_window(size(px(360.), px(800.)), screen).unwrap().into();
++    cx.update_window(handle, |_, window, cx| {
++        window.draw(cx).clear(cx);
++        let position = point(px(80.), px(80.));
++        let button = MouseButton::Left;
++        let pixels = |dy| ScrollDelta::Pixels(point(px(0.), px(dy)));
++        let event = |touch_phase, delta| PlatformInput::Scroll(ScrollEvent { position, touch_phase, delta, ..Default::default() });
++        for (time, phase, delta, expected) in [
++            (1.02, TouchPhase::Started, pixels(-1.), -1.),
++            (1.02, TouchPhase::Moved, ScrollDelta::Lines(point(0., 1.)), 40.),
++            (1.27, TouchPhase::Moved, pixels(3.), 3.),
++        ] {
++            TEST_TIME.set(Some(1.));
++            MOMENTUM.set(super::Momentum::Moves(1.));
++            HELD.set(Some(Change { at: position, dy: 5., source: Source::Glide, pending: false, last: cx.background_executor().now() }));
++            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }), cx);
++            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }), cx);
++            assert_eq!(MOVES.take(), [(true, 5.), (true, 0.)]);
++            TEST_TIME.set(Some(1.01));
++            window.dispatch_event(event(TouchPhase::Moved, pixels(4.)), cx);
++            flush();
++            let late = MOVES.take();
++            assert!(late.is_empty(), "a stopped glide sent a late delta: {late:?}");
++            TEST_TIME.set(Some(time));
++            window.dispatch_event(event(phase, delta), cx);
++            super::wheel::flush();
++            assert_eq!(MOVES.take(), [(false, expected)]);
++        }
++    }).unwrap();
++    super::STEP.set(None);
++    TEST_TIME.set(None);
++    forget();
++}
