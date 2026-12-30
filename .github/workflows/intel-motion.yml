@@ -1,0 +1,101 @@
+name: Compare the same tests on Intel macOS with and without the visibility change
+on:
+  push:
+    branches: [codex/qa28-intel-motion]
+permissions:
+  contents: read
+env:
+  SOURCE: 89474a12da43e36d95cbde40574b1512e0cd540c
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Compare all the motion cases and renderer checks
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          shasum -a 256 --check <<'FILES'
+          2b3696917eabedbee81c7967e12c3edfd822488408df276a3892d0340c39da13  ../checks/visible.patch
+          FILES
+          sw_vers; uname -m
+          rustup default stable
+          rustc --version
+          check_bridge() {
+            git grep -hoE 'loom_[a-z0-9]+_[a-z0-9_]+ *\(' -- rust/bridge/include | tr -d ' (' | sort -u > "../$1-abi.txt"
+            wc -l "../$1-abi.txt"
+            if [[ "$RUNNER_OS" = Linux ]]; then
+              python3 -B tools/lint-bridges --ci
+            fi
+          }
+          check_bridge before
+          if [[ "$RUNNER_OS" = Linux ]]; then python3 -B tools/test_lint_bridges.py; fi
+          test ! -e rust/motion/examples/FrameProof.rs
+          git apply --whitespace=error --check ../checks/visible.patch
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          for variant in before after; do
+            if [[ "$variant" = after ]]; then
+              git apply --whitespace=error ../checks/visible.patch
+              check_bridge after
+              cmp ../before-abi.txt ../after-abi.txt
+            fi
+            code=0
+            (cd rust && cargo test --locked --no-fail-fast -p loom-motion -- --test-threads=2) > "../$variant-motion.txt" 2>&1 || code=$?
+            echo "$variant motion exit $code"
+            grep -E '^test result: (FAILED|ok. [0-9]{2,})|^test .* FAILED' "../$variant-motion.txt" |tail -30
+            code=0
+            (cd rust && cargo test --locked --no-fail-fast -p loom-render --lib --test environment_motion --test picture_layer --test picture_layout --test software_pictures --test media_dust -- --test-threads=2) > "../$variant-render.txt" 2>&1 || code=$?
+            echo "$variant render exit $code"
+            grep -E '^test result:|^test .* FAILED' "../$variant-render.txt"|tail -20
+          done
+          python3 -B - <<'PY'
+          import re
+          from collections import Counter
+          from pathlib import Path
+          for unit in ["motion", "render"]:
+              data = []
+              for edition in ["before", "after"]:
+                  text=Path("../"+edition+"-"+unit+".txt").read_text()
+                  rows=Counter(re.findall(r"^test (.*?) \.\.\. (ok|FAILED|ignored)$",text,re.M))
+                  assert sum(rows.values())>(600 if unit=="motion" else 260), (edition,unit,len(rows))
+                  assert not re.search("^error(\\[|: could not compile)", text, re.M)
+                  print(unit,edition,"total",sum(rows.values()),"failed",[(name,n) for (name,result),n in rows.items() if result=="FAILED"])
+                  data.append(rows)
+              diff=data[1]-data[0]
+              print("New tests",diff)
+              assert not (data[0]-data[1]) and all(r=="ok" for name,r in diff)
+              assert sum(diff.values())==(4 if unit=="motion" else 0)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: macos-results
+          path: |
+            before-*.txt
+            after-*.txt
+          retention-days: 3
+          if-no-files-found: warn
