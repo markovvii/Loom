@@ -1,0 +1,131 @@
+name: Play a topic twice on the same clock and release its unused pictures
+on:
+  push:
+    branches: [codex/qa28-finite-pass]
+permissions:
+  contents: read
+env:
+  SOURCE: 89474a12da43e36d95cbde40574b1512e0cd540c
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Exercise one pass, two passes, the memory limit and loss of visibility
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          sha256sum --check <<'FILES'
+          4b6a654320cc09dc276908edd31fef077b1d45549f474979769eee4459285ec3  ../checks/fast.patch
+          219224eb8e2e655bec659fa643727c9f3e111c82c9b4457c15919fb8839a53fa  ../checks/fast-red.patch
+          f67896de31c23dd70cee20ebfb5947701ecb883cb575a823bd9dedf3befced1b  ../checks/fast-code.patch
+          425175dc2365566da5ef20ab41d27301f43274a4debf0334fc99dc6fc71799aa  ../checks/FrameProof.rs
+          8689e63f68e37ef9701a15c3d06ede2f305f79a1a6760d2cdddcfffae5668253  ../checks/ClipCost.rs
+          69f1229ad1a1260c0520ff16609e6dceb4c64d5b501729cf3893fbaff0e36d5d  ../checks/Late.rs
+          6c55176540a462c3dea0d983ef63eda061e5d5d6b57f16e2a2b63ac65f75b3f0  ../checks/RoomCheck.rs
+          f849e3bdaaa8d73d5a61765967df62228681c117339dce6fac6890fb34cdae30  ../checks/ReplayTime.py
+          FILES
+          rustc --version
+          check_bridge() {
+            git grep -hoE 'loom_[a-z0-9]+_[a-z0-9_]+ *\(' -- rust/bridge/include | tr -d ' (' | sort -u > "../$1-abi.txt"
+            wc -l "../$1-abi.txt"
+            if [[ "$RUNNER_OS" = Linux ]]; then
+              python3 -B tools/lint-bridges --ci
+            fi
+          }
+          check_bridge before
+          if [[ "$RUNNER_OS" = Linux ]]; then python3 -B tools/test_lint_bridges.py; fi
+          test ! -e rust/motion/examples/FrameProof.rs
+          git apply --whitespace=error --check ../checks/fast.patch
+          git apply --whitespace=error ../checks/fast-red.patch
+          mkdir -p rust/motion/examples
+          cp ../checks/{FrameProof,ClipCost,Late,RoomCheck}.rs rust/motion/examples/
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          ext=
+          if [[ "$RUNNER_OS" = Windows ]]; then ext=.exe; fi
+          observe() {
+            (cd rust && cargo run --release --locked -p loom-motion --example RoomCheck) | tee "../room-$1.txt"
+            test "$(grep -c 'another=true' "../room-$1.txt")" -eq 3
+            (cd rust && cargo run --release --locked -p loom-motion --example Late) | tee "../delayed-$1.txt"
+            (cd rust && cargo run --release --locked -p loom-motion --example ClipCost -- 40) | tee "../stored-$1.txt"
+            cp "$CARGO_TARGET_DIR/release/examples/ClipCost$ext" "../$1$ext"
+          }
+          observe before
+          (cd rust && cargo run --release --locked -p loom-motion --example FrameProof -- before) > ../requests-before.txt
+          grep '^frames:' ../requests-before.txt
+          result=0
+          (cd rust && cargo test --locked -p loom-motion --lib frame_source::tests -- --test-threads=2) > ../old-cases.txt 2>&1 || result=$?
+          test "$result" -ne 0
+          grep -F 'two_turns_share_pixels_without_looping_after_the_stop ... FAILED' ../old-cases.txt
+          grep -F 'pictures_for_a_second_turn_can_make_room_or_leave_early ... FAILED' ../old-cases.txt
+          grep -F 'large_replays_do_not_keep_an_earlier_pass ... ok' ../old-cases.txt
+          grep -F '34 passed; 2 failed;' ../old-cases.txt
+          git apply --whitespace=error ../checks/fast-code.patch
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          git apply --cached --whitespace=error ../checks/fast.patch
+          git diff --exit-code -- rust/motion
+          check_bridge after
+          cmp ../before-abi.txt ../after-abi.txt
+          observe after
+          python -B ../checks/ReplayTime.py "../before$ext" "../after$ext" | tee ../costs.txt
+          grep -Fx 'last 30 [32, 0, 0] lost=[]' ../delayed-after.txt
+          grep -E '^(first|last|shared) 96 ' ../delayed-before.txt > ../old-96.txt
+          grep -E '^(first|last|shared) 96 ' ../delayed-after.txt > ../new-96.txt
+          cmp ../old-96.txt ../new-96.txt
+          (cd rust && cargo run --release --locked -p loom-motion --example FrameProof -- after) > ../requests-after.txt
+          grep '^frames:' ../requests-after.txt
+          (cd rust && cargo test --locked -p loom-motion -- --test-threads=2) > ../motion-checks.txt 2>&1 || { tail -60 ../motion-checks.txt; exit 1; }
+          grep -F 'two_turns_share_pixels_without_looping_after_the_stop ... ok' ../motion-checks.txt
+          grep -F 'replay_leaves_room_to_retain_another_clip ... ok' ../motion-checks.txt
+          grep -F 'test result:' ../motion-checks.txt
+          rm rust/motion/examples/{FrameProof,Late,ClipCost,RoomCheck}.rs
+      - name: Picture drawing and motion in the renderer
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          cd rust
+          cargo test --locked --no-fail-fast -p loom-render --lib --test environment_motion --test picture_layer --test picture_layout --test software_pictures --test media_dust -- --test-threads=2 > ../../render-checks.txt 2>&1 || { tail -50 ../../render-checks.txt; exit 1; }
+          grep -F 'test result:' ../../render-checks.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: finite-pass-${{ matrix.os }}
+          path: |
+            requests-*.txt
+            stored-*.txt
+            costs.json
+            costs.txt
+            room-*.txt
+            delayed-*.txt
+            before-abi.txt
+            after-abi.txt
+            old-cases.txt
+            motion-checks.txt
+            render-checks.txt
+          retention-days: 7
+          if-no-files-found: warn

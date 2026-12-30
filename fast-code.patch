@@ -1,0 +1,70 @@
+diff --git a/rust/motion/src/frame_source.rs b/rust/motion/src/frame_source.rs
+index 7e23d25a5..3eab77024 100644
+--- a/rust/motion/src/frame_source.rs
++++ b/rust/motion/src/frame_source.rs
+@@ -411,19 +411,19 @@ impl<P> FrameStore<P> {
+         let mut seen: HashSet<&ClockId> = HashSet::new();
+         self.swept = true;
+         let mut held: HashSet<(&FrameKey, usize)> = HashSet::new();
+-        let mut frames: HashSet<&FrameKey> = HashSet::new();
++        let mut frames: HashMap<&FrameKey, bool> = HashMap::new();
+         for element in self.elements.values() {
+             seen.insert(&element.clock);
+-            frames.insert(&element.frame);
++            frames.entry(&element.frame).or_default();
+             if !element.ahead.is_empty() && !self.pictures.get(&element.frame).is_some_and(|pictures| pictures.loops) {
+                 held.extend(element.ahead.iter().map(|&index| (&element.frame, index)));
+             }
+             if let Some((frame, index)) = &element.picture {
+-                frames.insert(frame);
++                frames.entry(frame).or_default();
+                 held.insert((frame, *index));
+             }
+         }
+-        let keys: HashSet<&str> = frames.iter().map(|frame| frame.key.as_str()).collect();
++        let keys: HashSet<&str> = frames.keys().map(|frame| frame.key.as_str()).collect();
+         for (key, source) in &mut self.sources {
+             source.visible = keys.contains(key.as_str());
+             if source.visible {
+@@ -452,12 +452,19 @@ impl<P> FrameStore<P> {
+             FrameAsk::Close { .. } => true,
+         });
+         let sources = &self.sources;
++        let room_for_replays = self.bytes <= STORE_BYTES - BATCH_BYTES;
+         self.clocks.retain(|id, clock| {
+-            if !seen.contains(id) {
++            let visible = seen.contains(id);
++            if !visible {
+                 clock.clock.leave_sight(clock.at);
++            } else if room_for_replays && let ClockId::Own(owner, element) = id
++                && clock.clip.is_some_and(|clip| clip.passes > 1 && !clip.retained)
++                && let Some(item) = self.elements.get(&(*owner, *element))
++            {
++                frames.insert(&item.frame, true);
+             }
+             match id {
+-                ClockId::Own(..) => seen.contains(id),
++                ClockId::Own(..) => visible,
+                 ClockId::Shared(name) => frame_key(name)
+                     .and_then(|key| sources.get(key))
+                     .is_some_and(|source| now - source.used <= KEEP_SECONDS),
+@@ -465,14 +472,17 @@ impl<P> FrameStore<P> {
+         });
+         let bytes = &mut self.bytes;
+         self.pictures.retain(|frame, pictures| {
+-            let is_seen = frames.contains(frame);
++            let replay = frames.get(frame);
++            let is_seen = replay.is_some();
+             pictures.visible = is_seen;
+             if is_seen {
+                 pictures.used = now;
+             } else {
+                 (pictures.failed, pictures.asked) = (false, None);
+             }
+-            if !pictures.loops {
++            let replay = replay == Some(&true) && !pictures.failed
++                && pictures.frames.values().all(|(_, size)| size.saturating_mul(pictures.total) <= BATCH_BYTES);
++            if !pictures.loops && !replay {
+                 pictures.frames.retain(|&index, (_, size)| {
+                     let keeps = if is_seen {
+                         held.contains(&(frame, index))
