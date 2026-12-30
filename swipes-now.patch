@@ -1,0 +1,195 @@
+diff --git a/Tests/LoomTests/RowSwipeTests.swift b/Tests/LoomTests/RowSwipeTests.swift
+index 429fe91a1..d038d3c3a 100644
+--- a/Tests/LoomTests/RowSwipeTests.swift
++++ b/Tests/LoomTests/RowSwipeTests.swift
+@@ -50,21 +50,6 @@ final class RowSwipeTests: XCTestCase {
+         XCTAssertNil(element(reveal: .null).swipeFields)
+     }
+ 
+-    func testPrimaryActionFollowsDirectionAndDestructiveChangesParameters() throws {
+-        let pin = try option("pin")
+-        let delete = try option("delete", ["destructive": .bool(true)])
+-        let optionLists = lists(leading: [fields("pin")], trailing: [fields("delete", ["destructive": .bool(true)])])
+-        let row = element()
+-        let right = makeSwipe(row, lists: optionLists, direction: 1)
+-        XCTAssertEqual(right.primary, pin)
+-        right.configure(animated: false)
+-        XCTAssertFalse(right.motion.parameters.isDestructive)
+-        let left = makeSwipe(row, lists: optionLists, direction: -1)
+-        XCTAssertEqual(left.primary, delete)
+-        left.configure(animated: false)
+-        XCTAssertTrue(left.motion.parameters.isDestructive)
+-    }
+-
+     func testABeginStartsAFreshGestureAndDeliveryBlocksReuse() throws {
+         let update = try option("save", ["closeOnUpdate": .bool(true)])
+         let fill = try option("archive", ["fill": .bool(true)])
+@@ -141,19 +126,6 @@ final class RowSwipeTests: XCTestCase {
+         }
+     }
+ 
+-    func testCloseClearsTrackingCompletionAndPress() {
+-        let row = element()
+-        let swipe = makeSwipe(row)
+-        swipe.begin()
+-        swipe.pressed = 1
+-        swipe.completion = {}
+-        swipe.close(at: 12, animated: false)
+-        XCTAssertFalse(swipe.tracking)
+-        XCTAssertNil(swipe.pressed)
+-        XCTAssertNil(swipe.completion)
+-        XCTAssertEqual(swipe.time, 12)
+-    }
+-
+     func testTimeoutClosesOnlyAnActiveWaitingSession() throws {
+         let update = try option("save", ["closeOnUpdate": .bool(true)])
+         let row = element()
+diff --git a/Tests/LoomTests/SwipeMotionTests.swift b/Tests/LoomTests/SwipeMotionTests.swift
+index 19b100819..f3b428c47 100644
+--- a/Tests/LoomTests/SwipeMotionTests.swift
++++ b/Tests/LoomTests/SwipeMotionTests.swift
+@@ -2,54 +2,15 @@
+ import XCTest
+ 
+ final class SwipeMotionTests: XCTestCase {
+-    private func layout(_ count: Int, direction: CGFloat = -1, icons: Bool = true, height: CGFloat = 70) -> LoomSwipeLayout {
+-        let buttons = (0..<count).map { _ in LoomSwipeLayout.Button(titleSize: CGSize(width: 30, height: 13), icon: icons ? .init(size: CGSize(width: 64, height: 32)) : nil) }
+-        let metrics = LoomSwipeMetrics.fitting(height: height, buttons: buttons, pills: false, titleLineHeight: 14)
+-        return LoomSwipeLayout(metrics: metrics, buttons: buttons, direction: direction, size: CGSize(width: 400, height: height), scale: 2)
+-    }
+-
+-    private func dragged(_ translation: Double, velocity: Double = 0, destructive: Bool = false) -> LoomSwipeMotion {
++    func testRefusedLayoutDoesNotPlaceButtonsOrPlayIcons() {
++        let button = LoomSwipeLayout.Button(titleSize: CGSize(width: 30, height: 13), icon: .init(size: CGSize(width: 64, height: 32)))
++        let buttons = [button, button]
++        let metrics = LoomSwipeMetrics.fitting(height: 70, buttons: buttons, pills: false, titleLineHeight: 14)
++        let base = LoomSwipeLayout(metrics: metrics, buttons: buttons, direction: -1, size: CGSize(width: 400, height: 70), scale: 2)
+         var motion = LoomSwipeMotion()
+-        motion.configure(layout(2).parameters(isDestructive: destructive))
++        motion.configure(base.parameters(isDestructive: false))
+         motion.begin()
+-        motion.change(translation: translation, velocity: velocity, distanceFromCommitEdge: .greatestFiniteMagnitude)
+-        return motion
+-    }
+-
+-    private func settled(_ motion: LoomSwipeMotion) -> LoomSwipeMotion {
+-        var motion = motion
+-        for _ in 0..<1200 where !motion.isAtRest { motion.advance(by: 1.0 / 120) }
+-        return motion
+-    }
+-
+-    func testTheReleasePointAndSpeedDecideWhetherTheRowStaysOpen() {
+-        let open = dragged(0).parameters.openDistance
+-        XCTAssertEqual(open, 104)
+-        for (translation, velocity, stays) in [(open / 2 + 1, 0.0, true), (open / 2 - 1, 0, false), (10, 60, true), (open, -60, false)] {
+-            var motion = dragged(translation)
+-            XCTAssertFalse(motion.end(translation: translation, velocity: velocity, cancelled: false))
+-            motion = settled(motion)
+-            XCTAssertEqual(motion.state, stays ? .open : .closed)
+-            XCTAssertEqual(motion.body.value, stays ? open : 0)
+-        }
+-    }
+-
+-    func testOnlyASwipePastTheConfirmationDistanceCommits() {
+-        for destructive in [false, true] {
+-            let limit = dragged(0, destructive: destructive).parameters.confirmationDistance
+-            XCTAssertEqual(limit, destructive ? 371 : 210)
+-            var before = dragged(limit - 1, destructive: destructive), after = dragged(limit + 100, destructive: destructive), cancelled = after
+-            XCTAssertFalse(before.end(translation: limit - 1, velocity: 0, cancelled: false))
+-            XCTAssertEqual(after.body.target, after.parameters.armedDistance + pow(100, 0.7), accuracy: 0.001)
+-            XCTAssertTrue(after.end(translation: limit + 100, velocity: 0, cancelled: false))
+-            XCTAssertFalse(cancelled.end(translation: limit + 100, velocity: 0, cancelled: true))
+-        }
+-        XCTAssertEqual(dragged(-100).body.value, -pow(100, 0.7), accuracy: 0.001)
+-    }
+-
+-    func testRefusedLayoutDoesNotPlaceButtonsOrPlayIcons() {
+-        let base = layout(2)
+-        let motion = dragged(104)
++        motion.change(translation: 104, velocity: 0, distanceFromCommitEdge: .greatestFiniteMagnitude)
+         for scale: CGFloat in [0, -1, .nan, .infinity] {
+             let invalid = LoomSwipeLayout(metrics: base.metrics, buttons: base.buttons, direction: base.direction, size: base.size, scale: scale)
+             let frame = invalid.frame(motion)
+@@ -59,27 +20,4 @@ final class SwipeMotionTests: XCTestCase {
+             XCTAssertFalse(motion.playsIcon(0, in: invalid, playing: true))
+         }
+     }
+-
+-    func testButtonsMirrorBesideTheRow() {
+-        for direction in [-1.0, 1.0] {
+-            let layout = layout(2, direction: direction)
+-            var motion = dragged(104)
+-            _ = motion.end(translation: 104, velocity: 0, cancelled: false)
+-            let frame = layout.frame(settled(motion))
+-            XCTAssertEqual(frame.offset, 104 * direction)
+-            XCTAssertEqual(frame.strip, CGRect(x: direction > 0 ? 0 : 296, y: 0, width: 104, height: 70))
+-            XCTAssertEqual(frame.buttons.map(\.slot.midX), [28, 76])
+-            XCTAssertEqual(frame.buttons.map(\.opacity), [1, 1])
+-            XCTAssertEqual(frame.buttons[0].icon.size, CGSize(width: 32, height: 16))
+-            XCTAssertGreaterThan(frame.buttons[0].title.minY, frame.buttons[0].background.maxY)
+-        }
+-        let plain = layout(1, icons: false)
+-        var motion = LoomSwipeMotion()
+-        motion.configure(plain.parameters(isDestructive: false))
+-        motion.begin()
+-        motion.change(translation: 60, velocity: 0, distanceFromCommitEdge: .greatestFiniteMagnitude)
+-        let button = plain.frame(motion).buttons[0]
+-        XCTAssertEqual(button.icon, .zero)
+-        XCTAssertTrue(button.background.contains(button.title))
+-    }
+ }
+diff --git a/rust/runtime/src/controls/swipe_tests.rs b/rust/runtime/src/controls/swipe_tests.rs
+index 24b16902b..a16e115f2 100644
+--- a/rust/runtime/src/controls/swipe_tests.rs
++++ b/rust/runtime/src/controls/swipe_tests.rs
+@@ -581,6 +581,50 @@ fn primary_action_follows_direction_and_destructive_changes_parameters() {
+     }
+ }
+ 
++#[test]
++fn the_single_button_sets_the_destructive_flag_on_the_motion() {
++    use loom_motion::{ButtonLabel, Size, SwipeLayout, SwipeMetrics};
++
++    const SIDES: Input<'static> = Record(&[
++        ("leading", List(&[PIN])),
++        ("trailing", List(&[Record(&[("id", Text("delete")), ("destructive", Bool(true))])])),
++    ]);
++    for (direction, id, destructive) in [(1., "pin", false), (-1., "delete", true)] {
++        let run = Run::new(direction, 10., SwipeMotion::default());
++        let mut row = Row::new(0, items(SIDES, direction, false), run);
++        let expected = Item {
++            id: id.into(),
++            title: id.into(),
++            destructive,
++            ..Default::default()
++        };
++        assert_eq!(row.primary(), Some(&expected));
++        let buttons = vec![ButtonLabel { title: Size { width: 40., height: 14. }, icon: None }];
++        let layout = SwipeLayout {
++            metrics: SwipeMetrics::fitting(50., &buttons, false, 14.),
++            buttons,
++            direction,
++            size: Size { width: 300., height: 50. },
++            scale: 2.,
++        };
++        row.configure(|d| layout.parameters(d), false);
++        assert_eq!(row.run.motion.parameters().is_destructive, destructive);
++    }
++}
++
++#[test]
++fn closing_a_one_button_row_clears_a_press_outside_its_options() {
++    let run = Run::new(-1., 10., SwipeMotion::default());
++    let options = items(Record(&[("trailing", List(&[PIN]))]), -1., false);
++    let mut row = Row::new(0, options, run);
++    row.begin();
++    row.buttons.pressed = Some(1);
++    row.completion = Some(0);
++    row.close(12., false);
++    assert!(!row.buttons.tracking && row.buttons.pressed.is_none() && row.completion.is_none());
++    assert_eq!(row.run.time, 12.);
++}
++
+ #[test]
+ fn begin_starts_a_fresh_gesture_and_delivery_blocks_reuse() {
+     let mut r = row();

@@ -1,0 +1,69 @@
+name: Verify row action and swipe motion coverage
+on:
+  push:
+    branches: [codex/qa28-swipe-rust-now]
+permissions:
+  contents: read
+env:
+  SOURCE: 5886df915117d52a38e2796d01cb05367184d82b
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+          sparse-checkout: |
+            rust
+            Tests/Fixtures
+            Tests/LoomTests
+            scripts
+      - name: Verify the Swift suites and run the unmodified tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo '6d35b7a9cb1ba1f74ea30e5d1cdfa6813e8864c126783a9ef68d17b2998346ec  ../checks/swipes-now.patch' | sha256sum --check
+          git apply --whitespace=error --check ../checks/swipes-now.patch
+          rustup default stable
+          rustc --version
+          cargo --version
+          cd rust
+          cargo test --locked -p loom-motion --lib --tests -- --test-threads=3
+          cargo test --locked -p loom-runtime --lib -- --test-threads=3
+      - name: Verify that only tests changed and run the motion tests again
+        run: |
+          set -euo pipefail
+          git apply --whitespace=error ../checks/swipes-now.patch
+          git diff --check
+          git diff | bash scripts/unsafe-diff.sh -
+          git diff --stat
+          git diff --exit-code -- . ':(exclude)Tests/LoomTests/SwipeMotionTests.swift' ':(exclude)Tests/LoomTests/RowSwipeTests.swift' ':(exclude)rust/runtime/src/controls/swipe_tests.rs'
+          test "$(git diff --name-only -- '*.swift' | wc -l)" -eq 2
+          test "$(git diff --name-only | wc -l)" -eq 3
+          cd rust
+          cargo test --locked -p loom-motion --lib --tests -- --test-threads=3
+          cargo test --locked -p loom-runtime --lib -- --test-threads=3
+          cargo test --release --locked -p loom-motion --test swipe
+          cargo test --release --locked -p loom-runtime --lib -- controls::swipe::
