@@ -1,0 +1,88 @@
+name: Check a Windows trackpad tail after a retained glide was stopped
+on:
+  push:
+    branches: [codex/qa28-stopped-glide]
+permissions:
+  contents: read
+env:
+  SOURCE: 53365008526fbd6e3a9e682c695ac1ac34f32b16
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    if: github.repository == 'markovvii/Loom' && github.event.created && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -q
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends libssl-dev libzstd-dev libicu-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+      - name: Check stock and replay in the same capture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          sha256sum --check <<'HASHES'
+          226f834a9df699ae8654688f38e47d4fe4b58b324369dfa8f4da71d1f97c84d8  ../checks/glide.patch
+          HASHES
+          f=Devkit/gpui/src/desktop/window/contact.rs
+          test "$(git hash-object "$f")" = e1c27671bbc1158a2b6b4c6a20e096d4e0371ed9
+          git apply --whitespace=error --check ../checks/glide.patch
+          rustc --version
+          (cd Devkit/gpui && rustc -Vv && cargo --version)
+          test_name=a_released_page_moves_the_rows_and_the_indicator_under_both_glass_bars
+          for side in origin replay; do
+            if [[ "$side" == replay ]]; then
+              git apply --whitespace=error ../checks/glide.patch
+              git diff --check
+              test "$(git hash-object "$f")" = e6e363eb45d1922b0ab1f2b0a092ce7a959a5042
+            fi
+            rc=0
+            log="../$side.log"
+            (cd Devkit/gpui && cargo test -j 4 --locked --features capture,runtime-render --lib "$test_name" -- --test-threads=1 --nocapture) > "$log" 2>&1 || rc=$?
+            tail -34 "$log"|cut -c1-360
+            git diff --exit-code -- Devkit/gpui/Cargo.lock
+            if [[ "$side" == origin ]]; then
+              test "$rc" = 0
+              grep -Fq 'test result: ok. 1 passed' "$log"
+            elif [[ "$rc" == 0 ]]; then
+              grep -Fq 'test result: ok. 1 passed' "$log"
+              echo "No failure on this platform" >> "$GITHUB_STEP_SUMMARY"
+            else
+              test "$rc" = 101
+              grep -Fq 'a stopped glide sent a late delta' "$log"
+              echo "Observed failure at late-delta assertion" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: stopped-glide-${{ matrix.os }}
+          path: |
+            origin.log
+            replay.log
+          retention-days: 7
+          if-no-files-found: warn
