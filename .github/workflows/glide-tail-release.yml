@@ -1,0 +1,187 @@
+name: Compare a stopped trackpad glide in Release on Windows and Linux
+on:
+  push:
+    branches: [codex/qa28-glide-tail-release]
+permissions:
+  contents: read
+env:
+  SOURCE: 2bf0f377f30bdfa4a1d2bb17e6a29bd5798b16b9
+  FILE: Devkit/gpui/src/desktop/window/contact.rs
+  ORIGINAL: e1c27671bbc1158a2b6b4c6a20e096d4e0371ed9
+  RED: 144a904f48c54ce730c114a5486fe6a5433b7184
+  PATCHED: df20460589568ddd58de437ee0a16e0e989ded9c
+  CASE: a_press_stops_the_held_glide_and_its_late_trackpad_steps
+  WIDE: a_released_page_moves_the_rows_and_the_indicator_under_both_glass_bars
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    if: github.repository == 'markovvii/Loom' && github.event.created && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -q
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends libssl-dev libzstd-dev libicu-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+      - name: Confirm the source and the baseline
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git hash-object "$FILE")" = "$ORIGINAL"
+          (cd ../checks && sha256sum --check <<'HASHES'
+          7074cd3cb322b9e27978f05a46f80a490508057d19a2da35f6f72c364c27450f  replay.patch
+          dbe20a652bec940c8e98c24521bc703efb58a5393ee7f5d103aeb73018f2daaa  complete.patch
+          750da99eee16ed3df3e6b33c395e5b9fd855e956cc30be5d27c1f509657a3d82  measure.rs
+          HASHES
+          )
+          git apply --whitespace=error --check ../checks/replay.patch
+          git apply --whitespace=error --check ../checks/complete.patch
+          mkdir ../logs
+          (cd Devkit/gpui && rustc -Vv && cargo --version && sha256sum Cargo.lock) | tee ../logs/tools.txt
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            python3 -B tools/lint-bridges --ci | tee ../logs/before-bridges.txt
+            python3 -B tools/test_lint_bridges.py
+          fi
+      - name: Run stock, reproduce with just the test, and check the isolated change
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_STRIP: 'debuginfo'
+        run: |
+          set -euo pipefail
+          ext=
+          if [[ "$RUNNER_OS" = Windows ]]; then ext=.exe; fi
+          tests=( "$CASE" "$WIDE" 'desktop::window::contact::' 'momentum_glides_until' 'momentum_that_falls_silent' 'a_wheel_that_turns_pages' 'scroll_starts_without' 'a_scroll_reports_the_keys' 'wheel_steps_before' 'a_press_begins_an_action' 'a_fling_places_one_instance' 'one_fling_crosses_prepared_rows' 'a_nested_scroll_replays' )
+          for side in before red after; do
+            if [[ "$side" == red ]]; then
+              git apply --whitespace=error ../checks/replay.patch
+              test "$(git hash-object "$FILE")" = "$RED"
+            fi
+            if [[ "$side" == after ]]; then
+              git apply -R --whitespace=error ../checks/replay.patch
+              test "$(git hash-object "$FILE")" = "$ORIGINAL"
+              git apply --whitespace=error ../checks/complete.patch
+              test "$(git hash-object "$FILE")" = "$PATCHED"
+              git diff --check
+              test "$(git diff --name-only)" = "$FILE"
+              git diff --shortstat
+              git diff --exit-code -- '*.swift'
+              git diff |bash scripts/unsafe-diff.sh -
+            fi
+            git diff --check
+            cp "$FILE" ../candidate.rs
+            cat ../checks/measure.rs >> "$FILE"
+            sha256sum "$FILE" > "../logs/$side-measured-source.sha256"
+            if ! (cd Devkit/gpui && cargo test -j 3 --locked --release --no-run --features capture,runtime-render --lib --message-format json-render-diagnostics) > "../$side.jsonl" 2> "../logs/$side-build.log"; then
+              tail -75 "../logs/$side-build.log" | cut -c1-355
+              exit 1
+            fi
+            cp ../candidate.rs "$FILE"
+            python -B - "$side" "$ext" <<'PY'
+          import json,sys,shutil
+          from pathlib import Path
+          name,ext=sys.argv[1:]
+          it=(json.loads(line) for line in Path('../'+name+'.jsonl').read_text(encoding="utf-8").splitlines() if line.startswith('{'))
+          exe,=[x['executable'] for x in it if x.get('executable') and x.get('target',{}).get('name','').replace('-', '_')=='loom_gpui']
+          shutil.copy2(exe,'../'+name+ext)
+          PY
+            exe="../$side$ext"
+            sha256sum "$exe" "$FILE" | tee "../logs/$side.sha256"
+            git diff --exit-code -- Devkit/gpui/Cargo.lock
+            rc=0
+            log="../logs/$side-test.log"
+            if [[ "$side" == red ]]; then
+              (cd Devkit/gpui && "../../$exe" "$CASE" --test-threads=1 --nocapture) > "$log" 2>&1 || rc=$?
+              tail -25 "$log" |cut -c1-320
+              echo "Just the test returned $rc"
+            else
+              (cd Devkit/gpui && "../../$exe" "${tests[@]}" --test-threads=1) > "$log" 2>&1 || rc=$?
+              tail -44 "$log" |cut -c1-320
+              echo "$side suite returned $rc"
+            fi
+          done
+          if [[ "$RUNNER_OS" == Linux ]];then
+            python3 -B tools/lint-bridges --ci | tee ../logs/after-bridges.txt
+            diff -u ../logs/{before,after}-bridges.txt
+          fi
+      - name: Check the late input and time the unchanged trackpad case
+        run: |
+          set -euo pipefail
+          python -B - <<'PY'
+          import os,subprocess,sys,json,time,statistics,re
+          from pathlib import Path
+          p=Path('../logs')
+          case=os.environ['CASE']
+          red=(p/'red-test.log').read_text(errors='replace')
+          def read(name):
+              t=(p/(name+'-test.log')).read_text(errors='replace')
+              return dict(re.findall(r"^test (\S+) \.\.\. (ok|FAILED|ignored)",t,flags=re.M))
+          a,b=read('before'),read('after')
+          print('Tests',len(a),len(b))
+          assert len(a)>=10 and a.keys() < b.keys()
+          main,=set(b)-set(a)
+          assert main.endswith('::'+case) and b[main]=='ok'
+          assert 'trackpad input after a stopped glide at 1.06' in red and '1 failed' in red
+          assert '(false, 4.0)' in red,red[-560:]
+          timer='a_trackpad_glide_moves_rows_without_host_calls_on_moving_frames'
+          target,=[k for k in b if k.endswith('::'+timer)]
+          assert a[target]==b[target]=='ok'
+          times={k:{'idle':[],'held':[],'trackpad_with_start_ms':[]} for k in ('before','after')}
+          for n in range(10):
+              for side in (('before','after') if n%2==0 else ('after','before')):
+                  exe=Path('../'+side+('.exe' if sys.platform=='win32' else '')).resolve()
+                  probe=subprocess.run([exe,'measure_interrupting_a_held_glide','--test-threads=1','--nocapture'],cwd='Devkit/gpui',stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
+                  assert probe.returncode==0,probe.stdout[-950:]
+                  values=re.findall(rb'glide-timing (true|false) (\d+) (\d+) (\d+)',probe.stdout)
+                  assert len(values)==2,probe.stdout[-950:]
+                  for held,count,total,calls in values:
+                      assert int(calls)==(2*int(count) if held==b'true' else 0)
+                      if n>=2: times[side]['held' if held==b'true' else 'idle'].append(round(int(total)/int(count),3))
+                  start=time.perf_counter_ns()
+                  run=subprocess.run([exe,target,'--exact','--test-threads=1'],cwd='Devkit/gpui',stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
+                  elapsed=(time.perf_counter_ns()-start)/1e6
+                  assert run.returncode==0 and b'1 passed' in run.stdout,run.stdout[-650:]
+                  if n>=2:times[side]['trackpad_with_start_ms'].append(round(elapsed,3))
+          medians={k:{name:round(statistics.median(data),3) for name,data in v.items()} for k,v in times.items()}
+          result=dict(before=a,after=b,ns_per_finish_and_trackpad_ms=times,median=medians)
+          (p/'result.json').write_text(json.dumps(result,indent=2))
+          print('Paired timings (finish ns, existing trackpad test with launch ms)',medians)
+          assert not any(b[k]!='ok' and a[k]=='ok' for k in a)
+          nonpassing=[k for k,v in b.items() if v!='ok']
+          if nonpassing:
+              print('Also failed in the baseline',nonpassing)
+              assert len(nonpassing)==1 and nonpassing[0].endswith('::'+os.environ['WIDE']) and sys.platform=='win32'
+              assert all('host frame 0' in (p/(name+'-test.log')).read_text(errors='replace') for name in ['before','after'])
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: glide-tail-release-${{ matrix.os }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: warn
