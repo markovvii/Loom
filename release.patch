@@ -1,0 +1,31 @@
+diff --git a/rust/motion/src/frame_source.rs b/rust/motion/src/frame_source.rs
+index ea13a9a29..2160e3b6e 100644
+--- a/rust/motion/src/frame_source.rs
++++ b/rust/motion/src/frame_source.rs
+@@ -452,9 +452,15 @@ impl<P> FrameStore<P> {
+             FrameAsk::Close { .. } => true,
+         });
+         let sources = &self.sources;
++        let mut replays = HashSet::new();
+         self.clocks.retain(|id, clock| {
+             if !seen.contains(id) {
+                 clock.clock.leave_sight(clock.at);
++            } else if let ClockId::Own(owner, element) = id
++                && clock.clip.is_some_and(|clip| clip.passes > 1 && !clip.retained)
++                && let Some(item) = self.elements.get(&(*owner, *element))
++            {
++                replays.insert(&item.frame);
+             }
+             match id {
+                 ClockId::Own(..) => seen.contains(id),
+@@ -472,7 +478,9 @@ impl<P> FrameStore<P> {
+             } else {
+                 (pictures.failed, pictures.asked) = (false, None);
+             }
+-            if !pictures.loops {
++            let replay = replays.contains(frame) && !pictures.failed
++                && pictures.frames.values().all(|(_, size)| size.saturating_mul(pictures.total) <= BATCH_BYTES);
++            if !pictures.loops && !replay {
+                 pictures.frames.retain(|&index, (_, size)| {
+                     let keeps = if is_seen {
+                         held.contains(&(frame, index))
