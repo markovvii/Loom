@@ -1,0 +1,92 @@
+name: Compare real frame rendering and copies with the toolchain pinned by Telegram
+on:
+  push:
+    branches: [codex/qa28-movie-frame]
+permissions:
+  contents: read
+env:
+  SOURCE: 89474a12da43e36d95cbde40574b1512e0cd540c
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Pin the renderer to the same revision as the Telegram client
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          sha256sum --check <<'FILES'
+          944d862777459b61ed897200ded80d6247f20da1a8f5b1675b26e4b008472efa  ../checks/LayerCost.rs
+          f6d445e4d1ac3e89a02d7aef39f9d57c5561f8297cd92972d53dd5cd85d0daa8  ../checks/MovieCompare.py
+          4b6a654320cc09dc276908edd31fef077b1d45549f474979769eee4459285ec3  ../checks/fast.patch
+          FILES
+          grep -F 'tlottie = { git = "https://github.com/dkaraush/tlottie", rev = "92df98dc209bc39b1e567ec74a8c86a0af5239de" }' Devkit/media/Cargo.toml
+          git apply --whitespace=error --check ../checks/fast.patch
+          mkdir -p ../movie/src
+          cp ../checks/LayerCost.rs ../movie/src/main.rs
+          cat > ../movie/Cargo.toml <<'TOML'
+          [package]
+          name = "frame_cost"
+          version = "0.1.0"
+          edition = "2024"
+          publish = false
+          [dependencies]
+          loom-motion = { path = "../engine/rust/motion" }
+          tlottie = { git = "https://github.com/dkaraush/tlottie", rev = "92df98dc209bc39b1e567ec74a8c86a0af5239de" }
+          TOML
+          (cd ../movie && cargo generate-lockfile && cargo tree --locked)
+          grep -F '#92df98dc209bc39b1e567ec74a8c86a0af5239de"' ../movie/Cargo.lock
+      - name: Check the pixels at each step and compare Release playback
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          ext=
+          if [[ "$RUNNER_OS" = Windows ]]; then ext=.exe; fi
+          for variant in before after; do
+            if [[ "$variant" = after ]]; then
+              git apply --whitespace=error ../checks/fast.patch
+              git diff --check
+            fi
+            (cd ../movie && cargo build --release --locked)
+            cp "$CARGO_TARGET_DIR/release/frame_cost$ext" "../$variant$ext"
+            "../$variant$ext" 3 live
+          done
+          for how in live copy; do
+            MODE="$how" python -B ../checks/MovieCompare.py "../before$ext" "../after$ext" | tee "../$how.txt"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: movie-frame-${{ matrix.os }}
+          path: |
+            movie/Cargo.lock
+            live.json
+            live.txt
+            copy.json
+            copy.txt
+          retention-days: 7
+          if-no-files-found: warn
