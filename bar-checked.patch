@@ -1,0 +1,1486 @@
+diff --git a/Sources/LoomCore/LinearLayerState.swift b/Sources/LoomCore/LinearLayerState.swift
+deleted file mode 100644
+index ab64013e0..000000000
+--- a/Sources/LoomCore/LinearLayerState.swift
++++ /dev/null
+@@ -1,30 +0,0 @@
+-import Foundation
+-
+-package struct LoomLinearLayerState {
+-    package private(set) var frame = CGRect.zero
+-    package private(set) var radius: CGFloat = 0
+-
+-    package init() {}
+-
+-    package mutating func place(_ next: CGRect) -> (position: Bool, bounds: Bool) {
+-        let previous = frame
+-        guard previous != next else { return (false, false) }
+-        frame = next
+-        return (previous.origin != next.origin, previous.size != next.size)
+-    }
+-
+-    package mutating func round(_ next: CGFloat) -> Bool {
+-        guard radius != next else { return false }
+-        radius = next
+-        return true
+-    }
+-
+-    package static func imageBounds(width: Int, height: Int, scale: CGFloat) -> CGRect {
+-        let divisor = max(1, scale)
+-        return CGRect(x: 0, y: 0, width: CGFloat(width) / divisor, height: CGFloat(height) / divisor)
+-    }
+-
+-    package mutating func didShowImage(size: CGSize) {
+-        frame.size = size
+-    }
+-}
+diff --git a/Sources/LoomCoreAnimationCA/Layers.swift b/Sources/LoomCoreAnimationCA/Layers.swift
+index 0b7c955d6..6969e8aac 100644
+--- a/Sources/LoomCoreAnimationCA/Layers.swift
++++ b/Sources/LoomCoreAnimationCA/Layers.swift
+@@ -4,57 +4,6 @@ import LoomGeometry
+ import LoomCoreAnimation
+ import QuartzCore
+ 
+-public final class LoomLinearLayer: CALayer {
+-    private var layoutState = LoomLinearLayerState()
+-
+-    public static func plain(delegate: CALayerDelegate) -> LoomLinearLayer {
+-        let layer = LoomLinearLayer()
+-        layer.anchorPoint = .zero
+-        layer.delegate = delegate
+-        return layer
+-    }
+-
+-    public static func track(delegate: CALayerDelegate) -> LoomLinearLayer {
+-        let layer = plain(delegate: delegate)
+-        layer.edgeAntialiasingMask = []
+-        layer.masksToBounds = true
+-        layer.isOpaque = true
+-        layer.loomContinuousCorners = true
+-        return layer
+-    }
+-
+-    public static func time() -> Double { CACurrentMediaTime() }
+-
+-    public override func setNeedsLayout() {}
+-
+-    public func place(_ frame: CGRect) {
+-        let changes = layoutState.place(frame)
+-        if changes.position { position = frame.origin }
+-        if changes.bounds { bounds = CGRect(origin: .zero, size: frame.size) }
+-    }
+-
+-    public func round(_ radius: CGFloat) {
+-        if layoutState.round(radius) { cornerRadius = radius }
+-    }
+-
+-    public func show(_ image: CGImage, scale: CGFloat) {
+-        contents = image
+-        contentsScale = scale
+-        bounds = LoomLinearLayerState.imageBounds(width: image.width, height: image.height, scale: scale)
+-        layoutState.didShowImage(size: bounds.size)
+-    }
+-
+-    public func play(_ keyPath: String, from: Any, to: Any, duration: Double, begin: Double?, offset: Double, speed: Float, key: String) {
+-        let animation = CABasicAnimation(keyPath, from: from, to: to, seconds: duration)
+-        animation.fillMode = .both
+-        animation.speed = speed
+-        animation.timeOffset = offset
+-        animation.isAdditive = false
+-        if let begin { animation.beginTime = begin }
+-        add(animation, forKey: key)
+-    }
+-}
+-
+ open class LoomActionlessCALayer: CALayer {
+     open override func action(forKey event: String) -> CAAction? { NSNull() }
+ }
+diff --git a/Sources/LoomUI/Layers.swift b/Sources/LoomUI/Layers.swift
+index 5dcd861a3..013bc8c0f 100644
+--- a/Sources/LoomUI/Layers.swift
++++ b/Sources/LoomUI/Layers.swift
+@@ -2857,13 +2857,6 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
+     }
+ }
+ 
+-final class BarLayer: LoomLayer {
+-    let track = CALayer()
+-    let fill = CALayer()
+-    let knob = CALayer()
+-    private(set) var linear: LoomLinearBar?
+-}
+-
+ enum SpinnerLayer {
+     private static var frameCache = LoomSpinnerFrames<CGImage>()
+     static func purgeFrames() {
+diff --git a/Sources/LoomUI/Mac/LinearProgressBackend.swift b/Sources/LoomUI/Mac/LinearProgressBackend.swift
+deleted file mode 100644
+index 61d8590ae..000000000
+--- a/Sources/LoomUI/Mac/LinearProgressBackend.swift
++++ /dev/null
+@@ -1,191 +0,0 @@
+-import LoomCore
+-import LoomCoreAnimationCA
+-
+-final class LoomLinearBar {
+-    static let widthKey = "trackWidth" as NSString as String
+-    static let positionKey = "position" as NSString as String
+-
+-    let container = LoomLinearBar.plain()
+-    private let fetchingLayer = LoomLinearBar.track()
+-    private let previewLayer = LoomLinearBar.track()
+-    private let progressLayer = LoomLinearBar.track()
+-    private var rangeLayers: [LoomLinearLayer] = []
+-    private let scrubber = LoomLinearBar.plain()
+-    private var picture = LoomLinearPicture()
+-    private var geometry = LoomLinearGeometry()
+-    private var optionsSource: Value = .null
+-    private var progress: CGFloat = 0
+-    private var laid: LoomLinearParts?
+-    var scrubbing: CGFloat?
+-    var now: () -> Double = { LoomLinearLayer.time() }
+-
+-    private var run = LoomLinearPlayback()
+-
+-    static func plain() -> LoomLinearLayer { .plain(delegate: LoomActionlessDelegate.shared) }
+-    static func track() -> LoomLinearLayer { .track(delegate: LoomActionlessDelegate.shared) }
+-
+-    init() {
+-        container.masksToBounds = true
+-        container.loomContinuousCorners = true
+-        container.addSublayer(fetchingLayer)
+-        previewLayer.isHidden = true
+-        container.addSublayer(previewLayer)
+-        container.addSublayer(progressLayer)
+-    }
+-
+-    var current: CGFloat { scrubbing ?? progress }
+-
+-    func attach(to host: LoomLayer) {
+-        guard container.superlayer !== host else { return }
+-        host.addSublayer(container)
+-        host.addSublayer(scrubber)
+-    }
+-
+-    func fraction(atX x: CGFloat, bounds: CGRect, scale: CGFloat) -> CGFloat {
+-        geometry.fraction(atX: x, bounds: bounds, scale: scale)
+-    }
+-
+-    private var paint: LoomLinearPaint?
+-    private var fetchingColor: CGColor?
+-    private var state = LoomLinearLayout()
+-
+-    func motion(playback v: Value, fraction: CGFloat, lineWidth: CGFloat, bounds: CGRect, scale: CGFloat, curve: LoomCurve?) {
+-        state.play(LoomLinearOptions.playback(v))
+-        geometry.height = lineWidth
+-        progress = fraction.isNaN ? 1 : fraction
+-        layout(bounds: bounds, scale: scale, curve: curve)
+-    }
+-
+-    func configure(_ s: Style, theme: LoomTheme, fraction: CGFloat, lineWidth: CGFloat, bounds: CGRect, scale: CGFloat, curve: LoomCurve?, images: ((String) -> CGImage?)?) {
+-        if s.linear != optionsSource {
+-            geometry.options = LoomLinearOptions(s.linear)
+-            optionsSource = s.linear
+-            state.invalidate()
+-        }
+-        state.play(LoomLinearOptions.playback(s.playback))
+-        geometry.height = lineWidth
+-        if geometry.insets != s.padding { geometry.insets = s.padding }
+-        progress = fraction.isNaN ? 1 : fraction
+-        let next = LoomLinearPaint(tint: s.tint, background: s.background, fetching: geometry.options.fetchingColor, preview: geometry.options.previewColor)
+-        if paint != next {
+-            paint = next
+-            let fetching = theme.color(ColorRef(next.fetching), default: "disabledTrack")
+-            fetchingColor = fetching
+-            progressLayer.backgroundColor = theme.color(next.tint, default: "accent")
+-            container.backgroundColor = theme.colorOrNil(next.background)
+-            for l in [fetchingLayer] + rangeLayers { l.backgroundColor = fetching }
+-            previewLayer.backgroundColor = theme.colorOrNil(ColorRef(next.preview))
+-        }
+-        if picture.needsUpdate(to: geometry.options.scrubber, scale: scale, shownScale: scrubber.contentsScale) {
+-            state.invalidate()
+-            let image = picture.load(images)
+-            scrubber.isHidden = image == nil
+-            if let image { scrubber.show(image, scale: scale) } else { scrubber.contents = nil }
+-        }
+-        layout(bounds: bounds, scale: scale, curve: curve)
+-    }
+-
+-    func layout(bounds: CGRect, scale: CGFloat, curve: LoomCurve? = nil) {
+-        let value = current, curve = state.playback == nil && scrubbing == nil ? curve : nil
+-        switch state.step(to: value, geometry: geometry, bounds: bounds, scale: scale, scrubbing: scrubbing != nil, animated: curve != nil) {
+-        case .keep: return
+-        case .follow:
+-            if let playback = state.playback, let laid { applyPlayback(playback, laid) }
+-            return
+-        case .place: break
+-        }
+-        let shown = curve == nil ? nil : shown()
+-        let parts = geometry.parts(at: value, in: bounds, scale: scale, scrubber: picture.isShown ? scrubber.bounds.size : nil)
+-        if parts.container.width != laid?.container.width { run.reposition() }
+-        container.place(parts.container)
+-        container.round(geometry.radius)
+-        fetchingLayer.place(parts.fetching)
+-        fetchingLayer.round(geometry.radius)
+-        while rangeLayers.count > parts.ranges.count { rangeLayers.removeLast().removeFromSuperlayer() }
+-        while rangeLayers.count < parts.ranges.count {
+-            let l = LoomLinearBar.track()
+-            l.backgroundColor = fetchingColor
+-            container.insertSublayer(l, below: previewLayer)
+-            rangeLayers.append(l)
+-        }
+-        for (l, frame) in zip(rangeLayers, parts.ranges) {
+-            l.place(frame)
+-            l.round(geometry.radius)
+-        }
+-        if let preview = parts.preview { previewLayer.place(preview) }
+-        if previewLayer.isHidden != (parts.preview == nil) { previewLayer.isHidden = parts.preview == nil }
+-        progressLayer.round(geometry.progressRadius)
+-        if let playback = state.playback, scrubbing == nil {
+-            let end = parts.played(1)
+-            place(end)
+-            applyPlayback(playback, end)
+-            return
+-        }
+-        if run.source != nil {
+-            run = LoomLinearPlayback()
+-            stop()
+-        }
+-        place(parts)
+-        guard let curve else { return stop() }
+-        guard let glide = LoomLinearGlide(from: shown, to: parts, curve: curve, at: now()) else { return }
+-        if let curve = glide.width {
+-            progressLayer.add(curve.animation(keyPath: "bounds.size.width", from: glide.from.progress.width, to: parts.progress.width), forKey: LoomLinearBar.widthKey)
+-        }
+-        if let curve = glide.scrubber, let from = glide.from.scrubber, let to = parts.scrubber {
+-            scrubber.add(curve.animation(keyPath: "position", from: NSValue(point: from.origin), to: NSValue(point: to.origin)), forKey: LoomLinearBar.positionKey)
+-        }
+-    }
+-
+-    private func place(_ parts: LoomLinearParts) {
+-        laid = parts
+-        progressLayer.place(parts.progress)
+-        if let frame = parts.scrubber { scrubber.place(frame) }
+-    }
+-
+-    private func stop() {
+-        progressLayer.removeAnimation(forKey: LoomLinearBar.widthKey)
+-        scrubber.removeAnimation(forKey: LoomLinearBar.positionKey)
+-    }
+-
+-    private func shown() -> LoomLinearParts? {
+-        var parts = laid
+-        if progressLayer.animation(forKey: LoomLinearBar.widthKey) != nil, let width = progressLayer.presentation()?.bounds.width { parts?.progress.size.width = width }
+-        if scrubber.animation(forKey: LoomLinearBar.positionKey) != nil, let origin = scrubber.presentation()?.position { parts?.scrubber?.origin = origin }
+-        return parts
+-    }
+-
+-    private func applyPlayback(_ p: LoomLinearOptions.Playback, _ parts: LoomLinearParts) {
+-        let t = now()
+-        let attached = run.isRunning(at: t) && progressLayer.animation(forKey: LoomLinearBar.widthKey) != nil
+-            && (parts.scrubber == nil || scrubber.animation(forKey: LoomLinearBar.positionKey) != nil)
+-        switch run.apply(p, at: t, width: parts.container.width, scrubber: parts.scrubber ?? .zero, attached: attached) {
+-        case .keep: return
+-        case .finish: stop()
+-        case let .start(p):
+-            let from = parts.played(0), to = parts.played(1)
+-            play(p, on: progressLayer, "bounds.size.width", from: from.progress.width, to: to.progress.width, key: LoomLinearBar.widthKey)
+-            if let a = from.scrubber, let b = to.scrubber {
+-                play(p, on: scrubber, "position", from: NSValue(point: a.origin), to: NSValue(point: b.origin), key: LoomLinearBar.positionKey)
+-            }
+-        }
+-    }
+-
+-    func revive() {
+-        guard run.isPlaying, let source = run.source, let laid else { return }
+-        applyPlayback(source, laid)
+-    }
+-
+-    private func play(_ p: LoomLinearOptions.Playback, on layer: LoomLinearLayer, _ keyPath: String, from: Any, to: Any, key: String) {
+-        layer.play(keyPath, from: from, to: to, duration: p.duration, begin: p.begin, offset: p.offset, speed: p.speed, key: key)
+-    }
+-
+-    var isPlaying: Bool { run.isPlaying }
+-    var live: Bool { geometry.options.live }
+-
+-    func scrub(_ f: CGFloat?, bounds: CGRect, scale: CGFloat) {
+-        scrubbing = f
+-        state.invalidate()
+-        run = LoomLinearPlayback()
+-        layout(bounds: bounds, scale: scale)
+-    }
+-}
+diff --git a/Sources/LoomUI/Mac/LoomView.swift b/Sources/LoomUI/Mac/LoomView.swift
+index 30360f924..a21df8a3e 100644
+--- a/Sources/LoomUI/Mac/LoomView.swift
++++ b/Sources/LoomUI/Mac/LoomView.swift
+@@ -227,18 +227,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+         return l
+     }()
+     private var dragging: Element?
+-    private weak var sliderScrubLayer: BarLayer?
+     private var scrubState = LoomScrubState()
+-    private var sliderTrack: (start: CGPoint, span: CGFloat, scale: CGFloat)?
+-
+-    private func sliderPoint(_ point: CGPoint, in layer: CALayer) -> CGPoint {
+-        if let window, let track = sliderTrack, track.scale != renderer.interfaceScale, track.span != 0 {
+-            let fraction = (window.convertPoint(toScreen: point).x - track.start.x) / track.span
+-            return CGPoint(x: layer.bounds.minX + fraction * layer.bounds.width, y: layer.bounds.midY)
+-        }
+-        return layer.convert(convert(point, from: nil), from: content)
+-    }
+-    private var knobGrab: CGPoint?, sliderPending: (id: ObjectIdentifier, fraction: Double)?
+     var editedKeyFields: [LoomLayer] = []
+     weak var keyEntryTracking: KeyEntryLayer?, tokenFieldTracking: LoomTokenizedView?, searchFieldTracking: LoomSearchField?
+     var tokenFieldControls = 0, searchFieldControls = 0
+@@ -1293,10 +1282,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+         let holdsStill: Bool = renderer.suppressesLayoutAnimations
+         if holdsStill {
+             (result.animation, result.animationCurve) = (0, nil)
+-            if isRescaling, let slider = dragging, let track = sliderTrack, let window {
+-                let center = convert(window.convertPoint(fromScreen: track.start), from: nil)
+-                anchorDuringScale(slider, at: center.y)
+-            }
+         }
+         let t2 = CACurrentMediaTime()
+         let change = LoomUpdateChange(result, isForced: force, rowsChanged: result.changesChildren, fieldsChanged: fieldHeightsChanged(),
+@@ -1415,10 +1400,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+         if refuseSwift(reason, caller, id: id) { return }
+     }
+ 
+-    func pressLayer<L: CALayer>(_ e: Element) -> L? {
+-        if e.renderObject == nil, rustDeferredLayout { wakeSwiftLayout(id: e.style.id) }
+-        return e.renderObject as? L
+-    }
+     private func rests(_ kind: NodeKind) -> Bool { rustDeferredLayout && pageKinds.contains(kind) }
+ 
+     func drawForItself(_ element: Element) {
+@@ -2434,7 +2415,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+     private func updateHover(_ p: CGPoint?, scrolled scroll: Element? = nil) {
+         if scroll == nil { followRustHover(p) }
+         let found = hoverTargets(at: p)
+-        if runtime.scrubHandlers { updateScrubHover(found.scrub, at: p) }
++        if runtime.scrubHandlers { updateScrubHover(found.scrub) }
+         setHovered(found.color?.element)
+     }
+ 
+@@ -2806,26 +2787,12 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+         }
+         takeFocus(at: p)
+         if e.kind == .slider {
+-            let layer: BarLayer? = pressLayer(e), local = sliderLocal(e, p) ?? local
+             scrubState.clearActive()
+-            sliderScrubLayer = nil
+             if LoomSliderStep.isResetClick(clicks: event.clickCount, style: e.style) { return setSlider(e, LoomSliderStep.resetValue(for: e.style)) }
+             dragging = e
+-            if e.style.vertical { return knobGrab = layer?.knob.frame.contains(local) == true ? p : nil }
++            if e.style.vertical { return }
+             if !LoomSeekBar.hasKnob(e), LoomSeekBar.takes(e) {
+-                if let window, let layer {
+-                    func screenPoint(_ x: CGFloat) -> CGPoint {
+-                        let local = layer.convert(CGPoint(x: x, y: layer.bounds.midY), to: content)
+-                        return window.convertPoint(toScreen: convert(local, to: nil))
+-                    }
+-                    let start = screenPoint(layer.bounds.minX)
+-                    sliderTrack = (start, screenPoint(layer.bounds.maxX).x - start.x, renderer.interfaceScale)
+-                }
+                 startScrub(e)
+-                if let l = layer, let bar = l.linear, !bar.live {
+-                    bar.scrub(bar.fraction(atX: local.x, bounds: l.bounds, scale: l.contentsScale), bounds: l.bounds, scale: l.contentsScale)
+-                    runtime.reportScrub(.move, of: e)
+-                }
+                 return
+             }
+             if LoomSeekBar.hasKnob(e) { startScrub(e) }
+@@ -2905,15 +2872,9 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+         if layerScroll?.scrollerMouseDragged(at: p) == true { return }
+         if revealMouseDragged(p) { return }
+         if !plugins.isEmpty, plugins.contains(where: { $0.mouseDragged(self, at: p) }) { return }
+-        if let e = dragging, e.style.vertical {
+-            if let last = knobGrab {
+-                knobGrab = p
+-                nudgeVertical(e, by: last.y - p.y)
+-            }
+-            return
+-        }
++        if dragging?.style.vertical == true { return }
+         if let e = dragging, let l = e.renderObject as? CALayer {
+-            slide(e, sliderPoint(event.locationInWindow, in: l))
++            slide(e, l.convert(p, from: content))
+             return
+         }
+         if gestureMouseDragged(p, time: event.timestamp) {
+@@ -2959,37 +2920,19 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+         pressEnd(at: p)
+         if layerScroll?.scrollerMouseUp(at: p) == true { return }
+         endGlassPress(animated: true)
+-        let heldSlider = dragging, heldLayer = sliderScrubLayer, grabbed = knobGrab != nil
+-        (knobGrab, dragging, sliderTrack, sliderScrubLayer) = (nil, nil, nil, nil)
+-        switch scrubState.finish(element: heldSlider, isBusy: isBusy, isAttached: isAttached, sameRow: { self.lazyRowKey(above: $0) == $1 }) {
+-        case .none: break
+-        case let .endOnly(target, action):
+-            if let layer = heldLayer, layer === target.renderObject, layer.owner === target {
+-                if let bar = layer.linear, bar.scrubbing != nil { bar.scrub(nil, bounds: layer.bounds, scale: layer.contentsScale) }
+-                runtime.reportScrub(.end, of: target, to: action)
+-            }
+-        case .finish:
+-            if let e = heldSlider, let l = e.renderObject as? CALayer {
+-                switch LoomSeekBar.releaseStep(for: e) {
+-                case .vertical:
+-                    let local = l.convert(p, from: content)
+-                    if !grabbed, l.bounds.contains(local) { clickVertical(e, local) }
+-                case let .track(emitsMove):
+-                    let local = sliderPoint(event.locationInWindow, in: l)
+-                    runtime.reportScrub(.end, of: e)
+-                    if let b = l as? BarLayer, let bar = b.linear {
+-                        let f = Double(bar.fraction(atX: local.x, bounds: b.bounds, scale: b.contentsScale))
+-                        if bar.scrubbing != nil { bar.scrub(nil, bounds: b.bounds, scale: b.contentsScale) }
+-                        setSlider(e, LoomSeekBar.value(for: e.style, fraction: f))
+-                        if emitsMove { runtime.reportScrub(.move, of: e) }
+-                    } else {
+-                        slide(e, local)
+-                    }
+-                case .knob:
+-                    slide(e, l.convert(p, from: content))
+-                    runtime.reportScrub(.end, of: e)
+-                case .none: break
+-                }
++        let heldSlider = dragging
++        dragging = nil
++        if case .finish = scrubState.finish(element: heldSlider, isBusy: isBusy, isAttached: isAttached, sameRow: { self.lazyRowKey(above: $0) == $1 }),
++           let e = heldSlider, let layer = e.renderObject as? CALayer {
++            switch LoomSeekBar.releaseStep(for: e) {
++            case .track:
++                let local = layer.convert(p, from: content)
++                runtime.reportScrub(.end, of: e)
++                slide(e, local)
++            case .knob:
++                slide(e, layer.convert(p, from: content))
++                runtime.reportScrub(.end, of: e)
++            case .vertical, .none: break
+             }
+         }
+         stopWatchingPress()
+@@ -3073,14 +3016,9 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+ 
+     private func startScrub(_ e: Element) {
+         guard let action = scrubState.start(e, rowKey: lazyRowKey(above: e)) else { return }
+-        sliderScrubLayer = e.renderObject as? BarLayer
+         runtime.reportScrub(.start, of: e, to: action)
+     }
+ 
+-    private func sliderLocal(_ e: Element, _ p: CGPoint) -> CGPoint? {
+-        e.insetsLayer ? (pressLayer(e) as BarLayer?)?.convert(projectedPoint(fromView: p), from: content) : nil
+-    }
+-
+     private func sliderFraction(_ e: Element, _ local: CGPoint) -> (fraction: Double, width: CGFloat) {
+         let layer = e.renderObject as? CALayer
+         let size = layer?.bounds.size ?? e.frame.size
+@@ -3092,52 +3030,29 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+         return LoomSeekBar.scrubValue(e, atX: local.x, width: width, trackFraction: track)
+     }
+ 
+-    private func updateScrubHover(_ found: LoomHoverTargets.Target?, at p: CGPoint?) {
+-        let value = found.flatMap { e, local in p.map { scrubValue(e, sliderLocal(e, $0) ?? local) } }
++    private func updateScrubHover(_ found: LoomHoverTargets.Target?) {
++        let value = found.map { scrubValue($0.element, $0.local) }
+         for event in scrubState.moveHover(to: found?.element, value: value) { runtime.report(event) }
+     }
+ 
+     private func slide(_ e: Element, _ local: CGPoint) {
+         guard !e.style.disabled else { return }
+         let (f, width) = sliderFraction(e, local)
+-        let layer = e.renderObject as? BarLayer, bar = layer?.linear, isDragging = dragging === e
+-        let result = scrubState.drag(e, atX: local.x, width: width, fraction: f, tracksHover: bar != nil && isDragging)
+-        if let event = result.hover { runtime.report(event) }
+-        switch result.step {
++        switch scrubState.drag(e, atX: local.x, width: width, fraction: f, tracksHover: false).step {
+         case .none: return
+-        case let .seekPreview(fraction, value):
+-            guard bar == nil || isDragging else { return }
++        case let .seekPreview(_, value):
+             runtime.reportScrub(.move, value, of: e)
+-            if let layer { bar?.scrub(CGFloat(fraction), bounds: layer.bounds, scale: layer.contentsScale) }
+         case let .seekLive(value), let .knob(value), let .step(value):
+             setSlider(e, value)
+         }
+     }
+ 
+-    private func nudgeVertical(_ e: Element, by points: CGFloat) {
+-        guard !e.style.disabled, !isBusy(e), let l: BarLayer = pressLayer(e), let g = LoomVerticalSlider(e, size: l.bounds.size) else { return }
+-        let span = e.style.maxValue - e.style.minValue, id = ObjectIdentifier(e)
+-        guard span > 0 else { return }
+-        let current = sliderPending.flatMap { $0.id == id && runtime.hasPendingChanges ? $0.fraction : nil } ?? (e.style.value - e.style.minValue) / span
+-        guard let f = g.nudged(current, by: points) else { return }
+-        sliderPending = (id, f)
+-        setSlider(e, LoomSeekBar.value(for: e.style, fraction: f))
+-    }
+-
+-    private func clickVertical(_ e: Element, _ local: CGPoint) {
+-        guard let l = e.renderObject as? BarLayer, let g = LoomVerticalSlider(e, size: l.bounds.size),
+-              let next = g.clickedValue(at: local.y, style: e.style) else { return }
+-        setSlider(e, next)
+-    }
+-
+     private func verticalSliderWheel(_ event: NSEvent, at p: CGPoint) -> Bool {
+         if rustDeferredLayout, rests(.slider), let page = rustPage, let (_, target) = page.pressHit(p), target.kind == .slider, target.style.vertical {
+             let wheel: [Value] = [.double(event.scrollingDeltaX), .double(event.scrollingDeltaY), .int(Int(event.eventPhase.rawValue)), .int(Int(event.eventMomentum.rawValue)), .bool(event.hasPreciseScrollingDeltas), .int(Int(event.eventModifiers.rawValue)), .bool(event.isDirectionInvertedFromDevice)]
+             return page.pointer(3, at: p, window: convert(p, to: nil), flags: event.modifierFlags.rawValue, extra: wheel)?.handled == true
+         }
+-        guard renderer.hasVerticalSlider || rests(.slider), let (e, _) = hit(runtime.root, p, { $0.kind == .slider && $0.style.vertical && self.isInteractive($0) }) else { return false }
+-        nudgeVertical(e, by: event.scrollingDeltaY)
+-        return true
++        return rests(.slider) && hit(runtime.root, p, { $0.kind == .slider && $0.style.vertical && self.isInteractive($0) }) != nil
+     }
+ 
+     func setSlider(_ e: Element, _ value: Double) { if !e.style.disabled { runtime.write(.double(value), to: e) } }
+@@ -3687,7 +3602,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
+         }
+         for plugin in plugins { plugin.windowChanged(self) }
+         if runtime.document.uses(.physics, .game) { loomPauseAnimationsWhenHidden(in: rustPage?.shownContent) }
+-        if window != nil { renderer.reviveAnimations() }
+         observeKeyWindow(window)
+         observeFocusedField(window)
+         if window != nil {
+diff --git a/Sources/LoomUI/Mac/PageLayers.swift b/Sources/LoomUI/Mac/PageLayers.swift
+index 74c2ecabd..29ffc5d08 100644
+--- a/Sources/LoomUI/Mac/PageLayers.swift
++++ b/Sources/LoomUI/Mac/PageLayers.swift
+@@ -25,7 +25,6 @@ class LoomPageLayers: LoomHostedMediaHost, LoomSurfaceHost, LoomTextLayerHost, L
+     var fractionalLayerFrameIDs: Set<String> = []
+     var fractionalFrames = false
+     var colorPickersCount = 0, timePickersCount = 0, codeFieldsCount = 0, keyEntriesCount = 0
+-    var hasVerticalSlider = false
+     var space = LoomRasterSpace.of(nil)
+     var createMargin: CGFloat = 200, keepMargin: CGFloat = 520
+     var liveLayers = 0, createdLayers = 0
+@@ -33,14 +32,7 @@ class LoomPageLayers: LoomHostedMediaHost, LoomSurfaceHost, LoomTextLayerHost, L
+     var counters = LoomRenderCounters()
+     func didDrawLiveText() { counters.liveTextDrawn &+= 1 }
+     static var skipsStableHostedPlayback = true
+-    private(set) lazy var revivableLayers = NSHashTable<CALayer>.weakObjects()
+     let gradientSpaces = LoomGradientSpaces<CAGradientLayer>()
+-
+-    func reviveAnimations() {
+-        for layer in revivableLayers.allObjects {
+-            (layer as? BarLayer)?.linear?.revive()
+-        }
+-    }
+     var windowInactive = false
+     var animation: Double = 0
+     var flushCurve: LoomCurve?
+diff --git a/Sources/LoomUI/Portable/LinearBarState.swift b/Sources/LoomUI/Portable/LinearBarState.swift
+deleted file mode 100644
+index 326e372ab..000000000
+--- a/Sources/LoomUI/Portable/LinearBarState.swift
++++ /dev/null
+@@ -1,28 +0,0 @@
+-import Foundation
+-import LoomCore
+-
+-struct LoomLinearPaint: Equatable {
+-    let tint: ColorRef?
+-    let background: ColorRef?
+-    let fetching: Value
+-    let preview: Value
+-}
+-
+-struct LoomLinearPicture {
+-    private var name = ""
+-    private(set) var isShown = false
+-
+-    mutating func forget() { name = "" }
+-
+-    mutating func needsUpdate(to next: String, scale: CGFloat, shownScale: CGFloat) -> Bool {
+-        guard next != name || (isShown && shownScale != scale) else { return false }
+-        name = next
+-        return true
+-    }
+-
+-    mutating func load<Image>(_ images: ((String) -> Image?)?) -> Image? {
+-        let image = name.isEmpty ? nil : images?(name)
+-        isShown = image != nil
+-        return image
+-    }
+-}
+diff --git a/Sources/LoomUI/Portable/LinearLayout.swift b/Sources/LoomUI/Portable/LinearLayout.swift
+deleted file mode 100644
+index ab4066f9c..000000000
+--- a/Sources/LoomUI/Portable/LinearLayout.swift
++++ /dev/null
+@@ -1,44 +0,0 @@
+-import Foundation
+-import LoomCore
+-
+-struct LoomLinearLayout {
+-    enum Step { case keep, follow, place }
+-
+-    private struct Placement: Equatable {
+-        let bounds: CGRect
+-        let scale: CGFloat
+-        let height: CGFloat
+-        let insets: Insets
+-    }
+-
+-    private(set) var playback: LoomLinearOptions.Playback?
+-    private var placement: Placement?
+-    private var value: CGFloat = 0
+-    private var followsPlayback = false
+-    private var playbackChanged = false
+-
+-    mutating func invalidate() { placement = nil }
+-
+-    mutating func play(_ next: LoomLinearOptions.Playback?) {
+-        guard next != playback else { return }
+-        if (next == nil) != (playback == nil) { invalidate() } else { playbackChanged = true }
+-        playback = next
+-    }
+-
+-    mutating func step(to next: CGFloat, geometry: LoomLinearGeometry, bounds: CGRect, scale: CGFloat, scrubbing: Bool, animated: Bool) -> Step {
+-        let target = Placement(bounds: bounds, scale: scale, height: geometry.height, insets: geometry.insets)
+-        if !animated, placement == target {
+-            if value == next, !playbackChanged { return .keep }
+-            if followsPlayback, playback != nil, !scrubbing, geometry.keepsPlaybackLayout(from: value, to: next) {
+-                value = next
+-                playbackChanged = false
+-                return .follow
+-            }
+-        }
+-        placement = target
+-        value = next
+-        playbackChanged = false
+-        followsPlayback = playback != nil && !scrubbing
+-        return .place
+-    }
+-}
+diff --git a/Sources/LoomUI/Reveal.swift b/Sources/LoomUI/Reveal.swift
+index 552a28a12..17de40220 100644
+--- a/Sources/LoomUI/Reveal.swift
++++ b/Sources/LoomUI/Reveal.swift
+@@ -26,17 +26,6 @@ extension LoomView {
+         return rustPage?.reveal(id, nil, "", animated, flash) == true
+     }
+ 
+-    func anchorDuringScale(_ row: Element, at center: CGFloat) {
+-        guard let scroll = LoomRevealFlashGeometry.scrollAncestor(row) else { return }
+-        let frame = absoluteFrame(row)
+-        let viewport = absoluteFrame(scroll)
+-        scroll.scrollOffset.y = LoomRevealRuntimePlan.anchoredScrollOffset(
+-            frameMidY: frame.midY, viewportMinY: viewport.minY, viewportMaxY: viewport.maxY, frameHeight: frame.height,
+-            insetTop: scroll.contentInsetTop, insetBottom: scroll.contentInsetBottom, currentOffset: scroll.scrollOffset.y,
+-            center: center, scale: renderer.scale, maxScrollOffset: scroll.maxScrollOffset
+-        )
+-    }
+-
+     func revealMinimally(id: String, edge: LoomRevealEdge, previous: String?) {
+         updateNow()
+         _ = rustPage?.reveal(id, edge, previous ?? "", true, false)
+diff --git a/Tests/LoomTests/LinearLayerStateTests.swift b/Tests/LoomTests/LinearLayerStateTests.swift
+deleted file mode 100644
+index bf00894e1..000000000
+--- a/Tests/LoomTests/LinearLayerStateTests.swift
++++ /dev/null
+@@ -1,46 +0,0 @@
+-import XCTest
+-import LoomCore
+-
+-final class LinearLayerStateTests: XCTestCase {
+-    func testPositionAndBoundsChangeIndependently() {
+-        var state = LoomLinearLayerState()
+-        func place(_ frame: CGRect, position: Bool, bounds: Bool) {
+-            let changes = state.place(frame)
+-            XCTAssertEqual(changes.position, position)
+-            XCTAssertEqual(changes.bounds, bounds)
+-            XCTAssertEqual(state.frame, frame)
+-        }
+-        place(.zero, position: false, bounds: false)
+-        place(CGRect(x: 4, y: 1, width: 10, height: 2), position: true, bounds: true)
+-        place(CGRect(x: 4, y: 1, width: 10, height: 2), position: false, bounds: false)
+-        place(CGRect(x: 4, y: 1, width: 12.5, height: 2), position: false, bounds: true)
+-        place(CGRect(x: -3, y: 1.5, width: 12.5, height: 2), position: true, bounds: false)
+-    }
+-
+-    func testScrubberImageChangesSizeWithoutResettingItsPosition() {
+-        var state = LoomLinearLayerState()
+-        let frame = CGRect(x: 11, y: -4, width: 5, height: 5)
+-        _ = state.place(frame)
+-        let bounds = LoomLinearLayerState.imageBounds(width: 17, height: 23, scale: 2)
+-        XCTAssertEqual(bounds, CGRect(x: 0, y: 0, width: 8.5, height: 11.5))
+-        XCTAssertEqual(state.frame, frame)
+-        state.didShowImage(size: bounds.size)
+-        let displayed = CGRect(origin: frame.origin, size: bounds.size)
+-        XCTAssertEqual(state.frame, displayed)
+-        let same = state.place(displayed)
+-        XCTAssertFalse(same.position)
+-        XCTAssertFalse(same.bounds)
+-        XCTAssertTrue(state.place(frame).bounds)
+-        XCTAssertEqual(LoomLinearLayerState.imageBounds(width: 17, height: 23, scale: 0.5).size, CGSize(width: 17, height: 23))
+-    }
+-
+-    func testRadiusChangesAreIndependentOfPlacement() {
+-        var state = LoomLinearLayerState()
+-        XCTAssertFalse(state.round(0))
+-        XCTAssertTrue(state.round(3.5))
+-        _ = state.place(CGRect(x: 2, y: 0, width: 30, height: 7))
+-        XCTAssertFalse(state.round(3.5))
+-        XCTAssertEqual(state.radius, 3.5)
+-        XCTAssertTrue(state.round(0))
+-    }
+-}
+diff --git a/Tests/LoomUIPortableTests/LinearBarStateTests.swift b/Tests/LoomUIPortableTests/LinearBarStateTests.swift
+deleted file mode 100644
+index 7585dd10a..000000000
+--- a/Tests/LoomUIPortableTests/LinearBarStateTests.swift
++++ /dev/null
+@@ -1,46 +0,0 @@
+-import XCTest
+-import LoomCore
+-@testable import LoomUI
+-
+-final class LinearBarStateTests: XCTestCase {
+-    func testAPictureLoadsOnANewNameOrAnotherScaleOnly() {
+-        var picture = LoomLinearPicture()
+-        XCTAssertFalse(picture.needsUpdate(to: "", scale: 2, shownScale: 1))
+-        XCTAssertTrue(picture.needsUpdate(to: "knob", scale: 2, shownScale: 1))
+-        XCTAssertEqual(picture.load { $0 + "@2x" }, "knob@2x")
+-        XCTAssertTrue(picture.isShown)
+-        XCTAssertFalse(picture.needsUpdate(to: "knob", scale: 2, shownScale: 2))
+-        XCTAssertTrue(picture.needsUpdate(to: "knob", scale: 1, shownScale: 2))
+-    }
+-
+-    func testAMissingPictureIsNotShownAndNotAskedAgainForItsScale() {
+-        var picture = LoomLinearPicture()
+-        XCTAssertTrue(picture.needsUpdate(to: "gone", scale: 2, shownScale: 1))
+-        XCTAssertNil(picture.load { (_: String) -> Int? in nil })
+-        XCTAssertFalse(picture.isShown)
+-        XCTAssertFalse(picture.needsUpdate(to: "gone", scale: 2, shownScale: 1))
+-        picture.forget()
+-        XCTAssertTrue(picture.needsUpdate(to: "gone", scale: 2, shownScale: 1))
+-    }
+-
+-    func testAnEmptyNameHidesThePictureWithoutLoading() {
+-        var picture = LoomLinearPicture()
+-        _ = picture.needsUpdate(to: "knob", scale: 1, shownScale: 1)
+-        _ = picture.load { _ in 1 }
+-        XCTAssertTrue(picture.needsUpdate(to: "", scale: 1, shownScale: 1))
+-        XCTAssertNil(picture.load { (_: String) -> Int? in XCTFail(); return 1 })
+-        XCTAssertFalse(picture.isShown)
+-    }
+-
+-    func testPaintChangesWithAnyOfItsSources() {
+-        func paint(_ tint: String?, _ background: String?, _ fetching: Value, _ preview: Value) -> LoomLinearPaint {
+-            LoomLinearPaint(tint: tint.flatMap { ColorRef(.string($0)) }, background: background.flatMap { ColorRef(.string($0)) }, fetching: fetching, preview: preview)
+-        }
+-        let base = paint("accent", nil, .null, .null)
+-        XCTAssertEqual(base, paint("accent", nil, .null, .null))
+-        XCTAssertNotEqual(base, paint("text", nil, .null, .null))
+-        XCTAssertNotEqual(base, paint("accent", "text", .null, .null))
+-        XCTAssertNotEqual(base, paint("accent", nil, .string("text"), .null))
+-        XCTAssertNotEqual(base, paint("accent", nil, .null, .string("text")))
+-    }
+-}
+diff --git a/Tests/LoomUIPortableTests/LinearLayoutTests.swift b/Tests/LoomUIPortableTests/LinearLayoutTests.swift
+deleted file mode 100644
+index a63712936..000000000
+--- a/Tests/LoomUIPortableTests/LinearLayoutTests.swift
++++ /dev/null
+@@ -1,95 +0,0 @@
+-import Foundation
+-import LoomCore
+-@testable import LoomUI
+-import XCTest
+-
+-final class LinearLayoutTests: XCTestCase {
+-    private let playing = LoomLinearOptions.Playback(duration: 10, begin: nil, offset: 0, speed: 1, seek: nil)
+-
+-    private struct Bar {
+-        var state = LoomLinearLayout()
+-        var geometry = LoomLinearGeometry()
+-        var bounds = CGRect(x: 0, y: 0, width: 200, height: 20)
+-        var scale: CGFloat = 2
+-
+-        mutating func step(_ value: CGFloat, scrubbing: Bool = false, animated: Bool = false) -> LoomLinearLayout.Step {
+-            state.step(to: value, geometry: geometry, bounds: bounds, scale: scale, scrubbing: scrubbing, animated: animated)
+-        }
+-    }
+-
+-    func testAnUnchangedBarKeepsItsFrames() {
+-        var bar = Bar()
+-        XCTAssertEqual(bar.step(0), .place)
+-        XCTAssertEqual(bar.step(0), .keep)
+-        XCTAssertEqual(bar.step(0.5), .place)
+-        XCTAssertEqual(bar.step(0.5), .keep)
+-    }
+-
+-    func testEveryMeasureOfTheBarPlacesItAgain() {
+-        var bar = Bar()
+-        XCTAssertEqual(bar.step(0.5), .place)
+-        let changes: [(inout Bar) -> Void] = [
+-            { $0.bounds.size.width = 300 }, { $0.scale = 1 }, { $0.geometry.height = 6 },
+-            { $0.geometry.insets = Insets(leading: 4) }, { $0.state.invalidate() }
+-        ]
+-        for change in changes {
+-            change(&bar)
+-            XCTAssertEqual(bar.step(0.5), .place)
+-            XCTAssertEqual(bar.step(0.5), .keep)
+-        }
+-    }
+-
+-    func testAnAnimatedStepIsAlwaysPlaced() {
+-        var bar = Bar()
+-        XCTAssertEqual(bar.step(0.5, animated: true), .place)
+-        XCTAssertEqual(bar.step(0.5, animated: true), .place)
+-        XCTAssertEqual(bar.step(0.5), .keep)
+-    }
+-
+-    func testPlaybackMovesWithoutPlacingTheBarAgain() {
+-        var bar = Bar()
+-        bar.state.play(playing)
+-        XCTAssertEqual(bar.step(0.1), .place)
+-        XCTAssertEqual(bar.step(0.2), .follow)
+-        XCTAssertEqual(bar.step(0.2), .keep)
+-        var sought = playing
+-        sought.offset = 5
+-        bar.state.play(sought)
+-        XCTAssertEqual(bar.state.playback, sought)
+-        XCTAssertEqual(bar.step(0.2), .follow)
+-        XCTAssertEqual(bar.step(0.2), .keep)
+-        bar.state.play(sought)
+-        XCTAssertEqual(bar.step(0.2), .keep)
+-    }
+-
+-    func testStartingAndStoppingPlaybackPlacesTheBar() {
+-        var bar = Bar()
+-        XCTAssertEqual(bar.step(0.1), .place)
+-        bar.state.play(playing)
+-        XCTAssertEqual(bar.step(0.1), .place)
+-        bar.state.play(nil)
+-        XCTAssertEqual(bar.step(0.1), .place)
+-        XCTAssertEqual(bar.step(0.2), .place)
+-    }
+-
+-    func testPlaybackPlacesTheBarWhenARangeOrThePreviewIsPassed() {
+-        var bar = Bar()
+-        bar.geometry.options = LoomLinearOptions(.record(["preview": 0.5, "ranges": .list([.list([0, 0.3])])]))
+-        bar.state.play(playing)
+-        XCTAssertEqual(bar.step(0.1), .place)
+-        XCTAssertEqual(bar.step(0.2), .follow)
+-        XCTAssertEqual(bar.step(0.4), .place)
+-        XCTAssertEqual(bar.step(0.45), .follow)
+-        XCTAssertEqual(bar.step(0.6), .place)
+-    }
+-
+-    func testScrubbingDoesNotFollowPlayback() {
+-        var bar = Bar()
+-        bar.state.play(playing)
+-        XCTAssertEqual(bar.step(0.1), .place)
+-        XCTAssertEqual(bar.step(0.2, scrubbing: true), .place)
+-        XCTAssertEqual(bar.step(0.3, scrubbing: true), .place)
+-        XCTAssertEqual(bar.step(0.4), .place)
+-        XCTAssertEqual(bar.step(0.5), .follow)
+-    }
+-}
+diff --git a/Tests/LoomUITests/InteractionTests.swift b/Tests/LoomUITests/InteractionTests.swift
+index 202f0d7d2..76c47ecd6 100644
+--- a/Tests/LoomUITests/InteractionTests.swift
++++ b/Tests/LoomUITests/InteractionTests.swift
+@@ -249,11 +249,12 @@ final class InteractionTests: LoomUITestCase {
+         }
+         let slider = try XCTUnwrap(view.element(id: "bar"))
+         let frame = view.renderedFrame(slider)
+-        let start = CGPoint(x: frame.midX, y: frame.midY)
++        let start = CGPoint(x: frame.minX + frame.width / 4, y: frame.midY)
+         let end = CGPoint(x: frame.maxX - 8, y: frame.midY)
+         view.mouseDown(with: try pointerEvent(.leftMouseDown, in: view, at: start))
+         view.updateNow()
+         XCTAssertEqual(events, ["start", "move"])
++        XCTAssertEqual(try linearBarState(view, id: "bar").progress, 0.25, accuracy: 0.01)
+         view.runtime.set("locked", .bool(true))
+         view.updateNow()
+         view.mouseDragged(with: try pointerEvent(.leftMouseDragged, in: view, at: end))
+@@ -261,7 +262,7 @@ final class InteractionTests: LoomUITestCase {
+         view.updateNow()
+         XCTAssertEqual(events, ["start", "move", "end"])
+         XCTAssertFalse(slider.style.disabled)
+-        XCTAssertNil((slider.renderObject as? BarLayer)?.linear?.scrubbing)
++        XCTAssertEqual(try linearBarState(view, id: "bar").progress, 0.5, accuracy: 0.01)
+     }
+ 
+     func testScrubHoverEndsWhenTheHoveredSliderBecomesDisabled() throws {
+diff --git a/Tests/LoomUITests/LayerHelpersTests.swift b/Tests/LoomUITests/LayerHelpersTests.swift
+index 43d64384b..b07ae9e9e 100644
+--- a/Tests/LoomUITests/LayerHelpersTests.swift
++++ b/Tests/LoomUITests/LayerHelpersTests.swift
+@@ -31,15 +31,12 @@ final class LayerHelpersTests: XCTestCase {
+     }
+ 
+     func testQuietAndActionlessLayerDelegatesSuppressImplicitActions() throws {
+-        let layers: [CALayer] = [LoomLensLayers.plain(), LoomLinearBar.plain()]
++        let layer = LoomLensLayers.plain()
+         if let blur = LoomVariableBlur(radius: 12) {
+             try assertSuppressesActions(blur.layer.delegate)
+         }
+-
+-        for layer in layers {
+-            try assertSuppressesActions(layer.delegate)
+-            XCTAssertTrue(layer.delegate === LoomActionlessDelegate.shared)
+-        }
++        try assertSuppressesActions(layer.delegate)
++        XCTAssertTrue(layer.delegate === LoomActionlessDelegate.shared)
+     }
+ 
+     func testTheRestingBackdropLooksLikeANewOneAfterEveryUpdate() throws {
+diff --git a/Tests/LoomUITests/ProgressTests.swift b/Tests/LoomUITests/ProgressTests.swift
+index 3a64fe1a8..7b52d10a2 100644
+--- a/Tests/LoomUITests/ProgressTests.swift
++++ b/Tests/LoomUITests/ProgressTests.swift
+@@ -21,93 +21,57 @@ final class ProgressTests: XCTestCase {
+         }
+         XCTAssertEqual(LoomLinearOptions.playback(.record(["duration": .int(10), "seek": .double(2.9)]))?.seek, 2)
+     }
++}
+ 
+-    func testLinearPlaybackResumesWhenTheViewReturnsToAWindow() throws {
+-        let v = try view("""
+-        ZStack { Slider(0.1, min: 0, max: 1, lineWidth: 4).linear(["round": true]).playback(["duration": 1000, "offset": 100]).frame(width: 200, height: 20).id("s") }
+-        """)
+-        let bar = try XCTUnwrap((v.element(id: "s")?.renderObject as? BarLayer)?.linear)
+-        let progress = try XCTUnwrap(bar.container.sublayers?.last)
+-        XCTAssertNotNil(progress.animation(forKey: LoomLinearBar.widthKey))
+-        progress.removeAllAnimations()
+-        let window = makeWindow(v)
+-        let a = try XCTUnwrap(progress.animation(forKey: LoomLinearBar.widthKey) as? CABasicAnimation)
+-        XCTAssertEqual(a.timeOffset, 100)
+-        XCTAssertGreaterThan(a.beginTime, 0)
+-        window.contentView = nil
+-        window.close()
+-    }
+-
+-    func testLinearPlaybackWithoutABeginKeepsItsStartWhenTheWidthChanges() throws {
+-        let bar = LoomLinearBar()
+-        var time: CFTimeInterval = 1000
+-        bar.now = { time }
+-        bar.motion(playback: .record(["duration": .double(30)]), fraction: 0, lineWidth: 4, bounds: CGRect(x: 0, y: 0, width: 200, height: 20), scale: 1, curve: nil)
+-        time += 10
+-        bar.layout(bounds: CGRect(x: 0, y: 0, width: 300, height: 20), scale: 1)
+-        let progress = try XCTUnwrap(bar.container.sublayers?.last)
+-        let a = try XCTUnwrap(progress.animation(forKey: LoomLinearBar.widthKey) as? CABasicAnimation)
+-        XCTAssertEqual(a.beginTime, 1000)
+-    }
+-
+-    func testLinearPlaybackWithoutABeginDoesNotRunAgainAfterItsEnd() throws {
+-        let bar = LoomLinearBar()
+-        var time: CFTimeInterval = 1000
+-        bar.now = { time }
+-        let bounds = CGRect(x: 0, y: 0, width: 200, height: 20)
+-        for (elapsed, fraction) in [(0, 0), (31, 0.9), (32, 1)] as [(CFTimeInterval, CGFloat)] {
+-            time = 1000 + elapsed
+-            bar.motion(playback: .record(["duration": .double(30)]), fraction: fraction, lineWidth: 4, bounds: bounds, scale: 1, curve: nil)
+-        }
+-        let progress = try XCTUnwrap(bar.container.sublayers?.last)
+-        XCTAssertNil(progress.animation(forKey: LoomLinearBar.widthKey))
+-        XCTAssertFalse(bar.isPlaying)
+-    }
++func linearBarState(_ view: LoomView, id: String) throws -> (progress: CGFloat, wait: Double) {
++    let page = try XCTUnwrap(view.rustPage)
++    page.flushPendingSync()
++    var bar = try XCTUnwrap(page.observe([.string("linearBar"), .string(id)]))
++    let wait = try XCTUnwrap(bar.double())
++    XCTAssertEqual(bar.byte(), 0)
++    XCTAssertEqual(bar.byte(), 0)
++    XCTAssertEqual(bar.count(), 0)
++    let track = try XCTUnwrap(bar.rect()), fill = try XCTUnwrap(bar.rect())
++    return (fill.width / track.width, wait)
++}
+ 
+-    func testALinearBarGlidesWithACurveAndStopsWithoutOne() throws {
+-        let bar = LoomLinearBar(), curve = LoomCurve(kind: .timing("linear"), duration: 0.3, delay: 0)
+-        let progress = try XCTUnwrap(bar.container.sublayers?.last)
+-        func move(_ fraction: CGFloat, _ curve: LoomCurve?, playback: Value = .null) -> CABasicAnimation? {
+-            bar.motion(playback: playback, fraction: fraction, lineWidth: 4, bounds: CGRect(x: 0, y: 0, width: 200, height: 20), scale: 1, curve: curve)
+-            return progress.animation(forKey: LoomLinearBar.widthKey) as? CABasicAnimation
++#if DEBUG && os(macOS)
++final class RustPageProgressTests: RustPageTestCase {
++    func testLinearPlaybackResumesWhenTheViewReturnsToAWindow() throws {
++        _ = try playPage("""
++        VStack(spacing: 0) {
++            Slider(0.8, lineWidth: 4).linear([:]).playback(["duration": 100, "offset": 10]).frame(width: 200, height: 20).id("playing")
++            Slider(0.8, lineWidth: 4).linear([:]).playback(["duration": 100, "offset": 10, "speed": 0]).frame(width: 200, height: 20).id("paused")
+         }
+-        XCTAssertNil(move(0.2, curve))
+-        let glide = try XCTUnwrap(move(0.8, curve))
+-        XCTAssertEqual(glide.keyPath, "bounds.size.width")
+-        XCTAssertEqual(glide.fromValue as? Double, 40)
+-        XCTAssertEqual(glide.toValue as? Double, 160)
+-        XCTAssertEqual(glide.duration, 0.3)
+-        XCTAssertNil(move(0.5, nil))
+-        XCTAssertEqual(progress.bounds.width, 100)
+-        XCTAssertNil(move(0.5, curve))
+-        XCTAssertEqual(move(0.5, curve, playback: .record(["duration": .double(30)]))?.toValue as? Double, 200)
+-        XCTAssertEqual(progress.bounds.width, 200)
+-    }
+-
+-    func testTheScrubberOfALinearBarSlidesInAFifthOfASecond() throws {
+-        let context = try XCTUnwrap(CGContext(data: nil, width: 12, height: 6, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+-        let picture = try XCTUnwrap(context.makeImage()), host = LoomLayer(), bar = LoomLinearBar()
+-        bar.attach(to: host)
+-        let scrubber = try XCTUnwrap(host.sublayers?.last)
+-        func move(_ fraction: CGFloat, _ curve: LoomCurve?) -> CABasicAnimation? {
+-            var style = Style()
+-            style.linear = .record(["scrubber": .string("dot")])
+-            bar.configure(style, theme: .light, fraction: fraction, lineWidth: 4, bounds: CGRect(x: 0, y: 0, width: 200, height: 20), scale: 1, curve: curve, images: { _ in picture })
+-            return scrubber.animation(forKey: LoomLinearBar.positionKey) as? CABasicAnimation
++        """, size: CGSize(width: 200, height: 40)) { hand in
++            func checkPaused() throws {
++                let paused = try linearBarState(hand.view, id: "paused")
++                XCTAssertEqual(paused.progress, 0.1, accuracy: 0.001)
++                XCTAssertEqual(paused.wait, -1)
++            }
++            let window = try XCTUnwrap(hand.view.window)
++            let before = try linearBarState(hand.view, id: "playing")
++            XCTAssertEqual(before.progress, 0.1, accuracy: 0.03)
++            XCTAssertGreaterThan(before.wait, 0)
++            try checkPaused()
++            window.contentView = nil
++            hand.showFrame()
++            window.contentView = hand.view
++            hand.showFrame()
++            let back = try linearBarState(hand.view, id: "playing")
++            XCTAssertGreaterThanOrEqual(back.progress, before.progress)
++            XCTAssertGreaterThan(back.wait, 0)
++            let deadline = Date().addingTimeInterval(3)
++            var progress = back.progress
++            while progress == back.progress && Date() < deadline {
++                hand.showFrame()
++                progress = try linearBarState(hand.view, id: "playing").progress
++            }
++            XCTAssertGreaterThan(progress, back.progress)
++            try checkPaused()
+         }
+-        XCTAssertNil(move(0.2, nil))
+-        XCTAssertEqual(scrubber.frame, CGRect(x: 34, y: 7, width: 12, height: 6))
+-        let slide = try XCTUnwrap(move(0.8, .spring(response: 0.5, bounce: 0)))
+-        XCTAssertEqual((slide.fromValue as? NSValue)?.pointValue, CGPoint(x: 34, y: 7))
+-        XCTAssertEqual((slide.toValue as? NSValue)?.pointValue, CGPoint(x: 154, y: 7))
+-        XCTAssertEqual(slide.duration, 0.2)
+-        XCTAssertEqual(slide.timingFunction, CAMediaTimingFunction(name: .linear))
+-        XCTAssertNil(move(0.2, nil))
+     }
+-}
+ 
+-#if DEBUG && os(macOS)
+-final class RustPageProgressTests: RustPageTestCase {
+     private let rings = """
+     state p = 0.1
+     ScrollView {
+diff --git a/Tests/LoomUITests/SliderDirectionTests.swift b/Tests/LoomUITests/SliderDirectionTests.swift
+index 28862df01..698be4553 100644
+--- a/Tests/LoomUITests/SliderDirectionTests.swift
++++ b/Tests/LoomUITests/SliderDirectionTests.swift
+@@ -41,20 +41,6 @@ final class SliderDirectionTests: StepSliderTestCase {
+         """
+     }
+ 
+-    func testAKnobSliderTurnedVerticalDropsItsOriginTick() throws {
+-        let view = try view("""
+-        state up = false
+-        state v = 0.8
+-        VStack { Slider(value: $v, knob: 12, origin: 0.5, vertical: up).frame(width: 30, height: 100).id("s") }
+-        """, rtl: false)
+-        let layer = try XCTUnwrap(view.element(id: "s")?.renderObject as? BarLayer)
+-        let tick = CGSize(width: 4, height: 12)
+-        XCTAssertTrue((layer.sublayers ?? []).contains { $0.bounds.size == tick })
+-        view.runtime.set("up", .bool(true))
+-        view.updateNow()
+-        XCTAssertFalse((layer.sublayers ?? []).contains { $0.bounds.size == tick })
+-    }
+-
+     func testAPlainSliderFillsFromTheRightAndAClickMapsFromTheRight() throws {
+         let view = try view(sliders(""), rtl: true)
+         let e = try XCTUnwrap(view.element(id: "s"))
+@@ -73,26 +59,6 @@ final class SliderDirectionTests: StepSliderTestCase {
+         XCTAssertEqual(double(knob, "v"), 75, accuracy: 1)
+     }
+ 
+-    func testAProgressBarReusingASliderLayerHasNoKnob() throws {
+-        let view = try view("""
+-        state slider = true
+-        state bar = false
+-        state v = 0.5
+-        VStack(spacing: 10) {
+-            if slider { Slider(v).frame(width: 200, height: 20).id("s") }
+-            if bar { ProgressBar(value: 0.5).frame(width: 200, height: 4).id("p") }
+-        }
+-        """, rtl: false)
+-        let used = try XCTUnwrap(view.element(id: "s")?.renderObject as? BarLayer)
+-        view.runtime.set("slider", .bool(false))
+-        view.updateNow()
+-        view.runtime.set("bar", .bool(true))
+-        view.updateNow()
+-        let layer = try XCTUnwrap(view.element(id: "p")?.renderObject as? BarLayer)
+-        XCTAssertTrue(layer === used)
+-        XCTAssertNil(layer.knob.superlayer)
+-    }
+-
+     func testArrowKeysMoveTheKnobTheWayTheyPoint() throws {
+         let view = try view(sliders(", step: 10"), rtl: true)
+         view.focus(try XCTUnwrap(view.element(id: "s")))
+@@ -166,23 +132,14 @@ final class ControlPaddingTests: StepSliderTestCase {
+     func testPaddingInsetsWhatAControlDrawsInsteadOfStretchingIt() throws {
+         let view = try view("""
+         state on = true
+-        state v = 50.0
+         VStack(alignment: .center) {
+             Toggle(isOn: $on).padding(10).id("toggle")
+-            Slider(value: $v, min: 0, max: 100).padding(10).frame(width: 220).id("slider")
+-            Progress(0.5).padding(10).frame(width: 220).id("progress")
+             ColorPicker(color: "#2481cc").padding(10).frame(width: 220).id("color")
+         }
+         """)
+         let toggle = try XCTUnwrap(view.element(id: "toggle"))
+         XCTAssertEqual(toggle.frame.size, CGSize(width: 64, height: 44))
+         XCTAssertEqual((toggle.renderObject as? CALayer)?.bounds.size, CGSize(width: 44, height: 24))
+-        let slider = try XCTUnwrap(view.element(id: "slider")?.renderObject as? BarLayer)
+-        XCTAssertEqual(slider.knob.frame, CGRect(x: 89, y: 0, width: 22, height: 22))
+-        XCTAssertEqual(slider.track.frame.width, 200)
+-        let progress = try XCTUnwrap(view.element(id: "progress")?.renderObject as? BarLayer)
+-        XCTAssertEqual(progress.track.frame, CGRect(x: 0, y: 0, width: 200, height: 6))
+-        XCTAssertEqual(progress.fill.frame, CGRect(x: 0, y: 0, width: 100, height: 6))
+         XCTAssertEqual((view.element(id: "color")?.renderObject as? CALayer)?.bounds.size, CGSize(width: 200, height: 122))
+     }
+ 
+@@ -201,16 +158,6 @@ final class ControlPaddingTests: StepSliderTestCase {
+         }
+     }
+ 
+-    func testARotatedSliderWithPaddingOnOneSideTakesClicksOnItsTrack() throws {
+-        let view = try view("""
+-        state v = 50.0
+-        VStack { Slider(value: $v, min: 0, max: 100).padding(leading: 40).frame(width: 240).rotation(90).margin(120).id("slider") }
+-        """)
+-        let slider = try XCTUnwrap(view.element(id: "slider")?.renderObject as? BarLayer)
+-        try click(view, slider.convert(CGPoint(x: 50, y: slider.bounds.midY), to: view.layer))
+-        XCTAssertEqual(value(view), 25, accuracy: 0.5)
+-    }
+-
+     func testAMirroredSliderLeavesClicksBesideItsFrameToTheNextView() throws {
+         let view = try view("""
+         state v = 50.0
+diff --git a/rust/render/tests/desktop_controls/linear.rs b/rust/render/tests/desktop_controls/linear.rs
+index e3a0fc859..0915803f1 100644
+--- a/rust/render/tests/desktop_controls/linear.rs
++++ b/rust/render/tests/desktop_controls/linear.rs
+@@ -202,6 +202,56 @@ fn the_scrubber_stays_inside_the_bar_except_while_it_plays() {
+     assert_eq!(scrubber(1, r#".playback(["duration": 10, "speed": 0])"#).x, -6.);
+ }
+ 
++#[test]
++fn the_scrubber_follows_the_image_name_including_an_empty_one() {
++    use loom_render::{geometry::Affine, page_images::{ImageAsset, PageImages}};
++
++    let mut screen = open_in(&bar(r#"["scrubber": icon]"#, ""), r#"state icon = "dot""#, surface(200., 40.));
++    let mut images = PageImages::default();
++    for icon in ["dot", "next", "", "missing", "dot"] {
++        screen.set("icon", Input::Text(icon));
++        screen.settle();
++        let page = screen.page.snapshot().unwrap();
++        let mut names = Vec::new();
++        images.prepare(&page, Affine::IDENTITY, |request| {
++            names.push(request.name.to_string());
++            let asset = ImageAsset { handle: 1, size: DOT, tint: request.tint_rgba, time: 0., grows: 1., viewport: None };
++            Ok((request.name != "missing").then_some(asset))
++        }).unwrap();
++        let mut pictures = images.placed_pictures().flatten();
++        if icon.is_empty() {
++            assert!(names.is_empty());
++        } else {
++            assert_eq!(names, [icon]);
++            if icon != "missing" {
++                assert_eq!(pictures.next().unwrap().shape.frame, at(44., 14., 12., 12.));
++            }
++        }
++        assert!(pictures.next().is_none());
++    }
++}
++
++#[test]
++fn changing_the_paint_alone_updates_all_four_parts_of_the_bar() {
++    let options = r#"["fetching": 0.9, "preview": 0.6, "fetchingColor": fetched, "previewColor": preview]"#;
++    let state = r##"state ink = "#ff0000"
++        state track = "#00ff00"
++        state fetched = "#0000ff"
++        state preview = "#ffffff""##;
++    let mut screen = open_in(&bar(options, ".tint(ink).background(track)"), state, surface(200., 40.));
++    let colors = |screen: &Screen| screen.fills().into_iter().map(|(_, color)| color).collect::<Vec<_>>();
++    let red = [1., 0., 0., 1.];
++    let green = [0., 1., 0., 1.];
++    let blue = [0., 0., 1., 1.];
++    let white = [1.; 4];
++    assert_eq!(colors(&screen), [green, blue, white, red]);
++    screen.set("track", Input::Text("#ff0000"));
++    screen.set("fetched", Input::Text("#00ff00"));
++    screen.set("preview", Input::Text("#0000ff"));
++    screen.set("ink", Input::Text("#ffffff"));
++    assert_eq!(colors(&screen), [red, green, blue, white]);
++}
++
+ #[test]
+ fn right_to_left_the_bar_is_mirrored() {
+     let colored = bar(r#"["align": "center"]"#, ".tint(.red).background(.blue)");
+@@ -253,6 +303,49 @@ fn playback_follows_the_media_clock_speed_and_seek_and_stops_at_its_end() {
+     assert_eq!(screen.width_at(601.), 50.);
+ }
+ 
++#[test]
++fn resizing_a_bar_without_a_begin_keeps_its_clock_even_after_it_finishes() {
++    let source = r#"
++        state progress = 0
++        Slider(progress, lineWidth: 4).linear([:]).playback(["duration": 30])
++            .fillWidth().frame(height: 20).id("bar")"#;
++    let mut screen = Screen::open(source, surface(200., 20.));
++    assert_eq!(screen.width_at(0.), 0.);
++    assert_eq!(screen.width_at(6.), 40.);
++    screen.surface.viewport.width = 300.;
++    assert_eq!(screen.width_at(10.), 100.);
++    assert!(screen.wait().is_some());
++    for (time, value) in [(31., 0.9), (32., 1.)] {
++        screen.set_at(time, "progress", Input::Double(value));
++        assert_eq!(screen.width_at(time), 300.);
++        assert_eq!(screen.wait(), None);
++    }
++}
++
++#[test]
++fn a_playing_bar_updates_the_ranges_and_preview_when_its_value_changes() {
++    let mut screen = open(&bar(r#"["ranges": [[0, 0.3]], "preview": 0.5]"#, r#".playback(["duration": 100])"#));
++    for (time, ranges, preview) in [(10., 1, true), (20., 1, true), (40., 0, true), (45., 0, true), (60., 0, false)] {
++        screen.set_at(time, "at", Input::Double(time / 100.));
++        assert_eq!(screen.width_at(time), time * 2.);
++        let shown = screen.bar();
++        assert_eq!(shown.ranges.len(), ranges);
++        assert_eq!(shown.preview.is_some(), preview);
++    }
++}
++
++#[test]
++fn a_paused_bar_keeps_its_offset_when_it_comes_back_on_screen() {
++    let mut screen = scrolled(r#"
++        Slider(0.8, lineWidth: 4).linear([:]).playback(["duration": 1000, "offset": 100, "speed": 0])
++            .frame(width: 200, height: 40).id("bar")"#);
++    for (time, offset) in [(1., 60.), (10., 100.), (90., 60.)] {
++        screen.scroll_to(offset);
++        assert_eq!(screen.width_at(time), 20.);
++        assert_eq!(screen.wait(), None);
++    }
++}
++
+ #[test]
+ fn only_a_playing_bar_on_screen_asks_for_frames() {
+     let mut playing = open(&bar("[:]", r#".playback(["duration": 100])"#));
+diff --git a/rust/render/tests/desktop_controls/sliders.rs b/rust/render/tests/desktop_controls/sliders.rs
+index 650dfeefa..335d83f29 100644
+--- a/rust/render/tests/desktop_controls/sliders.rs
++++ b/rust/render/tests/desktop_controls/sliders.rs
+@@ -7,6 +7,7 @@ use loom_runtime::{
+     display::{Grid, Step},
+     model::{Frame, Value},
+     page::Surface,
++    session::Input,
+ };
+ 
+ fn shot(parts: &str) -> Picture {
+@@ -51,15 +52,47 @@ fn a_click_on_a_padded_slider_follows_its_track() {
+     }
+ }
+ 
++#[test]
++fn a_click_follows_a_rotated_track_with_padding_on_one_side() {
++    let source = r##"state v = 50.0
++        VStack { Slider(value: $v, min: 0, max: 100).tint("#ff0000").background("#0000ff").padding(leading: 40).frame(width: 240).rotation(90).margin(120) }"##;
++    let mut screen = Screen::open(source, surface(400., 500.));
++    let track = frames(&screen)[0];
++    let x = track.x + track.width / 2.;
++    let y = track.y + track.height / 2. - 50.;
++    let picture = screen.picture();
++    assert_eq!(picture.pixels[y as usize * picture.width + x as usize], [0, 0, 255, 255]);
++    screen.click(x, y);
++    let Value::Double(value) = screen.value("v") else { panic!("{:?}", screen.value("v")) };
++    assert!(near(value, 25., 0.5), "{value}");
++}
++
+ fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
+     Frame { x, y, width, height }
+ }
+ 
++fn frames(screen: &Screen) -> Vec<Frame> {
++    screen.fills().into_iter().map(|(shell, _)| shell.frame).collect()
++}
++
+ fn drawn(control: &str, width: f64, height: f64, scale: f64) -> Vec<Frame> {
+     let grid = Grid { factor: 1., backing: scale };
+     let source = format!("VStack(spacing: 0) {{ {control}.frame(width: {width:?}, height: {height:?}) }}");
+-    let screen = Screen::open(&source, Surface { grid, ..surface(width, height) });
+-    screen.fills().into_iter().map(|(shell, _)| shell.frame).collect()
++    frames(&Screen::open(&source, Surface { grid, ..surface(width, height) }))
++}
++
++#[test]
++fn padding_insets_the_slider_and_progress_bar() {
++    let source = r#"state v = 50.0
++        VStack(spacing: 0) {
++            Slider(value: $v, min: 0, max: 100).padding(10).frame(width: 220)
++            Progress(0.5).padding(10).frame(width: 220)
++        }"#;
++    let screen = Screen::open(source, surface(220., 68.));
++    assert_eq!(frames(&screen), [
++        frame(10., 19., 200., 4.), frame(10., 19., 100., 4.), frame(99., 10., 22., 22.),
++        frame(10., 52., 200., 6.), frame(10., 52., 100., 6.),
++    ]);
+ }
+ 
+ #[test]
+@@ -75,6 +108,23 @@ fn a_progress_bar_is_as_tall_as_the_view_and_has_no_knob() {
+     assert_eq!(drawn("ProgressBar(0.25)", 200., 6., 1.), [frame(0., 0., 200., 6.), frame(0., 0., 50., 6.)]);
+ }
+ 
++#[test]
++fn a_progress_bar_replacing_a_slider_drops_the_knob() {
++    let source = r#"state slider = true
++        state bar = false
++        state v = 0.5
++        VStack(spacing: 10) {
++            if slider { Slider(v).frame(width: 200, height: 20).id("s") }
++            if bar { ProgressBar(value: 0.5).frame(width: 200, height: 4).id("p") }
++        }"#;
++    let mut screen = Screen::open(source, surface(200., 20.));
++    assert_eq!(frames(&screen)[2], frame(90., 0., 20., 20.));
++    screen.set("slider", Input::Bool(false));
++    assert!(screen.page.named_instance("s").is_none());
++    screen.set("bar", Input::Bool(true));
++    assert_eq!(frames(&screen), [frame(0., 8., 200., 4.), frame(0., 8., 100., 4.)]);
++}
++
+ #[test]
+ fn a_track_slider_ends_on_a_pixel() {
+     for (scale, y, width) in [(1., 8., 33.), (2., 8.5, 33.5), (3., 8. + 1. / 3., 33. + 1. / 3.)] {
+@@ -84,6 +134,27 @@ fn a_track_slider_ends_on_a_pixel() {
+     }
+ }
+ 
++#[test]
++fn a_track_slider_resnaps_the_fill_and_knob_when_the_scale_changes() {
++    let source = r#"state v = 0.37
++        VStack { Slider(v, lineWidth: 3).frame(height: 20).fillWidth() }.padding(h: 20)"#;
++    let mut screen = Screen::open(source, surface(401., 20.));
++    for (scale, y, width) in [(2., 8.5, 133.5), (1., 8., 133.)] {
++        screen.surface.grid.backing = scale;
++        screen.frame();
++        assert_eq!(frames(&screen), [
++            frame(20., y, 361., 3.), frame(20., y, width, 3.),
++            frame(10. + width, 0., 20., 20.), frame(11. + width, 1., 18., 18.),
++        ]);
++        assert_eq!(screen.fills()[0].0.radii, [1.5; 4]);
++    }
++    for (value, x) in [(0., 20.), (0.01, 20.), (1., 361.)] {
++        screen.set("v", Input::Double(value));
++        let shapes = frames(&screen);
++        assert_eq!(shapes[shapes.len() - 2].x, x);
++    }
++}
++
+ #[test]
+ fn a_small_knob_moves_between_the_ends_of_its_track() {
+     let shown = |value: f64, origin: &str| drawn(&format!("Slider({value:?}, knob: 17){origin}"), 200., 24., 1.);
+@@ -94,9 +165,91 @@ fn a_small_knob_moves_between_the_ends_of_its_track() {
+     }
+     assert_eq!(shown(0.25, ".origin(0.5)")[3], frame(45.75, 3., 17., 17.));
+     assert_eq!(shown(0.5, ""), [frame(8.5, 11., 183., 2.), frame(8.5, 11., 91.5, 2.), frame(91.5, 3., 17., 17.)]);
++    assert_eq!(drawn("Slider(25, min: 0, max: 100, knob: 17)", 117., 26., 1.), [
++        frame(8.5, 12., 100., 2.), frame(8.5, 12., 25., 2.), frame(25., 4., 17., 17.),
++    ]);
+     assert_eq!(drawn("Slider(1.0, knob: 30)", 20., 20., 1.)[0].width, 1.);
+ }
+ 
++#[test]
++fn turning_a_slider_vertical_removes_the_origin_tick() {
++    let source = r#"state up = false
++        state v = 0.8
++        VStack { Slider(value: $v, knob: 12, origin: 0.5, vertical: up).frame(width: 30, height: 100) }"#;
++    let mut screen = Screen::open(source, surface(30., 100.));
++    assert_eq!(frames(&screen)[2], frame(13., 44., 4., 12.));
++    screen.set("up", Input::Bool(true));
++    assert_eq!(frames(&screen), [frame(13., 15., 4., 70.), frame(13., 29., 4., 56.), frame(0., 14., 30., 30.)]);
++}
++
++fn bipolar() -> Screen {
++    let source = r##"state v = 50
++        Slider(v, min: -100, max: 100, knob: 17, origin: 0).tint("#0000ff").background("#00ff00")
++            .onChange { v = round(newValue); emit("set", v) }
++            .onScrub { if phase != "hover" { emit("scrub", phase) } }
++            .frame(width: 217, height: 26)"##;
++    Screen::open(source, surface(217., 26.))
++}
++
++#[test]
++fn the_tick_and_fill_share_the_tint_on_both_sides_of_the_origin() {
++    let mut screen = bipolar();
++    for (value, x, width, knob) in [(50., 108.5, 50., 150.), (-100., 8.5, 100., 0.)] {
++        screen.set("v", Input::Double(value));
++        assert_eq!(frames(&screen), [
++            frame(8.5, 12., 200., 2.), frame(x, 12., width, 2.),
++            frame(106.5, 7., 4., 12.), frame(knob, 4., 17., 17.),
++        ]);
++        let blue = [0., 0., 1., 1.];
++        let fills = screen.fills();
++        let colors: Vec<_> = fills.iter().map(|(_, color)| *color).collect();
++        assert_eq!(colors, [[0., 1., 0., 1.], blue, blue, [1.; 4]]);
++        let commands = &screen.page.snapshot().unwrap().display.drawing().unwrap().commands;
++        let shadow = commands.iter().find_map(|command| match command.step {
++            Step::Shadow { shell, offset, radius, color } => Some((shell, offset, radius, color)),
++            _ => None,
++        });
++        assert_eq!(shadow, Some((fills[3].0, [0., 0.5], 0.75, [0., 0., 0., 0.5])));
++    }
++}
++
++#[test]
++fn the_knob_drags_across_the_origin_and_a_double_click_resets_it() {
++    let mut screen = bipolar();
++    screen.down(8.5, 13.);
++    assert_eq!(screen.take(), ["scrub start", "set -100"]);
++    screen.drag_to(158.5, 13.);
++    assert_eq!(screen.take(), ["set 50"]);
++    screen.drag_to(400., 13.);
++    assert_eq!(screen.take(), ["set 100"]);
++    screen.up(400., 13.);
++    assert_eq!(screen.take(), ["set 100", "scrub end"]);
++    screen.click_again(30., 13., 2);
++    assert_eq!(screen.take(), ["set 0"]);
++}
++
++#[test]
++fn a_slider_returns_to_its_plain_appearance() {
++    let plain = "Slider(0.5).frame(width: 117, height: 22)";
++    let knob = "state k = 17\nSlider(0.5, knob: k, origin: 0.5).frame(width: 117, height: 22)";
++    let line = r#"state linear = true
++        state v = 0.5
++        VStack {
++            if linear { Slider(0.5, lineWidth: 3).frame(height: 20).fillWidth() }
++            else { Slider(value: $v).fillWidth() }
++        }"#;
++    let area = surface(117., 22.);
++    let expected = Screen::open(plain, area).picture();
++    for (source, key, value) in [(knob, "k", Input::Null), (line, "linear", Input::Bool(false))] {
++        let mut screen = Screen::open(source, area);
++        assert_eq!(screen.fills().len(), 4);
++        assert_ne!(screen.picture(), expected);
++        screen.set(key, value);
++        assert_eq!(screen.fills().len(), 3);
++        assert_eq!(screen.picture(), expected);
++    }
++}
++
+ #[test]
+ fn a_click_on_the_middle_of_the_knob_keeps_the_value() {
+     for value in [0., 0.3, 0.5, 1.] {

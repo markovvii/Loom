@@ -1,0 +1,130 @@
+name: Check Rust playback and native input on the Intel runner
+on:
+  push:
+    branches: [codex/qa28-bar-native]
+permissions:
+  contents: read
+env:
+  SOURCE: c3b6f606125649fbe50f592fc82a694f741a71f1
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 85
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_BUILD_JOBS: '3'
+      BASE: c3b6f606125649fbe50f592fc82a694f741a71f1
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          path: engine
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - name: Record the unmodified revision and build the Mac bridge
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test -z "$(git status --porcelain)"
+          mkdir -p "$RUNNER_TEMP/records"
+          if [ -d /Applications/Xcode_26.2.app ]; then sudo xcode-select --switch /Applications/Xcode_26.2.app; fi
+          rustup default stable
+          { sw_vers; uname -m; xcodebuild -version; swift --version; rustc --version; git rev-parse HEAD; } | tee "$RUNNER_TEMP/records/metadata.txt"
+          echo 'b52ac127bdd0a8060c50051b802005f6af5bfa36c113ec0c69833d1b4bb6e6e9  ../checks/bar-checked.patch' | shasum -a 256 --check
+          git apply --whitespace=error --check ../checks/bar-checked.patch
+          bash Scripts/build-rust.sh
+      - name: Type the measurement array on both sides for Swift 6.2 (unchanged engine fails in RustPage.swift at line 620)
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          from pathlib import Path
+          file = Path('Sources/LoomUI/Mac/RustPage.swift')
+          text = file.read_text()
+          fields = '[metric?.0.width ?? -1, metric?.0.height ?? -1, metric?.2 ?? -1]'
+          before = 'for value in ' + fields + ' {'
+          assert text.count(before) == 1
+          file.write_text(text.replace(before, 'let fields: [CGFloat] = ' + fields + '\n                for value in fields {'))
+          PY
+          git diff -- Sources/LoomUI/Mac/RustPage.swift | tee "$RUNNER_TEMP/records/swift-6.2-baseline.diff"
+          test "$(git diff --name-only)" = "Sources/LoomUI/Mac/RustPage.swift"
+      - name: Use explicit types in two unrelated test expressions too complex for this compiler
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          from pathlib import Path
+          file = Path("Tests/LoomUITests/MetalGlassTests.swift")
+          old = 'let backdrop = (0..<width * height * 4).map { UInt8($0 % 4 == 3 ? 255 : ($0 / 4 % width + $0 / 4 / width) % 256) }'
+          new = """let backdrop: [UInt8] = (0..<width * height * 4).map { (index: Int) -> UInt8 in
+                      if index % 4 == 3 { return 255 }
+                      let pixel: Int = index / 4
+                      let sum: Int = (pixel % width) + (pixel / width)
+                      return UInt8(sum % 256)
+                  }"""
+          text = file.read_text()
+          assert text.count(old)==1
+          file.write_text(text.replace(old,new))
+          file = Path("Tests/Loom3DPortableTests/PortableMaterial3DTests.swift")
+          old = 'let sway = 1 + 0.05 * sin(Double(frame)), shown = blocks.steps((0 ..< (frame % 2 == 0 ? 20 : 19)).map { (limit * level * sway * (1 + Double($0) / 40), 0) })'
+          new = """let sway: Double = 1 + 0.05 * sin(Double(frame))
+                          let count: Int = frame % 2 == 0 ? 20 : 19
+                          let works: [(pixels: Double, triangles: Double)] = (0 ..< count).map { index in
+                              let factor: Double = 1 + Double(index) / 40
+                              return (limit * level * sway * factor, 0)
+                          }
+                          let shown = blocks.steps(works)"""
+          text = file.read_text()
+          assert text.count(old)==1
+          file.write_text(text.replace(old,new))
+          PY
+          git diff | tee "$RUNNER_TEMP/records/compiler-inputs.diff"
+          test "$(git diff --name-only | wc -l | tr -d ' ')" = 3
+      - name: Run the Mac progress and input cases in the same environment
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          filter='[.](ProgressTests|RustPageProgressTests|ControlPaddingTests|SliderDirectionTests|LayerHelpersTests|InteractionTests|LinearBarStateTests|LinearLayerStateTests|LinearLayoutTests|SliderControlTests|InputGestureSliderRulesTests)/'
+          for side in before after; do
+            if [ "$side" = after ]; then git apply --whitespace=error ../checks/bar-checked.patch; git diff --check; fi
+            swift build --build-tests -j 3 -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > "$out/$side-build.txt" 2>&1 || {
+              grep 'error:' "$out/$side-build.txt" | head -20 || true
+              tail -10 "$out/$side-build.txt"
+              exit 1
+            }
+            status=0
+            swift test --skip-build --filter "$filter" > "$out/$side-tests.txt" 2>&1 || status=$?
+            echo "$side status $status"
+            grep -E 'error:|Executed [1-9]|Test Case .* failed' "$out/$side-tests.txt" | tail -26 | cut -c1-237 || true
+            grep -q 'Executed [1-9]' "$out/$side-tests.txt"
+            grep -E 'Test Case .* failed' "$out/$side-tests.txt" | cut -d"'" -f2 | LC_ALL=C sort -u > "$out/$side-failed.txt" || true
+            if [ "$status" != 0 ]; then test -s "$out/$side-failed.txt"; fi
+          done
+          LC_ALL=C comm -13 "$out/before-failed.txt" "$out/after-failed.txt" | tee "$out/new-failures.txt"
+          test ! -s "$out/new-failures.txt"
+          for name in testLinearPlaybackResumesWhenTheViewReturnsToAWindow testDisabledSliderFinishesAnActiveScrubWithoutSeeking; do
+            grep -E "Test Case .*$name.* passed" "$out/after-tests.txt"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: native-playback-comparison
+          path: ${{ runner.temp }}/records/
+          retention-days: 3
+          if-no-files-found: warn
