@@ -1,0 +1,71 @@
+name: Compare short and long picture store loads between Release builds
+on:
+  push:
+    branches: [codex/qa28-pair-store]
+permissions:
+  contents: read
+env:
+  SOURCE: 89474a12da43e36d95cbde40574b1512e0cd540c
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Alternate before and after on the same core with checked outputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          sha256sum --check <<'FILES'
+          f849e3bdaaa8d73d5a61765967df62228681c117339dce6fac6890fb34cdae30  ../checks/ReplayTime.py
+          d82a2c9e6f78b18e758b407c8a232af1f62ef10af542985982fc717f28d181d0  ../checks/clip.patch
+          8689e63f68e37ef9701a15c3d06ede2f305f79a1a6760d2cdddcfffae5668253  ../checks/ClipCost.rs
+          FILES
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          test ! -e rust/motion/examples/ClipCost.rs
+          mkdir -p rust/motion/examples
+          cp ../checks/ClipCost.rs rust/motion/examples/
+          ext=
+          if [[ "$RUNNER_OS" = Windows ]]; then ext=.exe; fi
+          for variant in before after; do
+            if [[ "$variant" = after ]]; then
+              git apply --whitespace=error ../checks/clip.patch
+              git diff --check
+              touch rust/motion/src/frame_source.rs
+            fi
+            (cd rust && cargo build --release --locked -p loom-motion --example ClipCost)
+            cp "$CARGO_TARGET_DIR/release/examples/ClipCost$ext" "../$variant$ext"
+          done
+          python -B ../checks/ReplayTime.py "../before$ext" "../after$ext" | tee ../costs.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: pair-store-${{ matrix.os }}
+          path: |
+            costs.json
+            costs.txt
+          retention-days: 7
+          if-no-files-found: warn
