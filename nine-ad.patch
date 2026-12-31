@@ -1,0 +1,194 @@
+sert!(notices.recv_timeout(LONG).is_err());
++        let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&path)) };
++    }
++
++    #[test]
++    fn a_missing_key_is_not_followed() {
++        assert!(watch(r"Software\LoomRegistryWatch-missing").0.is_err());
++    }
++}
+diff --git a/Devkit/gpui/windows_shell/src/resources.rs b/Devkit/gpui/windows_shell/src/resources.rs
+index 39dc77275..70eff59f5 100644
+--- a/Devkit/gpui/windows_shell/src/resources.rs
++++ b/Devkit/gpui/windows_shell/src/resources.rs
+@@ -3,7 +3,7 @@ use std::{
+     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+     ptr::{null_mut, with_exposed_provenance_mut},
+     sync::{Arc, OnceLock},
+-    thread::{Builder, JoinHandle},
++    thread::Builder,
+ };
+ use windows::{
+     Win32::{
+@@ -14,13 +14,12 @@ use windows::{
+                 LowMemoryResourceNotification,
+             },
+             Power::{
+-                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerSettingRegisterNotification,
+-                PowerSettingUnregisterNotification,
++                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, GetSystemPowerStatus, HPOWERNOTIFY,
++                PowerSettingRegisterNotification, PowerSettingUnregisterNotification,
++                SYSTEM_POWER_STATUS,
+             },
+             SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING},
+-            Threading::{
+-                CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+-            },
++            Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
+         },
+         UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK,
+     },
+@@ -79,6 +78,12 @@ impl Drop for PowerWatch {
+     }
+ }
+ 
++pub fn battery() -> Option<(u8, u8)> {
++    let mut status = SYSTEM_POWER_STATUS::default();
++    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
++    Some((status.BatteryFlag, status.BatteryLifePercent))
++}
++
+ fn raw(handle: &OwnedHandle) -> HANDLE {
+     HANDLE(handle.as_raw_handle())
+ }
+@@ -96,43 +101,38 @@ fn memory(low: bool) -> Result<OwnedHandle> {
+     }
+ }
+ 
+-pub fn memory_is(low: bool) -> bool {
+-    memory(low).is_ok_and(|level| unsafe { WaitForSingleObject(raw(&level), 0) } == WAIT_OBJECT_0)
++fn reached(level: &OwnedHandle) -> bool {
++    unsafe { WaitForSingleObject(raw(level), 0) == WAIT_OBJECT_0 }
+ }
+ 
+-pub struct MemoryWatch {
+-    stop: Arc<OwnedHandle>,
+-    thread: Option<JoinHandle<()>>,
+-}
++pub struct MemoryWatch(Arc<OwnedHandle>);
+ 
+ impl MemoryWatch {
+-    pub fn new(low: bool, changed: Changed) -> Result<Self> {
++    pub fn new(low: bool, mut read: impl FnMut(bool) + Send + 'static) -> Result<Self> {
+         let level = memory(low)?;
+         let stop = Arc::new(unsafe {
+             OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None)?.0)
+         });
+         let stopped = stop.clone();
+         let watch = move || {
+-            while unsafe { WaitForMultipleObjects(&[raw(&stopped), raw(&level)], false, INFINITE) }
+-                == WAIT_EVENT(WAIT_OBJECT_0.0 + 1)
+-            {
+-                changed();
+-                if unsafe { WaitForSingleObject(raw(&stopped), PAUSE) } != WAIT_TIMEOUT {
++            loop {
++                let lasts = reached(&level);
++                read(lasts);
++                let handles = [raw(&stopped), raw(&level)];
++                let awaited = if lasts { &handles[..1] } else { &handles[..] };
++                let woken = unsafe { WaitForMultipleObjects(awaited, false, PAUSE) };
++                if woken != WAIT_TIMEOUT && woken != WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
+                     break;
+                 }
+             }
+         };
+-        Ok(Self {
+-            stop,
+-            thread: Some(Builder::new().name("loom-memory".into()).spawn(watch)?),
+-        })
++        Builder::new().name("loom-memory".into()).spawn(watch)?;
++        Ok(Self(stop))
+     }
+ }
+ 
+ impl Drop for MemoryWatch {
+     fn drop(&mut self) {
+-        if unsafe { SetEvent(raw(&self.stop)) }.is_ok() {
+-            let _ = self.thread.take().map(JoinHandle::join);
+-        }
++        let _ = unsafe { SetEvent(raw(&self.0)) };
+     }
+ }
+diff --git a/Devkit/gpui/windows_shell/src/time_zone.rs b/Devkit/gpui/windows_shell/src/time_zone.rs
+new file mode 100644
+index 000000000..c3ec64cf5
+--- /dev/null
++++ b/Devkit/gpui/windows_shell/src/time_zone.rs
+@@ -0,0 +1,77 @@
++use windows::{
++    Win32::{
++        Globalization::{U_ZERO_ERROR, ucal_getTimeZoneIDForWindowsID},
++        System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation},
++    },
++    core::PCSTR,
++};
++
++const STANDARD: u32 = 1;
++const DAYLIGHT: u32 = 2;
++
++#[derive(Debug, PartialEq)]
++pub struct Zone {
++    pub name: Option<String>,
++    pub minutes: i32,
++    pub ignores_daylight: bool,
++}
++
++fn name(key: &[u16]) -> Option<String> {
++    let length = key.iter().position(|unit| *unit == 0).unwrap_or(key.len());
++    let mut units = [0; 128];
++    let mut status = U_ZERO_ERROR;
++    let count = unsafe {
++        ucal_getTimeZoneIDForWindowsID(
++            key.as_ptr(),
++            length as i32,
++            PCSTR::null(),
++            units.as_mut_ptr(),
++            units.len() as i32,
++            &mut status,
++        )
++    };
++    let count = usize::try_from(count).ok().filter(|count| *count > 0)?;
++    (status == U_ZERO_ERROR).then(|| String::from_utf16_lossy(&units[..count]))
++}
++
++pub fn zone() -> Option<Zone> {
++    let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
++    let season = match unsafe { GetDynamicTimeZoneInformation(&mut zone) } {
++        0 => 0,
++        STANDARD => zone.StandardBias,
++        DAYLIGHT => zone.DaylightBias,
++        _ => return None,
++    };
++    Some(Zone {
++        name: name(&zone.TimeZoneKeyName),
++        minutes: -(zone.Bias + season),
++        ignores_daylight: zone.DynamicDaylightTimeDisabled,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_names_of_windows_become_known_names() {
++        let cases = [
++            ("W. Europe Standard Time", Some("Europe/Berlin")),
++            ("Eastern Standard Time", Some("America/New_York")),
++            ("Russian Standard Time", Some("Europe/Moscow")),
++            ("UTC", Some("Etc/UTC")),
++            ("RTZ 2 (зима)", None),
++            ("", None),
++        ];
++        for (key, found) in cases {
++            let units: Vec<u16> = key.encode_utf16().chain([0, 65]).collect();
++            assert_eq!(name(&units).as_deref(), found, "{key}");
++        }
++    }
++
++    #[test]
++    fn this_computer_has_a_zone() {
++        let zone = zone().unwrap();
++        assert!(zone.name.is_some() && zone.minutes.abs() <= 14 * 60);
++    }
++}

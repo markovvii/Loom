@@ -1,0 +1,2529 @@
+-        };
+-        if kind == "Battery" && fields.get("SCOPE").is_none_or(|scope| scope != "Device") && fields.get("PRESENT").is_none_or(|present| present != "0") {
+-            packs.push(fields);
+-        }
+-    }
+-    if packs.is_empty() {
+-        return (!unreadable).then_some(Battery::Absent);
+-    }
+-    if let [pack] = packs.as_slice()
+-        && let Some(capacity) = number(pack, "CAPACITY")
+-    {
+-        return level(capacity);
+-    }
+-    let (mut remaining, mut total) = (0., 0.);
+-    for pack in &packs {
+-        let (unit, now, full, empty) = charge(pack)?;
+-        if !(now >= 0. && empty >= 0. && full > empty) {
+-            return None;
+-        }
+-        let scale = if unit == "ENERGY" || packs.len() == 1 {
+-            1.
+-        } else {
+-            number(pack, "VOLTAGE_MIN_DESIGN").filter(|voltage| *voltage > 0.)? / 1_000_000.
+-        };
+-        remaining += (now.max(empty).min(full) - empty) * scale;
+-        total += (full - empty) * scale;
+-    }
+-    level((10_000. * remaining / total).round() / 100.)
+-}
+-
+-struct Watch {
+-    abort: AbortHandle,
+-    _stop: [mpsc::Sender<()>; 2],
+-}
+-
+ #[derive(Default)]
+ struct Power {
+     readings: Readings,
+@@ -188,13 +100,13 @@ fn next_report() -> Option<(Changed, u64, Battery)> {
+     None
+ }
+ 
+-fn deliver(only: Option<u64>, polling: bool) {
+-    let without_upower = polling && power().as_ref().is_some_and(|power| power.readings.device.is_none() && !power.readings.unknown_since.is_empty());
+-    let system = without_upower.then(|| system_battery(Path::new(SUPPLIES))).flatten();
++fn deliver(only: Option<u64>, poll: Option<fn() -> Option<Battery>>) {
++    let is_unknown = || power().as_ref().is_some_and(|power| power.readings.device.is_none() && !power.readings.unknown_since.is_empty());
++    let system = poll.filter(|_| is_unknown()).and_then(|poll| poll());
+     {
+         let mut guard = power();
+         let Some(power) = guard.as_mut() else { return };
+-        let reports = power.readings.reports(only, polling, Instant::now(), || system);
++        let reports = power.readings.reports(only, poll.is_some(), Instant::now(), || system);
+         power.reports.extend(reports);
+         if std::mem::replace(&mut power.delivering, true) {
+             return;
+@@ -210,127 +122,10 @@ fn deliver(only: Option<u64>, polling: bool) {
+ 
+ fn update(generation: u64, device: Option<(bool, f64)>) {
+     if power().as_mut().is_some_and(|power| power.generation == generation && power.readings.update(device)) {
+-        deliver(None, false);
+-    }
+-}
+-
+-fn reading(message: &Message) -> Option<(bool, f64)> {
+-    let body = message.body();
+-    if body.data().len() > BODY_LIMIT {
+-        return None;
+-    }
+-    let properties: HashMap<&str, Value> = body.deserialize().ok()?;
+-    match (properties.get("IsPresent"), properties.get("Percentage")) {
+-        (Some(Value::Bool(false)), _) => Some((false, 0.)),
+-        (Some(Value::Bool(true)), Some(Value::F64(level))) if level.is_finite() => Some((true, *level)),
+-        _ => None,
++        deliver(None, None);
+     }
+ }
+ 
+-fn device_changed(message: &Message) -> bool {
+-    let header = message.header();
+-    let body = message.body();
+-    header.path().is_some_and(|path| path.as_str() == PATH)
+-        && header.interface().is_some_and(|name| name.as_str() == PROPERTIES)
+-        && header.member().is_some_and(|name| name.as_str() == "PropertiesChanged")
+-        && body.data().len() <= BODY_LIMIT
+-        && body.deserialize::<(&str, HashMap<&str, Value>, Vec<&str>)>().is_ok_and(|(interface, changed, invalidated)| {
+-            interface == DEVICE && ["IsPresent", "Percentage"].iter().any(|key| changed.contains_key(key) || invalidated.contains(key))
+-        })
+-}
+-
+-fn owner_change(message: &Message) -> Option<(String, String)> {
+-    let body = bus::owner_signal(message)?;
+-    if body.data().len() > BODY_LIMIT {
+-        return None;
+-    }
+-    let (name, old, new): (&str, &str, &str) = body.deserialize().ok()?;
+-    (name == SERVICE).then(|| (old.to_owned(), new.to_owned()))
+-}
+-
+-async fn request(connection: &Connection) -> zbus::Result<NonZeroU32> {
+-    let call = Message::method_call(PATH, "GetAll")?.destination(SERVICE)?.interface(PROPERTIES)?.build(&DEVICE)?;
+-    connection.send(&call).await?;
+-    Ok(call.primary_header().serial_num())
+-}
+-
+-async fn observe(id: u64) -> zbus::Result<()> {
+-    let connection = Builder::system()?.method_timeout(Duration::from_secs(3)).build().await?;
+-    let bus = DBusProxy::new(&connection).await?;
+-    let mut messages = MessageStream::from(&connection);
+-    let rule = format!("type='signal',sender='{SERVICE}',path='{PATH}',interface='{PROPERTIES}',member='PropertiesChanged',arg0='{DEVICE}'");
+-    bus.add_match_rule(rule.as_str().try_into()?).await?;
+-    let rule = bus::owner_rule(SERVICE);
+-    bus.add_match_rule(rule.as_str().try_into()?).await?;
+-    let mut owner = match bus.get_name_owner(SERVICE.try_into()?).await {
+-        Ok(name) => name.to_string(),
+-        Err(zbus::fdo::Error::NameHasNoOwner(_)) => String::new(),
+-        Err(error) => return Err(error.into()),
+-    };
+-    let mut pending = if owner.is_empty() { None } else { Some(request(&connection).await?) };
+-    while let Some(message) = messages.next().await {
+-        let message = message?;
+-        let header = message.header();
+-        if message.message_type() == Type::Signal
+-            && let Some((old, new)) = owner_change(&message)
+-        {
+-            if bus::apply_owner_change(&mut owner, &old, &new) {
+-                update(id, None);
+-                pending = if owner.is_empty() { None } else { Some(request(&connection).await?) };
+-            }
+-            continue;
+-        }
+-        if owner.is_empty() || !header.sender().is_some_and(|name| name.as_str() == owner) {
+-            continue;
+-        }
+-        match message.message_type() {
+-            Type::Signal if device_changed(&message) => {
+-                update(id, None);
+-                pending = Some(request(&connection).await?);
+-            }
+-            Type::MethodReturn if pending.is_some() && pending == header.reply_serial() => {
+-                pending = None;
+-                if let Some((present, level)) = reading(&message) {
+-                    update(id, Some((present, level)));
+-                }
+-            }
+-            _ => {}
+-        }
+-    }
+-    Ok(())
+-}
+-
+-fn watch(generation: u64) -> Watch {
+-    let (abort, registration) = AbortHandle::new_pair();
+-    let (stop, stopped) = mpsc::channel();
+-    let (stop_polling, polling) = mpsc::channel();
+-    _ = thread::Builder::new().name("loom-power-poll".into()).spawn(move || {
+-        while polling.recv_timeout(POLL) == Err(mpsc::RecvTimeoutError::Timeout) {
+-            deliver(None, true);
+-        }
+-    });
+-    _ = thread::Builder::new().name("loom-power".into()).spawn(move || {
+-        let attempts = futures::stream::repeat(()).then(|()| observe(generation));
+-        let mut attempts = std::pin::pin!(Abortable::new(attempts, registration));
+-        let mut delay = FIRST_RETRY;
+-        loop {
+-            let start = Instant::now();
+-            if zbus::block_on(attempts.next()).is_none() {
+-                break;
+-            }
+-            update(generation, None);
+-            if start.elapsed() >= MAX_RETRY {
+-                delay = FIRST_RETRY;
+-            }
+-            if stopped.recv_timeout(delay) != Err(mpsc::RecvTimeoutError::Timeout) {
+-                break;
+-            }
+-            delay = (delay * 2).min(MAX_RETRY);
+-        }
+-    });
+-    Watch { abort, _stop: [stop, stop_polling] }
+-}
+-
+ #[ffi_export]
+ pub fn loom_power_observe(id: u64, changed: extern "C" fn(u64, bool, f64)) {
+     {
+@@ -343,7 +138,7 @@ pub fn loom_power_observe(id: u64, changed: extern "C" fn(u64, bool, f64)) {
+             power.watch = Some(watch(power.generation));
+         }
+     }
+-    deliver(Some(id), false);
++    deliver(Some(id), None);
+ }
+ 
+ #[ffi_export]
+@@ -355,133 +150,13 @@ pub fn loom_power_stop(id: u64) {
+         && let Some(watch) = power.watch.take()
+     {
+         power.generation += 1;
+-        watch.abort.abort();
++        watch.stop();
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use super::bus::BUS;
+-
+-    fn display<const N: usize>(properties: [(&str, Value<'_>); N]) -> Option<(bool, f64)> {
+-        let call = Message::method_call(PATH, "GetAll").unwrap().build(&DEVICE).unwrap();
+-        let reply = Message::method_return(&call.header()).unwrap().build(&HashMap::from(properties)).unwrap();
+-        reading(&reply)
+-    }
+-
+-    #[test]
+-    fn a_missing_battery_differs_from_a_bad_reading() {
+-        let level = |value| display([("IsPresent", Value::Bool(true)), ("Percentage", value)]);
+-        assert_eq!(level(Value::F64(41.25)), Some((true, 41.25)));
+-        assert_eq!(display([("IsPresent", Value::Bool(false))]), Some((false, 0.)));
+-        assert_eq!(display([("Percentage", Value::F64(33.))]), None);
+-        assert_eq!(display([("IsPresent", Value::Bool(true))]), None);
+-        assert_eq!(level(Value::from("14")), None);
+-        assert_eq!(level(Value::F64(f64::NAN)), None);
+-        assert_eq!(level(Value::F64(f64::INFINITY)), None);
+-        assert_eq!(display([("IsPresent", Value::Bool(false)), ("other", Value::from("a".repeat(BODY_LIMIT)))]), None);
+-    }
+-
+-    #[test]
+-    fn only_changes_to_the_display_battery_trigger_a_read() {
+-        let changed = |path: &str, interface: &str, key: &str| {
+-            let signal = Message::signal(path, PROPERTIES, "PropertiesChanged").unwrap();
+-            let body = (interface, HashMap::<&str, Value>::new(), vec![key]);
+-            device_changed(&signal.build(&body).unwrap())
+-        };
+-        assert!(changed(PATH, DEVICE, "Percentage"));
+-        assert!(changed(PATH, DEVICE, "IsPresent"));
+-        assert!(!changed(PATH, DEVICE, "UpdateTime"));
+-        assert!(!changed(PATH, SERVICE, "Percentage"));
+-        assert!(!changed("/other", DEVICE, "Percentage"));
+-    }
+-
+-    fn owner_signal(sender: &str, path: &str, interface: &str, name: &str, old: &str, new: &str) -> Message {
+-        Message::signal(path, interface, "NameOwnerChanged")
+-            .unwrap()
+-            .sender(sender)
+-            .unwrap()
+-            .build(&(name, old, new))
+-            .unwrap()
+-    }
+-
+-    fn apply_owner_change(current: &mut String, message: &Message) -> bool {
+-        let Some((old, new)) = owner_change(message) else {
+-            return false;
+-        };
+-        bus::apply_owner_change(current, &old, &new)
+-    }
+-
+-    #[test]
+-    fn only_the_bus_can_announce_a_new_owner() {
+-        let check = |sender: &str, path: &str, interface: &str, name: &str| {
+-            let mut owner = ":1.1".to_owned();
+-            let applied = apply_owner_change(&mut owner, &owner_signal(sender, path, interface, name, ":1.1", ":1.2"));
+-            (applied, owner)
+-        };
+-        assert_eq!(check(BUS, "/org/freedesktop/DBus", BUS, SERVICE), (true, ":1.2".to_owned()));
+-        assert_eq!(check(":1.3", "/org/freedesktop/DBus", BUS, SERVICE), (false, ":1.1".to_owned()));
+-        assert_eq!(check(BUS, "/other", BUS, SERVICE), (false, ":1.1".to_owned()));
+-        assert_eq!(check(BUS, "/org/freedesktop/DBus", "other.interface", SERVICE), (false, ":1.1".to_owned()));
+-        assert_eq!(check(BUS, "/org/freedesktop/DBus", BUS, "other.service"), (false, ":1.1".to_owned()));
+-    }
+-
+-    #[test]
+-    fn stale_loss_owner_change_is_ignored() {
+-        let mut owner = ":1.9".to_owned();
+-        let message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", "");
+-        assert!(!apply_owner_change(&mut owner, &message));
+-        assert_eq!(owner, ":1.9");
+-    }
+-
+-    #[test]
+-    fn stale_replace_owner_change_is_ignored() {
+-        let mut owner = ":1.9".to_owned();
+-        let other = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", ":1.7");
+-        assert!(!apply_owner_change(&mut owner, &other));
+-        assert_eq!(owner, ":1.9");
+-        let same_new = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", ":1.9");
+-        assert!(!apply_owner_change(&mut owner, &same_new));
+-        assert_eq!(owner, ":1.9");
+-    }
+-
+-    #[test]
+-    fn stale_activation_owner_change_is_ignored() {
+-        let mut owner = ":1.9".to_owned();
+-        let other = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.5");
+-        assert!(!apply_owner_change(&mut owner, &other));
+-        assert_eq!(owner, ":1.9");
+-        let same_new = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.9");
+-        assert!(!apply_owner_change(&mut owner, &same_new));
+-        assert_eq!(owner, ":1.9");
+-    }
+-
+-    #[test]
+-    fn duplicate_owner_change_is_ignored() {
+-        let mut owner = ":1.2".to_owned();
+-        let message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.2", ":1.2");
+-        assert!(!apply_owner_change(&mut owner, &message));
+-        assert_eq!(owner, ":1.2");
+-        let mut empty = String::new();
+-        let empty_message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", "");
+-        assert!(!apply_owner_change(&mut empty, &empty_message));
+-        assert_eq!(empty, "");
+-    }
+-
+-    #[test]
+-    fn genuine_activation_replace_and_loss_update_owner() {
+-        let mut owner = String::new();
+-        let activation = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.2");
+-        assert!(apply_owner_change(&mut owner, &activation));
+-        assert_eq!(owner, ":1.2");
+-        let replace = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.2", ":1.3");
+-        assert!(apply_owner_change(&mut owner, &replace));
+-        assert_eq!(owner, ":1.3");
+-        let loss = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.3", "");
+-        assert!(apply_owner_change(&mut owner, &loss));
+-        assert_eq!(owner, "");
+-    }
+ 
+     fn listening() -> Readings {
+         let mut readings = Readings::default();
+@@ -510,7 +185,8 @@ mod tests {
+     fn no_battery_is_said_and_an_unreadable_one_is_not() {
+         assert_eq!(of(false, 0.), [(1, Battery::Absent)]);
+         assert_eq!(of(false, 15.), [(1, Battery::Absent)]);
+-        for percentage in [0., -1., 100.5, 204.351, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
++        assert_eq!(of(true, 0.).is_empty(), cfg!(target_os = "linux"));
++        for percentage in [-1., 100.5, 204.351, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+             assert_eq!(of(true, percentage), [], "{percentage}");
+         }
+     }
+@@ -562,89 +238,4 @@ mod tests {
+         assert!(!readings.update(Some((true, 30.))));
+         assert_eq!(after(&mut readings, start, 0, false, None), []);
+     }
+-
+-    #[test]
+-    fn a_callback_finds_no_lock_and_may_observe_and_stop() {
+-        static HEARD: Mutex<Vec<(u64, bool, f64)>> = Mutex::new(Vec::new());
+-        extern "C" fn quiet(_: u64, _: bool, _: f64) {
+-            panic!("a stopped subscription was told");
+-        }
+-        extern "C" fn probe(id: u64, present: bool, percent: f64) {
+-            assert!(POWER.try_lock().is_ok());
+-            loom_power_observe(8, quiet);
+-            loom_power_stop(8);
+-            HEARD.lock().unwrap().push((id, present, percent));
+-        }
+-        let (stops, _stopped): (Vec<_>, Vec<_>) = (0..2).map(|_| mpsc::channel()).unzip();
+-        let mut state = Power { generation: 2, watch: Some(Watch { abort: AbortHandle::new_pair().0, _stop: stops.try_into().unwrap() }), ..Power::default() };
+-        state.readings.unknown_since.insert(7, None);
+-        state.subscribers.insert(7, probe);
+-        *power() = Some(state);
+-        update(1, Some((true, 90.)));
+-        let (done, finished) = mpsc::channel();
+-        thread::spawn(move || {
+-            update(2, Some((true, 41.)));
+-            done.send(()).unwrap();
+-        });
+-        finished.recv_timeout(Duration::from_secs(10)).expect("the callback's own calls returned");
+-        loom_power_stop(7);
+-        update(2, Some((true, 40.)));
+-        assert_eq!(*HEARD.lock().unwrap(), [(7, true, 41.)]);
+-    }
+-
+-    fn supply(root: &Path, name: &str, fields: &[&str]) {
+-        fs::create_dir_all(root.join(name)).unwrap();
+-        fs::write(root.join(name).join("uevent"), fields.iter().map(|field| format!("POWER_SUPPLY_{field}\n")).collect::<String>()).unwrap();
+-    }
+-
+-    fn folder(name: &str) -> std::path::PathBuf {
+-        let root = std::env::temp_dir().join(format!("loom-power-{name}-{}", std::process::id()));
+-        fs::create_dir(&root).unwrap();
+-        root
+-    }
+-
+-    #[test]
+-    fn system_batteries_without_upower() {
+-        let root = folder("system");
+-        assert_eq!(system_battery(&root.join("missing")), None);
+-        let read = |root: &Path| system_battery(root);
+-        supply(&root, "AC", &["TYPE=Mains"]);
+-        supply(&root, "mouse", &["TYPE=Battery", "SCOPE=Device", "CAPACITY=10"]);
+-        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=0"]);
+-        assert_eq!(read(&root), Some(Battery::Absent));
+-        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80", "ENERGY_NOW=32000000", "ENERGY_FULL=40000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(80.)));
+-        supply(&root, "BAT1", &["TYPE=Battery", "ENERGY_FULL=10000000", "CAPACITY=95", "CHARGE_NOW=200000", "CHARGE_FULL=1000000", "VOLTAGE_MIN_DESIGN=10000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(68.)));
+-        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80", "ENERGY_FULL=40000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(68.)));
+-        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=101", "ENERGY_FULL=40000000"]);
+-        assert_eq!(read(&root), None);
+-        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80"]);
+-        assert_eq!(read(&root), None);
+-        supply(&root, "BAT0", &["TYPE=Battery", "ENERGY_NOW=30000000", "ENERGY_FULL=40000000", "ENERGY_EMPTY=10000000", "ENERGY_FULL_DESIGN=50000000", "ENERGY_EMPTY_DESIGN=5000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(55.)));
+-        supply(&root, "BAT1", &["TYPE=Battery", "CHARGE_NOW=100000", "CHARGE_FULL_DESIGN=1200000", "CHARGE_EMPTY_DESIGN=200000", "VOLTAGE_MIN_DESIGN=10000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(50.)));
+-        supply(&root, "BAT1", &["TYPE=Battery", "CAPACITY=40", "CHARGE_FULL_DESIGN=1200000", "CHARGE_EMPTY_DESIGN=200000", "VOLTAGE_MIN_DESIGN=10000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(60.)));
+-        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=0"]);
+-        supply(&root, "BAT0", &["TYPE=Battery", "ENERGY_NOW=30000000", "ENERGY_FULL_DESIGN=50000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(60.)));
+-        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=1"]);
+-        assert_eq!(read(&root), None);
+-        fs::remove_dir_all(&root).unwrap();
+-    }
+-
+-    #[test]
+-    fn an_unreadable_or_untyped_sibling_does_not_hide_a_battery() {
+-        let root = folder("sibling");
+-        fs::create_dir_all(root.join("unreadable")).unwrap();
+-        assert_eq!(system_battery(&root), None);
+-        supply(&root, "untyped", &["NAME=ucsi"]);
+-        assert_eq!(system_battery(&root), None);
+-        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=73"]);
+-        assert_eq!(system_battery(&root), Some(Battery::Level(73.)));
+-        fs::remove_dir_all(&root).unwrap();
+-    }
+ }
+diff --git a/Devkit/gpui/src/desktop/power/linux.rs b/Devkit/gpui/src/desktop/power/linux.rs
+new file mode 100644
+index 000000000..3f7aa2dff
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/power/linux.rs
+@@ -0,0 +1,443 @@
++use super::super::bus;
++use super::{Battery, deliver, level, update};
++use futures::{
++    StreamExt,
++    future::{AbortHandle, Abortable},
++};
++use std::{
++    collections::HashMap,
++    fs,
++    num::NonZeroU32,
++    path::Path,
++    sync::mpsc,
++    thread,
++    time::{Duration, Instant},
++};
++use zbus::{Connection, Message, MessageStream, connection::Builder, fdo::DBusProxy, message::Type, zvariant::Value};
++
++const SERVICE: &str = "org.freedesktop.UPower";
++const PATH: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
++const DEVICE: &str = "org.freedesktop.UPower.Device";
++const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
++const BODY_LIMIT: usize = 64 << 10;
++
++const FIRST_RETRY: Duration = Duration::from_millis(250);
++const MAX_RETRY: Duration = Duration::from_secs(30);
++const POLL: Duration = Duration::from_secs(30);
++const SUPPLIES: &str = "/sys/class/power_supply";
++
++pub(super) struct Watch {
++    abort: AbortHandle,
++    _stop: [mpsc::Sender<()>; 2],
++}
++
++impl Watch {
++    pub(super) fn stop(self) {
++        self.abort.abort();
++    }
++}
++
++fn number(pack: &HashMap<String, String>, key: &str) -> Option<f64> {
++    pack.get(key)?.parse().ok()
++}
++
++fn charge(pack: &HashMap<String, String>) -> Option<(&'static str, f64, f64, f64)> {
++    let minimum = |unit: &str| number(pack, &format!("{unit}_EMPTY")).or_else(|| number(pack, &format!("{unit}_EMPTY_DESIGN"))).unwrap_or(0.);
++    let mut estimate = None;
++    for threshold in ["FULL", "FULL_DESIGN"] {
++        for unit in ["ENERGY", "CHARGE"] {
++            let Some(full) = number(pack, &format!("{unit}_{threshold}")) else { continue };
++            let current = format!("{unit}_NOW");
++            if let Some(now) = number(pack, &current) {
++                return Some((unit, now, full, minimum(unit)));
++            }
++            if estimate.is_some() || pack.contains_key(&current) {
++                continue;
++            }
++            let Some(percent) = number(pack, "CAPACITY").filter(|percent| (0.0..=100.0).contains(percent)) else { continue };
++            let empty = minimum(unit);
++            estimate = Some((unit, empty + (full - empty) * percent / 100., full, empty));
++        }
++    }
++    estimate
++}
++
++fn system_battery(directory: &Path) -> Option<Battery> {
++    let mut packs = Vec::new();
++    let mut unreadable = false;
++    for supply in fs::read_dir(directory).ok()? {
++        let Ok(data) = supply.and_then(|supply| fs::read(supply.path().join("uevent"))) else {
++            unreadable = true;
++            continue;
++        };
++        let fields: HashMap<String, String> = String::from_utf8_lossy(&data)
++            .lines()
++            .filter_map(|line| line.strip_prefix("POWER_SUPPLY_")?.split_once('='))
++            .filter(|(key, value)| !key.is_empty() && !value.is_empty())
++            .map(|(key, value)| (key.to_owned(), value.to_owned()))
++            .collect();
++        let Some(kind) = fields.get("TYPE") else {
++            unreadable = true;
++            continue;
++        };
++        if kind == "Battery" && fields.get("SCOPE").is_none_or(|scope| scope != "Device") && fields.get("PRESENT").is_none_or(|present| present != "0") {
++            packs.push(fields);
++        }
++    }
++    if packs.is_empty() {
++        return (!unreadable).then_some(Battery::Absent);
++    }
++    if let [pack] = packs.as_slice()
++        && let Some(capacity) = number(pack, "CAPACITY")
++    {
++        return level(capacity);
++    }
++    let (mut remaining, mut total) = (0., 0.);
++    for pack in &packs {
++        let (unit, now, full, empty) = charge(pack)?;
++        if !(now >= 0. && empty >= 0. && full > empty) {
++            return None;
++        }
++        let scale = if unit == "ENERGY" || packs.len() == 1 {
++            1.
++        } else {
++            number(pack, "VOLTAGE_MIN_DESIGN").filter(|voltage| *voltage > 0.)? / 1_000_000.
++        };
++        remaining += (now.max(empty).min(full) - empty) * scale;
++        total += (full - empty) * scale;
++    }
++    level((10_000. * remaining / total).round() / 100.)
++}
++
++fn system_supplies() -> Option<Battery> {
++    system_battery(Path::new(SUPPLIES))
++}
++
++fn reading(message: &Message) -> Option<(bool, f64)> {
++    let body = message.body();
++    if body.data().len() > BODY_LIMIT {
++        return None;
++    }
++    let properties: HashMap<&str, Value> = body.deserialize().ok()?;
++    match (properties.get("IsPresent"), properties.get("Percentage")) {
++        (Some(Value::Bool(false)), _) => Some((false, 0.)),
++        (Some(Value::Bool(true)), Some(Value::F64(level))) if level.is_finite() => Some((true, *level)),
++        _ => None,
++    }
++}
++
++fn device_changed(message: &Message) -> bool {
++    let header = message.header();
++    let body = message.body();
++    header.path().is_some_and(|path| path.as_str() == PATH)
++        && header.interface().is_some_and(|name| name.as_str() == PROPERTIES)
++        && header.member().is_some_and(|name| name.as_str() == "PropertiesChanged")
++        && body.data().len() <= BODY_LIMIT
++        && body.deserialize::<(&str, HashMap<&str, Value>, Vec<&str>)>().is_ok_and(|(interface, changed, invalidated)| {
++            interface == DEVICE && ["IsPresent", "Percentage"].iter().any(|key| changed.contains_key(key) || invalidated.contains(key))
++        })
++}
++
++fn owner_change(message: &Message) -> Option<(String, String)> {
++    let body = bus::owner_signal(message)?;
++    if body.data().len() > BODY_LIMIT {
++        return None;
++    }
++    let (name, old, new): (&str, &str, &str) = body.deserialize().ok()?;
++    (name == SERVICE).then(|| (old.to_owned(), new.to_owned()))
++}
++
++async fn request(connection: &Connection) -> zbus::Result<NonZeroU32> {
++    let call = Message::method_call(PATH, "GetAll")?.destination(SERVICE)?.interface(PROPERTIES)?.build(&DEVICE)?;
++    connection.send(&call).await?;
++    Ok(call.primary_header().serial_num())
++}
++
++async fn observe(id: u64) -> zbus::Result<()> {
++    let connection = Builder::system()?.method_timeout(Duration::from_secs(3)).build().await?;
++    let bus = DBusProxy::new(&connection).await?;
++    let mut messages = MessageStream::from(&connection);
++    let rule = format!("type='signal',sender='{SERVICE}',path='{PATH}',interface='{PROPERTIES}',member='PropertiesChanged',arg0='{DEVICE}'");
++    bus.add_match_rule(rule.as_str().try_into()?).await?;
++    let rule = bus::owner_rule(SERVICE);
++    bus.add_match_rule(rule.as_str().try_into()?).await?;
++    let mut owner = match bus.get_name_owner(SERVICE.try_into()?).await {
++        Ok(name) => name.to_string(),
++        Err(zbus::fdo::Error::NameHasNoOwner(_)) => String::new(),
++        Err(error) => return Err(error.into()),
++    };
++    let mut pending = if owner.is_empty() { None } else { Some(request(&connection).await?) };
++    while let Some(message) = messages.next().await {
++        let message = message?;
++        let header = message.header();
++        if message.message_type() == Type::Signal
++            && let Some((old, new)) = owner_change(&message)
++        {
++            if bus::apply_owner_change(&mut owner, &old, &new) {
++                update(id, None);
++                pending = if owner.is_empty() { None } else { Some(request(&connection).await?) };
++            }
++            continue;
++        }
++        if owner.is_empty() || !header.sender().is_some_and(|name| name.as_str() == owner) {
++            continue;
++        }
++        match message.message_type() {
++            Type::Signal if device_changed(&message) => {
++                update(id, None);
++                pending = Some(request(&connection).await?);
++            }
++            Type::MethodReturn if pending.is_some() && pending == header.reply_serial() => {
++                pending = None;
++                if let Some((present, level)) = reading(&message) {
++                    update(id, Some((present, level)));
++                }
++            }
++            _ => {}
++        }
++    }
++    Ok(())
++}
++
++pub(super) fn watch(generation: u64) -> Watch {
++    let (abort, registration) = AbortHandle::new_pair();
++    let (stop, stopped) = mpsc::channel();
++    let (stop_polling, polling) = mpsc::channel();
++    _ = thread::Builder::new().name("loom-power-poll".into()).spawn(move || {
++        while polling.recv_timeout(POLL) == Err(mpsc::RecvTimeoutError::Timeout) {
++            deliver(None, Some(system_supplies));
++        }
++    });
++    _ = thread::Builder::new().name("loom-power".into()).spawn(move || {
++        let attempts = futures::stream::repeat(()).then(|()| observe(generation));
++        let mut attempts = std::pin::pin!(Abortable::new(attempts, registration));
++        let mut delay = FIRST_RETRY;
++        loop {
++            let start = Instant::now();
++            if zbus::block_on(attempts.next()).is_none() {
++                break;
++            }
++            update(generation, None);
++            if start.elapsed() >= MAX_RETRY {
++                delay = FIRST_RETRY;
++            }
++            if stopped.recv_timeout(delay) != Err(mpsc::RecvTimeoutError::Timeout) {
++                break;
++            }
++            delay = (delay * 2).min(MAX_RETRY);
++        }
++    });
++    Watch { abort, _stop: [stop, stop_polling] }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use super::super::{POWER, Power, loom_power_observe, loom_power_stop, power};
++    use super::bus::BUS;
++    use std::sync::Mutex;
++
++    fn display<const N: usize>(properties: [(&str, Value<'_>); N]) -> Option<(bool, f64)> {
++        let call = Message::method_call(PATH, "GetAll").unwrap().build(&DEVICE).unwrap();
++        let reply = Message::method_return(&call.header()).unwrap().build(&HashMap::from(properties)).unwrap();
++        reading(&reply)
++    }
++
++    #[test]
++    fn a_missing_battery_differs_from_a_bad_reading() {
++        let level = |value| display([("IsPresent", Value::Bool(true)), ("Percentage", value)]);
++        assert_eq!(level(Value::F64(41.25)), Some((true, 41.25)));
++        assert_eq!(display([("IsPresent", Value::Bool(false))]), Some((false, 0.)));
++        assert_eq!(display([("Percentage", Value::F64(33.))]), None);
++        assert_eq!(display([("IsPresent", Value::Bool(true))]), None);
++        assert_eq!(level(Value::from("14")), None);
++        assert_eq!(level(Value::F64(f64::NAN)), None);
++        assert_eq!(level(Value::F64(f64::INFINITY)), None);
++        assert_eq!(display([("IsPresent", Value::Bool(false)), ("other", Value::from("a".repeat(BODY_LIMIT)))]), None);
++    }
++
++    #[test]
++    fn only_changes_to_the_display_battery_trigger_a_read() {
++        let changed = |path: &str, interface: &str, key: &str| {
++            let signal = Message::signal(path, PROPERTIES, "PropertiesChanged").unwrap();
++            let body = (interface, HashMap::<&str, Value>::new(), vec![key]);
++            device_changed(&signal.build(&body).unwrap())
++        };
++        assert!(changed(PATH, DEVICE, "Percentage"));
++        assert!(changed(PATH, DEVICE, "IsPresent"));
++        assert!(!changed(PATH, DEVICE, "UpdateTime"));
++        assert!(!changed(PATH, SERVICE, "Percentage"));
++        assert!(!changed("/other", DEVICE, "Percentage"));
++    }
++
++    fn owner_signal(sender: &str, path: &str, interface: &str, name: &str, old: &str, new: &str) -> Message {
++        Message::signal(path, interface, "NameOwnerChanged")
++            .unwrap()
++            .sender(sender)
++            .unwrap()
++            .build(&(name, old, new))
++            .unwrap()
++    }
++
++    fn apply_owner_change(current: &mut String, message: &Message) -> bool {
++        let Some((old, new)) = owner_change(message) else {
++            return false;
++        };
++        bus::apply_owner_change(current, &old, &new)
++    }
++
++    #[test]
++    fn only_the_bus_can_announce_a_new_owner() {
++        let check = |sender: &str, path: &str, interface: &str, name: &str| {
++            let mut owner = ":1.1".to_owned();
++            let applied = apply_owner_change(&mut owner, &owner_signal(sender, path, interface, name, ":1.1", ":1.2"));
++            (applied, owner)
++        };
++        assert_eq!(check(BUS, "/org/freedesktop/DBus", BUS, SERVICE), (true, ":1.2".to_owned()));
++        assert_eq!(check(":1.3", "/org/freedesktop/DBus", BUS, SERVICE), (false, ":1.1".to_owned()));
++        assert_eq!(check(BUS, "/other", BUS, SERVICE), (false, ":1.1".to_owned()));
++        assert_eq!(check(BUS, "/org/freedesktop/DBus", "other.interface", SERVICE), (false, ":1.1".to_owned()));
++        assert_eq!(check(BUS, "/org/freedesktop/DBus", BUS, "other.service"), (false, ":1.1".to_owned()));
++    }
++
++    #[test]
++    fn stale_loss_owner_change_is_ignored() {
++        let mut owner = ":1.9".to_owned();
++        let message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", "");
++        assert!(!apply_owner_change(&mut owner, &message));
++        assert_eq!(owner, ":1.9");
++    }
++
++    #[test]
++    fn stale_replace_owner_change_is_ignored() {
++        let mut owner = ":1.9".to_owned();
++        let other = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", ":1.7");
++        assert!(!apply_owner_change(&mut owner, &other));
++        assert_eq!(owner, ":1.9");
++        let same_new = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", ":1.9");
++        assert!(!apply_owner_change(&mut owner, &same_new));
++        assert_eq!(owner, ":1.9");
++    }
++
++    #[test]
++    fn stale_activation_owner_change_is_ignored() {
++        let mut owner = ":1.9".to_owned();
++        let other = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.5");
++        assert!(!apply_owner_change(&mut owner, &other));
++        assert_eq!(owner, ":1.9");
++        let same_new = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.9");
++        assert!(!apply_owner_change(&mut owner, &same_new));
++        assert_eq!(owner, ":1.9");
++    }
++
++    #[test]
++    fn duplicate_owner_change_is_ignored() {
++        let mut owner = ":1.2".to_owned();
++        let message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.2", ":1.2");
++        assert!(!apply_owner_change(&mut owner, &message));
++        assert_eq!(owner, ":1.2");
++        let mut empty = String::new();
++        let empty_message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", "");
++        assert!(!apply_owner_change(&mut empty, &empty_message));
++        assert_eq!(empty, "");
++    }
++
++    #[test]
++    fn genuine_activation_replace_and_loss_update_owner() {
++        let mut owner = String::new();
++        let activation = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.2");
++        assert!(apply_owner_change(&mut owner, &activation));
++        assert_eq!(owner, ":1.2");
++        let replace = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.2", ":1.3");
++        assert!(apply_owner_change(&mut owner, &replace));
++        assert_eq!(owner, ":1.3");
++        let loss = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.3", "");
++        assert!(apply_owner_change(&mut owner, &loss));
++        assert_eq!(owner, "");
++    }
++
++    #[test]
++    fn a_callback_finds_no_lock_and_may_observe_and_stop() {
++        static HEARD: Mutex<Vec<(u64, bool, f64)>> = Mutex::new(Vec::new());
++        extern "C" fn quiet(_: u64, _: bool, _: f64) {
++            panic!("a stopped subscription was told");
++        }
++        extern "C" fn probe(id: u64, present: bool, percent: f64) {
++            assert!(POWER.try_lock().is_ok());
++            loom_power_observe(8, quiet);
++            loom_power_stop(8);
++            HEARD.lock().unwrap().push((id, present, percent));
++        }
++        let (stops, _stopped): (Vec<_>, Vec<_>) = (0..2).map(|_| mpsc::channel()).unzip();
++        let mut state = Power { generation: 2, watch: Some(Watch { abort: AbortHandle::new_pair().0, _stop: stops.try_into().unwrap() }), ..Power::default() };
++        state.readings.unknown_since.insert(7, None);
++        state.subscribers.insert(7, probe);
++        *power() = Some(state);
++        update(1, Some((true, 90.)));
++        let (done, finished) = mpsc::channel();
++        thread::spawn(move || {
++            update(2, Some((true, 41.)));
++            done.send(()).unwrap();
++        });
++        finished.recv_timeout(Duration::from_secs(10)).expect("the callback's own calls returned");
++        loom_power_stop(7);
++        update(2, Some((true, 40.)));
++        assert_eq!(*HEARD.lock().unwrap(), [(7, true, 41.)]);
++    }
++
++    fn supply(root: &Path, name: &str, fields: &[&str]) {
++        fs::create_dir_all(root.join(name)).unwrap();
++        fs::write(root.join(name).join("uevent"), fields.iter().map(|field| format!("POWER_SUPPLY_{field}\n")).collect::<String>()).unwrap();
++    }
++
++    fn folder(name: &str) -> std::path::PathBuf {
++        let root = std::env::temp_dir().join(format!("loom-power-{name}-{}", std::process::id()));
++        fs::create_dir(&root).unwrap();
++        root
++    }
++
++    #[test]
++    fn system_batteries_without_upower() {
++        let root = folder("system");
++        assert_eq!(system_battery(&root.join("missing")), None);
++        let read = |root: &Path| system_battery(root);
++        supply(&root, "AC", &["TYPE=Mains"]);
++        supply(&root, "mouse", &["TYPE=Battery", "SCOPE=Device", "CAPACITY=10"]);
++        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=0"]);
++        assert_eq!(read(&root), Some(Battery::Absent));
++        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80", "ENERGY_NOW=32000000", "ENERGY_FULL=40000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(80.)));
++        supply(&root, "BAT1", &["TYPE=Battery", "ENERGY_FULL=10000000", "CAPACITY=95", "CHARGE_NOW=200000", "CHARGE_FULL=1000000", "VOLTAGE_MIN_DESIGN=10000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(68.)));
++        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80", "ENERGY_FULL=40000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(68.)));
++        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=101", "ENERGY_FULL=40000000"]);
++        assert_eq!(read(&root), None);
++        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80"]);
++        assert_eq!(read(&root), None);
++        supply(&root, "BAT0", &["TYPE=Battery", "ENERGY_NOW=30000000", "ENERGY_FULL=40000000", "ENERGY_EMPTY=10000000", "ENERGY_FULL_DESIGN=50000000", "ENERGY_EMPTY_DESIGN=5000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(55.)));
++        supply(&root, "BAT1", &["TYPE=Battery", "CHARGE_NOW=100000", "CHARGE_FULL_DESIGN=1200000", "CHARGE_EMPTY_DESIGN=200000", "VOLTAGE_MIN_DESIGN=10000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(50.)));
++        supply(&root, "BAT1", &["TYPE=Battery", "CAPACITY=40", "CHARGE_FULL_DESIGN=1200000", "CHARGE_EMPTY_DESIGN=200000", "VOLTAGE_MIN_DESIGN=10000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(60.)));
++        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=0"]);
++        supply(&root, "BAT0", &["TYPE=Battery", "ENERGY_NOW=30000000", "ENERGY_FULL_DESIGN=50000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(60.)));
++        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=1"]);
++        assert_eq!(read(&root), None);
++        fs::remove_dir_all(&root).unwrap();
++    }
++
++    #[test]
++    fn an_unreadable_or_untyped_sibling_does_not_hide_a_battery() {
++        let root = folder("sibling");
++        fs::create_dir_all(root.join("unreadable")).unwrap();
++        assert_eq!(system_battery(&root), None);
++        supply(&root, "untyped", &["NAME=ucsi"]);
++        assert_eq!(system_battery(&root), None);
++        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=73"]);
++        assert_eq!(system_battery(&root), Some(Battery::Level(73.)));
++        fs::remove_dir_all(&root).unwrap();
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/power/windows.rs b/Devkit/gpui/src/desktop/power/windows.rs
+new file mode 100644
+index 000000000..14cda10f6
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/power/windows.rs
+@@ -0,0 +1,123 @@
++use super::super::audio::lock;
++use super::update;
++use loom_win32_shell::resources::{PowerWatch, battery};
++use std::{
++    sync::{
++        Mutex,
++        mpsc::{Sender, channel},
++    },
++    thread,
++};
++
++const UNKNOWN: u8 = 255;
++const NO_BATTERY: u8 = 128;
++
++static CHANGES: Mutex<Option<Sender<()>>> = Mutex::new(None);
++
++pub(super) struct Watch;
++
++impl Watch {
++    pub(super) fn stop(self) {
++        *lock(&CHANGES) = None;
++    }
++}
++
++extern "C" fn changed() {
++    if let Some(changes) = lock(&CHANGES).as_ref() {
++        _ = changes.send(());
++    }
++}
++
++fn reading((flag, percent): (u8, u8)) -> Option<(bool, f64)> {
++    match flag {
++        UNKNOWN => None,
++        flag if flag & NO_BATTERY != 0 => Some((false, 0.)),
++        _ => (percent <= 100).then_some((true, percent.into())),
++    }
++}
++
++pub(super) fn watch(generation: u64) -> Watch {
++    let (changes, changed_again) = channel();
++    _ = changes.send(());
++    *lock(&CHANGES) = Some(changes);
++    _ = thread::Builder::new().name("loom-power".into()).spawn(move || {
++        let _watch = PowerWatch::new(changed);
++        while changed_again.recv().is_ok() {
++            while changed_again.try_recv().is_ok() {}
++            if let Some(reading) = battery().and_then(reading) {
++                update(generation, Some(reading));
++            }
++        }
++    });
++    Watch
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::{loom_power_observe, loom_power_stop, power};
++    use super::*;
++    use std::{
++        sync::atomic::{AtomicU32, Ordering::SeqCst},
++        thread::sleep,
++        time::{Duration, Instant},
++    };
++
++    #[test]
++    fn a_battery_has_a_level_whatever_its_charge_flags_say() {
++        for (flag, percent) in [(0, 50), (1, 100), (2, 20), (6, 4), (6, 0), (8, 40), (9, 90), (10, 15)] {
++            assert_eq!(reading((flag, percent)), Some((true, percent.into())), "{flag} {percent}");
++        }
++    }
++
++    #[test]
++    fn a_computer_without_a_battery_reports_that() {
++        for percent in [0, 15, 100, 255] {
++            assert_eq!(reading((NO_BATTERY, percent)), Some((false, 0.)), "{percent}");
++        }
++    }
++
++    #[test]
++    fn an_unknown_status_is_no_reading() {
++        for (flag, percent) in [(255, 255), (255, 0), (255, 50), (0, 255), (8, 255), (1, 101)] {
++            assert_eq!(reading((flag, percent)), None, "{flag} {percent}");
++        }
++    }
++
++    #[test]
++    fn the_battery_of_windows_reaches_each_subscription_until_it_stops() {
++        static CALLS: AtomicU32 = AtomicU32::new(0);
++        extern "C" fn told(_: u64, present: bool, percent: f64) {
++            let status = battery().and_then(reading).unwrap();
++            assert_eq!(present, status.0);
++            assert!((0.0..=100.0).contains(&percent));
++            CALLS.fetch_add(1, SeqCst);
++        }
++        let known = battery().and_then(reading).is_some();
++        let wait = || {
++            let start = Instant::now();
++            while known && CALLS.load(SeqCst) == 0 {
++                assert!(start.elapsed() < Duration::from_secs(5), "Windows reported nothing");
++                sleep(Duration::from_millis(10));
++            }
++        };
++        loom_power_observe(1, told);
++        wait();
++        for _ in 0..50 {
++            loom_power_observe(2, told);
++            loom_power_stop(2);
++        }
++        loom_power_stop(1);
++        assert!(power().as_ref().unwrap().watch.is_none() && lock(&CHANGES).is_none());
++        for _ in 0..50 {
++            loom_power_observe(1, told);
++            loom_power_stop(1);
++        }
++        sleep(Duration::from_millis(100));
++        CALLS.store(0, SeqCst);
++        sleep(Duration::from_millis(300));
++        assert_eq!(CALLS.load(SeqCst), 0);
++        loom_power_observe(1, told);
++        wait();
++        loom_power_stop(1);
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/proxy.rs b/Devkit/gpui/src/desktop/proxy.rs
+new file mode 100644
+index 000000000..3bfc27fe9
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/proxy.rs
+@@ -0,0 +1,63 @@
++use super::audio::lock;
++use loom_win32_shell::{proxy, registry::RegistryWatch};
++use safer_ffi::prelude::*;
++use std::sync::Mutex;
++
++const SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
++
++static WATCH: Mutex<Option<RegistryWatch>> = Mutex::new(None);
++
++fn owned(text: String) -> char_p::Box {
++    char_p::Box::try_from(text).unwrap_or_else(|_| c"".to_owned().into())
++}
++
++#[ffi_export]
++pub fn loom_proxy_settings(id: u32, found: extern "C" fn(u32, bool, char_p::Raw, char_p::Raw, char_p::Raw)) {
++    let settings = proxy::settings();
++    let [script, proxy, bypass] = [settings.script, settings.proxy, settings.bypass].map(owned);
++    found(id, settings.detects, script.as_ref().into(), proxy.as_ref().into(), bypass.as_ref().into());
++}
++
++#[ffi_export]
++pub fn loom_proxy_automatic(id: u32, url: char_p::Ref<'_>, detects: bool, script: char_p::Ref<'_>, found: extern "C" fn(u32, char_p::Raw)) {
++    if let Some(proxy) = proxy::automatic(url.to_str(), detects, script.to_str()) {
++        found(id, owned(proxy).as_ref().into());
++    }
++}
++
++#[ffi_export]
++pub fn loom_proxy_observe(changed: Option<extern "C" fn()>) {
++    let watch = changed.and_then(|changed| RegistryWatch::new(SETTINGS, move || changed()).ok());
++    let previous = std::mem::replace(&mut *lock(&WATCH), watch);
++    drop(previous);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{sync::mpsc, time::Duration};
++
++    #[test]
++    fn the_settings_are_told_once_and_the_watch_reports_when_it_starts() {
++        static TOLD: Mutex<Vec<u32>> = Mutex::new(Vec::new());
++        static NOTICES: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
++        extern "C" fn told(id: u32, _: bool, _: char_p::Raw, _: char_p::Raw, _: char_p::Raw) {
++            lock(&TOLD).push(id);
++        }
++        extern "C" fn changed() {
++            if let Some(send) = &*lock(&NOTICES) {
++                let _ = send.send(());
++            }
++        }
++        loom_proxy_settings(7, told);
++        assert_eq!(*lock(&TOLD), [7]);
++        let (send, notices) = mpsc::channel();
++        *lock(&NOTICES) = Some(send);
++        for _ in 0..2 {
++            loom_proxy_observe(Some(changed));
++            assert!(notices.recv_timeout(Duration::from_secs(10)).is_ok());
++        }
++        loom_proxy_observe(None);
++        assert!(lock(&WATCH).is_none());
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/resources.rs b/Devkit/gpui/src/desktop/resources.rs
+index 332cf4f4a..a0b1bd60f 100644
+--- a/Devkit/gpui/src/desktop/resources.rs
++++ b/Devkit/gpui/src/desktop/resources.rs
+@@ -1,29 +1,35 @@
+ use super::audio::lock;
+-use loom_win32_shell::resources::{MemoryWatch, PowerWatch, memory_is};
++use loom_win32_shell::resources::MemoryWatch;
+ use safer_ffi::prelude::*;
+ use std::sync::Mutex;
++use winsafe::GlobalMemoryStatusEx;
+ 
+-static POWER: Mutex<Option<PowerWatch>> = Mutex::new(None);
+-static MEMORY: Mutex<Option<MemoryWatch>> = Mutex::new(None);
+-
+-#[ffi_export]
+-pub fn loom_power_observe(changed: extern "C" fn()) {
+-    *lock(&POWER) = Some(PowerWatch::new(changed));
+-}
++const CALM: u32 = 0;
++const WARNING: u32 = 1;
++const CRITICAL: u32 = 2;
+ 
+-#[ffi_export]
+-pub fn loom_power_stop() {
+-    *lock(&POWER) = None;
+-}
++static MEMORY: Mutex<Option<MemoryWatch>> = Mutex::new(None);
+ 
+-#[ffi_export]
+-pub fn loom_memory_low() -> bool {
+-    memory_is(true)
++fn level(low: bool, available: u64, limit: u64) -> Option<u32> {
++    let known = low || (limit > 0 && available <= limit);
++    known.then_some(if available < limit / 20 {
++        CRITICAL
++    } else if low || available < limit / 10 {
++        WARNING
++    } else {
++        CALM
++    })
+ }
+ 
+ #[ffi_export]
+-pub fn loom_memory_observe(low: extern "C" fn()) {
+-    *lock(&MEMORY) = MemoryWatch::new(true, low).ok();
++pub fn loom_memory_observe(changed: extern "C" fn(u32)) {
++    let read = move |low| {
++        let status = GlobalMemoryStatusEx().ok();
++        if let Some(level) = status.and_then(|status| level(low, status.ullAvailPageFile, status.ullTotalPageFile)) {
++            changed(level);
++        }
++    };
++    *lock(&MEMORY) = MemoryWatch::new(true, read).ok();
+ }
+ 
+ #[ffi_export]
+@@ -35,63 +41,56 @@ pub fn loom_memory_stop() {
+ mod tests {
+     use super::*;
+     use std::{
+-        sync::atomic::{AtomicU32, Ordering::SeqCst},
++        sync::{
++            atomic::{AtomicU32, Ordering::SeqCst},
++            mpsc::{RecvTimeoutError, channel},
++        },
+         thread::sleep,
+-        time::{Duration, Instant},
++        time::Duration,
+     };
+ 
+-    #[track_caller]
+-    fn wait(calls: &AtomicU32) {
+-        let start = Instant::now();
+-        while calls.load(SeqCst) == 0 {
+-            assert!(
+-                start.elapsed() < Duration::from_secs(5),
+-                "Windows reported nothing"
+-            );
+-            sleep(Duration::from_millis(10));
+-        }
+-    }
+-
+     #[test]
+-    fn power_settings_are_reported_until_the_watch_stops() {
+-        static CALLS: AtomicU32 = AtomicU32::new(0);
+-        extern "C" fn changed() {
+-            CALLS.fetch_add(1, SeqCst);
+-        }
+-        loom_power_observe(changed);
+-        wait(&CALLS);
+-        for _ in 0..50 {
+-            loom_power_observe(changed);
+-            loom_power_stop();
++    fn little_memory_has_a_level_and_an_impossible_limit_is_ignored() {
++        for (low, available, limit, expected) in [
++            (false, 1000, 1000, Some(CALM)),
++            (false, 100, 1000, Some(CALM)),
++            (false, 99, 1000, Some(WARNING)),
++            (false, 50, 1000, Some(WARNING)),
++            (false, 49, 1000, Some(CRITICAL)),
++            (false, 0, 1000, Some(CRITICAL)),
++            (true, 1000, 1000, Some(WARNING)),
++            (true, 10, 1000, Some(CRITICAL)),
++            (true, 0, 0, Some(WARNING)),
++            (false, 0, 0, None),
++            (false, 11, 10, None),
++            (false, u64::MAX / 11, u64::MAX, Some(WARNING)),
++            (false, u64::MAX, u64::MAX, Some(CALM)),
++        ] {
++            assert_eq!(level(low, available, limit), expected, "{low} {available} {limit}");
+         }
+-        let calls = CALLS.load(SeqCst);
+-        sleep(Duration::from_millis(300));
+-        assert_eq!(CALLS.load(SeqCst), calls);
+-        CALLS.store(0, SeqCst);
+-        loom_power_observe(changed);
+-        wait(&CALLS);
+-        loom_power_stop();
+     }
+ 
+     #[test]
+-    fn a_memory_level_is_reported_once_while_it_lasts_and_the_watch_stops_at_once() {
++    fn the_memory_of_windows_is_read_at_once_and_not_after_the_watch_stops() {
+         static CALLS: AtomicU32 = AtomicU32::new(0);
+-        extern "C" fn reached() {
++        extern "C" fn read(level: u32) {
++            assert!(level <= CRITICAL);
+             CALLS.fetch_add(1, SeqCst);
+         }
+-        assert!(memory_is(false) && !loom_memory_low());
+-        loom_memory_observe(reached);
+-        assert!(lock(&MEMORY).is_some());
+-        sleep(Duration::from_millis(100));
+-        assert_eq!(CALLS.load(SeqCst), 0);
+-        let start = Instant::now();
++        loom_memory_observe(read);
++        sleep(Duration::from_secs(1));
++        assert_eq!(CALLS.load(SeqCst), 1);
+         loom_memory_stop();
+         assert!(lock(&MEMORY).is_none());
+-        let watch = MemoryWatch::new(false, reached).unwrap();
+-        wait(&CALLS);
+-        sleep(Duration::from_millis(300));
++    }
++
++    #[test]
++    fn a_lasting_level_is_read_once_in_a_pause_and_a_stopped_watch_ends_its_thread() {
++        let (tell, told) = channel();
++        let watch = MemoryWatch::new(false, move |reached| tell.send(reached).unwrap()).unwrap();
++        assert!(told.recv_timeout(Duration::from_secs(5)).unwrap());
++        assert_eq!(told.recv_timeout(Duration::from_millis(300)), Err(RecvTimeoutError::Timeout));
+         drop(watch);
+-        assert_eq!(CALLS.load(SeqCst), 1);
+-        assert!(start.elapsed() < Duration::from_secs(8));
++        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Err(RecvTimeoutError::Disconnected));
+     }
+ }
+diff --git a/Devkit/gpui/src/desktop/session.rs b/Devkit/gpui/src/desktop/session.rs
+index 139214298..37f2f17fb 100644
+--- a/Devkit/gpui/src/desktop/session.rs
++++ b/Devkit/gpui/src/desktop/session.rs
+@@ -1,1247 +1,19 @@
+-use super::bus::{self, BUS};
+-use safer_ffi::prelude::*;
+-use std::{
+-    collections::{BTreeMap, HashMap, HashSet},
+-    num::NonZeroU32,
+-    sync::{Mutex, MutexGuard, Once, PoisonError},
+-    thread,
+-    time::{Duration, Instant},
+-};
+-use zbus::{
+-    blocking::{Connection, MessageIterator, connection::Builder, fdo::DBusProxy},
+-    fdo,
+-    message::{Message, Type},
+-    zvariant::{OwnedFd, Value},
+-};
+-
+-const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+-const LOGIND: &str = "org.freedesktop.login1";
+-const MANAGER: &str = "org.freedesktop.login1.Manager";
+-const SESSION: &str = "org.freedesktop.login1.Session";
+-const OWN_SESSION: &str = "/org/freedesktop/login1/session/auto";
+-const GNOME_SAVER: &str = "org.gnome.ScreenSaver";
+-const COMMON_SAVER: &str = "org.freedesktop.ScreenSaver";
+-const MUTTER: &str = "org.gnome.Mutter.DisplayConfig";
+-const BODY_LIMIT: usize = 64 << 10;
+-const UNKNOWN: i32 = -1;
+-const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+-const FIRST_RETRY: Duration = Duration::from_millis(250);
+-const MAX_RETRY: Duration = Duration::from_secs(30);
++#[cfg(target_os = "linux")]
++mod linux;
++#[cfg(target_os = "windows")]
++mod windows;
++#[cfg(target_os = "windows")]
++pub use windows::watch_sleep;
+ 
+ type Event = extern "C" fn(u32, u64, i32, u64);
+ 
+-#[derive(Clone, Copy, Debug, PartialEq)]
+-enum Service {
+-    Login,
+-    ScreenSaver,
+-    Display,
+-}
+-
+-#[derive(Clone, Copy)]
+-enum Request {
+-    Read(Service),
+-    DelaySleep,
+-}
+-
+-#[derive(Debug, PartialEq)]
+-enum Outcome {
+-    Running(Service, bool),
+-    Changed(Service),
+-    Sleep(bool),
+-    ScreenSaver(bool),
+-    Answered(u64, i32, i32),
+-}
+-
+-struct Call {
+-    id: u64,
+-    request: Request,
+-    owner: String,
+-}
+-
+-#[derive(Default)]
+-struct State {
+-    owners: HashMap<String, String>,
+-    pending: HashMap<NonZeroU32, Call>,
+-    sleep_delays: HashMap<u64, OwnedFd>,
+-}
+-
+-struct Link {
+-    connection: Connection,
+-    state: State,
+-}
+-
+-static LINKS: Mutex<[Option<Link>; 2]> = Mutex::new([None, None]);
+-
+-fn lock() -> MutexGuard<'static, [Option<Link>; 2]> {
+-    LINKS.lock().unwrap_or_else(PoisonError::into_inner)
+-}
+-
+-impl Service {
+-    const ALL: [Self; 3] = [Self::Login, Self::ScreenSaver, Self::Display];
+-
+-    fn names(self) -> &'static [&'static str] {
+-        match self {
+-            Self::Login => &[LOGIND],
+-            Self::ScreenSaver => &[GNOME_SAVER, COMMON_SAVER],
+-            Self::Display => &[MUTTER],
+-        }
+-    }
+-
+-    fn signals(self, name: &str) -> Vec<String> {
+-        let changes = |interface| format!("interface='{PROPERTIES}',member='PropertiesChanged',arg0='{interface}'");
+-        match self {
+-            Self::Login => vec![format!("interface='{MANAGER}',member='PrepareForSleep'"), changes(SESSION)],
+-            Self::ScreenSaver => vec![format!("interface='{name}',member='ActiveChanged'")],
+-            Self::Display => vec![changes(name)],
+-        }
+-    }
+-
+-    fn link(self) -> usize {
+-        usize::from(self != Self::Login)
+-    }
+-}
+-
+-impl Request {
+-    fn service(self) -> Service {
+-        if let Self::Read(service) = self { service } else { Service::Login }
+-    }
+-}
+-
+-fn flag(message: &Message) -> Option<bool> {
+-    message.body().deserialize().ok()
+-}
+-
+-fn session(reply: &Message) -> Option<(i32, i32)> {
+-    let body = reply.body();
+-    let properties: HashMap<&str, Value> = body.deserialize().ok()?;
+-    let read = |name| match properties.get(name) {
+-        Some(Value::Bool(on)) => i32::from(*on),
+-        _ => UNKNOWN,
+-    };
+-    Some((read("Active"), read("LockedHint")))
+-}
+-
+-fn power_save_mode(reply: &Message) -> Option<i32> {
+-    match reply.body().deserialize().ok()? {
+-        Value::I32(mode) => Some(mode),
+-        _ => None,
+-    }
+-}
+-
+-fn changed(signal: &Message) -> Option<Service> {
+-    let body = signal.body();
+-    let (interface, changed, invalidated): (&str, HashMap<&str, Value>, Vec<&str>) = body.deserialize().ok()?;
+-    let (service, watched): (_, &[&str]) = match interface {
+-        SESSION => (Service::Login, &["Active", "LockedHint"]),
+-        MUTTER => (Service::Display, &["PowerSaveMode"]),
+-        _ => return None,
+-    };
+-    watched.iter().any(|name| changed.contains_key(name) || invalidated.contains(name)).then_some(service)
+-}
+-
+-impl State {
+-    fn provider(&self, service: Service) -> Option<(&'static str, &str)> {
+-        let owner = |name: &str| self.owners.get(name).filter(|owner| !owner.is_empty());
+-        service.names().iter().find_map(|name| owner(name).map(|owner| (*name, owner.as_str())))
+-    }
+-
+-    fn running(&self) -> impl Iterator<Item = Service> {
+-        Service::ALL.into_iter().filter(|service| self.provider(*service).is_some())
+-    }
+-
+-    fn begin(&mut self, id: u64, request: Request) -> Option<Message> {
+-        let (name, owner) = self.provider(request.service())?;
+-        let owner = owner.to_owned();
+-        let path = format!("/{}", name.replace('.', "/"));
+-        let call = |path: &str, interface: &'static str, member: &'static str| {
+-            Message::method_call(path.to_owned(), member)?.destination(owner.clone())?.interface(interface)
+-        };
+-        let message = match request {
+-            Request::Read(Service::Login) => call(OWN_SESSION, PROPERTIES, "GetAll").ok()?.build(&SESSION),
+-            Request::Read(Service::ScreenSaver) => call(&path, name, "GetActive").ok()?.build(&()),
+-            Request::Read(Service::Display) => call(&path, PROPERTIES, "Get").ok()?.build(&(name, "PowerSaveMode")),
+-            Request::DelaySleep => call(&path, MANAGER, "Inhibit").ok()?.build(&("sleep", "Telegram", "Hide private content", "delay")),
+-        }
+-        .ok()?;
+-        self.pending.insert(message.primary_header().serial_num(), Call { id, request, owner });
+-        Some(message)
+-    }
+-
+-    fn ask(&mut self, id: u64, request: Request, send: impl FnOnce(&Message) -> zbus::Result<()>) -> bool {
+-        let Some(message) = self.begin(id, request) else { return false };
+-        let serial = message.primary_header().serial_num();
+-        if send(&message).is_err() {
+-            self.pending.remove(&serial);
+-            return false;
+-        }
+-        true
+-    }
+-
+-    fn receive(&mut self, message: &Message) -> Vec<Outcome> {
+-        let header = message.header();
+-        let Some(sender) = header.sender().map(|name| name.as_str()) else { return Vec::new() };
+-        let fits = message.body().data().len() <= BODY_LIMIT;
+-        if message.message_type() != Type::Signal {
+-            return header.reply_serial().and_then(|serial| self.answered(serial, sender, message, fits)).into_iter().collect();
+-        }
+-        let sent_by = |service| self.provider(service).is_some_and(|(_, owner)| owner == sender);
+-        let outcome = match (header.interface().map(|name| name.as_str()), header.member().map(|name| name.as_str())) {
+-            _ if !fits => None,
+-            (Some(BUS), Some("NameOwnerChanged")) => {
+-                return self.owner_changed(message);
+-            }
+-            (Some(MANAGER), Some("PrepareForSleep")) if sent_by(Service::Login) => flag(message).map(Outcome::Sleep),
+-            (Some(name), Some("ActiveChanged")) if self.provider(Service::ScreenSaver) == Some((name, sender)) => {
+-                flag(message).map(Outcome::ScreenSaver)
+-            }
+-            (Some(PROPERTIES), Some("PropertiesChanged")) => changed(message).filter(|service| sent_by(*service)).map(Outcome::Changed),
+-            _ => None,
+-        };
+-        outcome.into_iter().collect()
+-    }
+-
+-    fn answered(&mut self, serial: NonZeroU32, sender: &str, reply: &Message, fits: bool) -> Option<Outcome> {
+-        let refused = reply.message_type() == Type::Error;
+-        self.pending.get(&serial).filter(|call| call.owner == sender || refused && sender == BUS)?;
+-        let Call { id, request, .. } = self.pending.remove(&serial)?;
+-        let answer = match request {
+-            _ if refused || !fits => None,
+-            Request::Read(Service::Login) => session(reply),
+-            Request::Read(Service::ScreenSaver) => flag(reply).map(|on| (on.into(), UNKNOWN)),
+-            Request::Read(Service::Display) => power_save_mode(reply).map(|mode| (mode, UNKNOWN)),
+-            Request::DelaySleep => reply.body().deserialize().ok().map(|delay| {
+-                self.sleep_delays.insert(id, delay);
+-                (1, UNKNOWN)
+-            }),
+-        };
+-        let (first, second) = answer.unwrap_or((UNKNOWN, UNKNOWN));
+-        Some(Outcome::Answered(id, first, second))
+-    }
+-
+-    fn owner_changed(&mut self, signal: &Message) -> Vec<Outcome> {
+-        let Some((name, old, owner)) = bus::owner_event(signal) else { return Vec::new() };
+-        let Some(service) = Service::ALL.into_iter().find(|service| service.names().contains(&name.as_str())) else { return Vec::new() };
+-        let current = self.owners.get(&name).map_or("", String::as_str);
+-        if !bus::is_current_change(current, &old, &owner) {
+-            return Vec::new();
+-        }
+-        let provider = |state: &Self| state.provider(service).map(|(name, owner)| (name, owner.to_owned()));
+-        let before = provider(self);
+-        self.owners.insert(name, owner);
+-        let after = provider(self);
+-        if before == after {
+-            return Vec::new();
+-        }
+-        let mut outcomes = Vec::new();
+-        if before.is_some() {
+-            outcomes.push(Outcome::Running(service, false));
+-            self.pending.retain(|_, call| {
+-                if call.request.service() == service {
+-                    outcomes.push(Outcome::Answered(call.id, UNKNOWN, UNKNOWN));
+-                    false
+-                } else {
+-                    true
+-                }
+-            });
+-        }
+-        if after.is_some() {
+-            outcomes.push(Outcome::Running(service, true));
+-        }
+-        outcomes
+-    }
+-
+-    fn lost(self) -> Vec<Outcome> {
+-        let stopped = self.running().map(|service| Outcome::Running(service, false));
+-        stopped.chain(self.pending.values().map(|call| Outcome::Answered(call.id, UNKNOWN, UNKNOWN))).collect()
+-    }
+-}
+-
+ const SLEEPING: u32 = 0;
++#[cfg(target_os = "linux")]
+ const SCREEN_SAVER: u32 = 1;
+ const ACTIVE: u32 = 2;
+ const LOCKED: u32 = 3;
+ const DISPLAYS_ASLEEP: u32 = 4;
++#[cfg(target_os = "linux")]
+ const SERVICE_LOST: [u32; 3] = [5, 6, 7];
+-
+-#[derive(Clone, Copy)]
+-struct Watcher {
+-    event: Event,
+-    reads: [u64; 3],
+-    delay: u64,
+-    sleeping: bool,
+-}
+-
+-#[derive(Clone, Copy)]
+-enum Step {
+-    Ask(u64, Request),
+-    Release(u64),
+-    Tell(Event, u32, u64, bool, u64),
+-}
+-
+-#[derive(Default)]
+-struct Watchers {
+-    watching: BTreeMap<u64, Watcher>,
+-    asked: HashMap<u64, (u64, Service, u64)>,
+-    wanted: HashSet<u64>,
+-    last: u64,
+-}
+-
+-impl Watchers {
+-    fn next(&mut self) -> u64 {
+-        self.last += 1;
+-        self.last
+-    }
+-
+-    fn watch(&mut self, id: u64, event: Event) -> Vec<Step> {
+-        self.watching.insert(id, Watcher { event, reads: [0; 3], delay: 0, sleeping: false });
+-        let mut steps = self.delay_sleep(id);
+-        for service in Service::ALL {
+-            steps.extend(self.read(id, service));
+-        }
+-        steps
+-    }
+-
+-    fn stop(&mut self, id: u64) -> Vec<Step> {
+-        self.asked.retain(|_, (watcher, _, _)| *watcher != id);
+-        self.watching.remove(&id).map(|watcher| self.allow_sleep(watcher.delay)).unwrap_or_default()
+-    }
+-
+-    fn allow_sleep(&mut self, delay: u64) -> Vec<Step> {
+-        if self.wanted.remove(&delay) { vec![Step::Release(delay)] } else { Vec::new() }
+-    }
+-
+-    fn delay_sleep(&mut self, id: u64) -> Vec<Step> {
+-        let delay = self.next();
+-        let Some(watcher) = self.watching.get_mut(&id) else { return Vec::new() };
+-        let previous = std::mem::replace(&mut watcher.delay, delay);
+-        watcher.sleeping = false;
+-        self.wanted.insert(delay);
+-        let mut steps = self.allow_sleep(previous);
+-        steps.push(Step::Ask(delay, Request::DelaySleep));
+-        steps
+-    }
+-
+-    fn read(&mut self, id: u64, service: Service) -> Vec<Step> {
+-        let call = self.next();
+-        let Some(watcher) = self.watching.get_mut(&id) else { return Vec::new() };
+-        watcher.reads[service as usize] += 1;
+-        self.asked.insert(call, (id, service, watcher.reads[service as usize]));
+-        vec![Step::Ask(call, Request::Read(service))]
+-    }
+-
+-    fn answered(&mut self, call: u64, first: i32, second: i32) -> Vec<Step> {
+-        let Some((id, service, number)) = self.asked.remove(&call) else {
+-            return if first == 1 && !self.wanted.contains(&call) { vec![Step::Release(call)] } else { Vec::new() };
+-        };
+-        let Some(watcher) = self.watching.get(&id).filter(|watcher| watcher.reads[service as usize] == number) else { return Vec::new() };
+-        let tell = |signal, on: bool| Step::Tell(watcher.event, signal, id, on, 0);
+-        let known = |signal, value: i32| (value >= 0).then(|| tell(signal, value == 1));
+-        match service {
+-            Service::Login => {
+-                let (active, locked) = (known(ACTIVE, first), known(LOCKED, second));
+-                if first == 0 { [active, locked] } else { [locked, active] }.into_iter().flatten().collect()
+-            }
+-            Service::ScreenSaver => known(SCREEN_SAVER, first).into_iter().collect(),
+-            Service::Display => (0..=3).contains(&first).then(|| tell(DISPLAYS_ASLEEP, first > 0)).into_iter().collect(),
+-        }
+-    }
+-
+-    fn outcome(&mut self, outcome: &Outcome) -> Vec<Step> {
+-        if let Outcome::Answered(call, first, second) = *outcome {
+-            return self.answered(call, first, second);
+-        }
+-        let ids: Vec<u64> = self.watching.keys().copied().collect();
+-        ids.into_iter().flat_map(|id| self.follow_change(id, outcome)).collect()
+-    }
+-
+-    fn follow_change(&mut self, id: u64, outcome: &Outcome) -> Vec<Step> {
+-        let Some(watcher) = self.watching.get_mut(&id) else { return Vec::new() };
+-        let event = watcher.event;
+-        let tell = |signal, on, delay| Step::Tell(event, signal, id, on, delay);
+-        match *outcome {
+-            Outcome::Sleep(true) => {
+-                let delay = if watcher.sleeping { 0 } else { watcher.delay };
+-                watcher.sleeping = true;
+-                vec![tell(SLEEPING, true, delay)]
+-            }
+-            Outcome::Sleep(false) => {
+-                let mut steps = vec![tell(SLEEPING, false, 0)];
+-                steps.extend(self.delay_sleep(id));
+-                steps
+-            }
+-            Outcome::ScreenSaver(on) => {
+-                watcher.reads[Service::ScreenSaver as usize] += 1;
+-                vec![tell(SCREEN_SAVER, on, 0)]
+-            }
+-            Outcome::Changed(service) => self.read(id, service),
+-            Outcome::Running(service, true) => {
+-                let mut steps = if service == Service::Login { self.delay_sleep(id) } else { Vec::new() };
+-                steps.extend(self.read(id, service));
+-                steps
+-            }
+-            Outcome::Running(service, false) => {
+-                watcher.reads[service as usize] += 1;
+-                vec![tell(SERVICE_LOST[service as usize], false, 0)]
+-            }
+-            Outcome::Answered(..) => Vec::new(),
+-        }
+-    }
+-}
+-
+-static WATCHERS: Mutex<Option<Watchers>> = Mutex::new(None);
+-static DELIVERY: Mutex<()> = Mutex::new(());
+-
+-fn watchers<T>(work: impl FnOnce(&mut Watchers) -> T) -> T {
+-    work(WATCHERS.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default())
+-}
+-
+-fn perform(steps: Vec<Step>) {
+-    for step in steps {
+-        match step {
+-            Step::Ask(id, request) => {
+-                if !ask(id, request) {
+-                    watchers(|watchers| watchers.asked.remove(&id));
+-                }
+-            }
+-            Step::Release(delay) => {
+-                if let Some(link) = &mut lock()[Service::Login.link()] {
+-                    link.state.sleep_delays.remove(&delay);
+-                }
+-            }
+-            Step::Tell(event, signal, id, on, delay) => event(signal, id, on.into(), delay),
+-        }
+-    }
+-}
+-
+-fn deliver(outcomes: Vec<Outcome>) {
+-    let _order = DELIVERY.lock().unwrap_or_else(PoisonError::into_inner);
+-    for outcome in outcomes {
+-        perform(watchers(|watchers| watchers.outcome(&outcome)));
+-    }
+-}
+-
+-fn connect(link: usize) -> zbus::Result<(Link, MessageIterator)> {
+-    let builder = if link == Service::Login.link() { Builder::system() } else { Builder::session() };
+-    let connection = builder?.method_timeout(CONNECT_TIMEOUT).build()?;
+-    let messages = MessageIterator::from(&connection);
+-    let bus = DBusProxy::new(&connection)?;
+-    let mut state = State::default();
+-    for service in Service::ALL.into_iter().filter(|service| service.link() == link) {
+-        for name in service.names() {
+-            let owner = bus::owner_rule(name);
+-            bus.add_match_rule(owner.as_str().try_into()?)?;
+-            for signal in service.signals(name) {
+-                bus.add_match_rule(format!("type='signal',sender='{name}',{signal}").as_str().try_into()?)?;
+-            }
+-            match bus.get_name_owner((*name).try_into()?) {
+-                Ok(owner) => _ = state.owners.insert(name.to_string(), owner.to_string()),
+-                Err(fdo::Error::NameHasNoOwner(_)) => {}
+-                Err(error) => return Err(error.into()),
+-            }
+-        }
+-    }
+-    Ok((Link { connection, state }, messages))
+-}
+-
+-fn follow(link: usize) {
+-    let Ok((connected, messages)) = connect(link) else { return };
+-    let running = connected.state.running().map(|service| Outcome::Running(service, true)).collect();
+-    lock()[link] = Some(connected);
+-    deliver(running);
+-    for message in messages {
+-        let Ok(message) = message else { break };
+-        let outcomes = lock()[link].as_mut().map(|link| link.state.receive(&message));
+-        deliver(outcomes.unwrap_or_default());
+-    }
+-    let ended = lock()[link].take();
+-    deliver(ended.map(|link| link.state.lost()).unwrap_or_default());
+-}
+-
+-fn ask(id: u64, request: Request) -> bool {
+-    let mut links = lock();
+-    let Some(link) = &mut links[request.service().link()] else { return false };
+-    link.state.ask(id, request, |message| link.connection.send(message))
+-}
+-
+-#[ffi_export]
+-pub fn loom_session_observe(id: u64, event: extern "C" fn(u32, u64, i32, u64)) {
+-    static START: Once = Once::new();
+-    START.call_once(|| {
+-        for link in [Service::Login.link(), Service::Display.link()] {
+-            _ = thread::Builder::new().name("loom-session".into()).spawn(move || {
+-                let mut delay = FIRST_RETRY;
+-                loop {
+-                    let start = Instant::now();
+-                    follow(link);
+-                    if start.elapsed() >= MAX_RETRY {
+-                        delay = FIRST_RETRY;
+-                    }
+-                    thread::sleep(delay);
+-                    delay = (delay * 2).min(MAX_RETRY);
+-                }
+-            });
+-        }
+-    });
+-    perform(watchers(|watchers| watchers.watch(id, event)));
+-}
+-
+-#[ffi_export]
+-pub fn loom_session_stop(id: u64) {
+-    perform(watchers(|watchers| watchers.stop(id)));
+-}
+-
+-#[ffi_export]
+-pub fn loom_session_allow_sleep(delay: u64) {
+-    perform(watchers(|watchers| watchers.allow_sleep(delay)));
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    use std::io::{PipeReader, Read, pipe};
+-    use zbus::zvariant::DynamicType;
+-
+-    const OWNER: &str = ":1.7";
+-    const STRANGER: &str = ":1.8";
+-    const ANSWERED: (i32, i32) = (UNKNOWN, UNKNOWN);
+-
+-    fn connected() -> State {
+-        State { owners: [LOGIND, COMMON_SAVER, MUTTER].map(|name| (name.into(), OWNER.into())).into(), ..State::default() }
+-    }
+-
+-    fn signal<B: serde::Serialize + DynamicType>(state: &mut State, sender: &str, interface: &str, member: &str, body: &B) -> Vec<Outcome> {
+-        let signal = Message::signal("/any", interface, member).unwrap().sender(sender).unwrap();
+-        state.receive(&signal.build(body).unwrap())
+-    }
+-
+-    fn change_owner_from(state: &mut State, sender: &str, name: &str, old: &str, owner: &str) -> Vec<Outcome> {
+-        let signal = Message::signal("/org/freedesktop/DBus", BUS, "NameOwnerChanged").unwrap().sender(sender).unwrap();
+-        state.receive(&signal.build(&(name, old, owner)).unwrap())
+-    }
+-
+-    fn change_owner(state: &mut State, sender: &str, name: &str, owner: &str) -> Vec<Outcome> {
+-        let old = state.owners.get(name).cloned().unwrap_or_default();
+-        change_owner_from(state, sender, name, &old, owner)
+-    }
+-
+-    fn reply<B: serde::Serialize + DynamicType>(state: &mut State, sender: &str, call: &Message, body: &B) -> Vec<Outcome> {
+-        let reply = Message::method_return(&call.header()).unwrap().sender(sender).unwrap();
+-        state.receive(&reply.build(body).unwrap())
+-    }
+-
+-    fn refuse(state: &mut State, sender: &str, call: &Message) -> Vec<Outcome> {
+-        let error = Message::error(&call.header(), "org.freedesktop.DBus.Error.NoReply").unwrap().sender(sender).unwrap();
+-        state.receive(&error.build(&"").unwrap())
+-    }
+-
+-    fn answer<B: serde::Serialize + DynamicType>(request: Request, body: &B) -> (i32, i32) {
+-        let mut state = connected();
+-        let call = state.begin(4, request).unwrap();
+-        match reply(&mut state, OWNER, &call, body)[..] {
+-            [Outcome::Answered(4, first, second)] => (first, second),
+-            ref outcomes => panic!("{outcomes:?}"),
+-        }
+-    }
+-
+-    fn sleep_delay(state: &mut State, id: u64) -> PipeReader {
+-        let (reader, writer) = pipe().unwrap();
+-        let call = state.begin(id, Request::DelaySleep).unwrap();
+-        let delay = OwnedFd::from(std::os::fd::OwnedFd::from(writer));
+-        assert_eq!(reply(state, OWNER, &call, &delay), [Outcome::Answered(id, 1, UNKNOWN)]);
+-        reader
+-    }
+-
+-    #[test]
+-    fn calls_go_to_the_running_service_and_never_start_one() {
+-        let shape = |request| {
+-            let message = connected().begin(1, request).unwrap();
+-            let (header, body) = (message.header(), message.body());
+-            let arguments = match body.signature().to_string().as_str() {
+-                "s" => body.deserialize::<String>().unwrap(),
+-                "(ss)" => format!("{:?}", body.deserialize::<(String, String)>().unwrap()),
+-                "(ssss)" => format!("{:?}", body.deserialize::<(String, String, String, String)>().unwrap()),
+-                other => other.into(),
+-            };
+-            let (path, interface, member) = (header.path().unwrap(), header.interface().unwrap(), header.member().unwrap());
+-            format!("{} {path} {interface} {member} {arguments}", header.destination().unwrap())
+-        };
+-        assert_eq!(
+-            shape(Request::Read(Service::Login)),
+-            ":1.7 /org/freedesktop/login1/session/auto org.freedesktop.DBus.Properties GetAll org.freedesktop.login1.Session"
+-        );
+-        assert_eq!(shape(Request::Read(Service::ScreenSaver)).trim(), ":1.7 /org/freedesktop/ScreenSaver org.freedesktop.ScreenSaver GetActive");
+-        assert_eq!(
+-            shape(Request::Read(Service::Display)),
+-            r#":1.7 /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Get ("org.gnome.Mutter.DisplayConfig", "PowerSaveMode")"#
+-        );
+-        assert_eq!(
+-            shape(Request::DelaySleep),
+-            r#":1.7 /org/freedesktop/login1 org.freedesktop.login1.Manager Inhibit ("sleep", "Telegram", "Hide private content", "delay")"#
+-        );
+-        for request in [Request::DelaySleep].into_iter().chain(Service::ALL.map(Request::Read)) {
+-            assert!(State::default().begin(1, request).is_none());
+-        }
+-    }
+-
+-    #[test]
+-    fn signals_count_only_from_the_owner_of_the_service() {
+-        let mut state = connected();
+-        let nothing = HashMap::<&str, Value>::new();
+-        for (sender, expected) in [(OWNER, true), (STRANGER, false), (BUS, false)] {
+-            let outcomes = [
+-                signal(&mut state, sender, MANAGER, "PrepareForSleep", &true),
+-                signal(&mut state, sender, COMMON_SAVER, "ActiveChanged", &true),
+-                signal(&mut state, sender, PROPERTIES, "PropertiesChanged", &(SESSION, &nothing, vec!["LockedHint"])),
+-                signal(&mut state, sender, PROPERTIES, "PropertiesChanged", &(MUTTER, &nothing, vec!["PowerSaveMode"])),
+-            ];
+-            let all = [Outcome::Sleep(true), Outcome::ScreenSaver(true), Outcome::Changed(Service::Login), Outcome::Changed(Service::Display)];
+-            assert_eq!(outcomes.into_iter().flatten().collect::<Vec<_>>(), if expected { all.into() } else { vec![] }, "{sender}");
+-        }
+-        let anonymous = Message::signal("/any", MANAGER, "PrepareForSleep").unwrap().build(&true).unwrap();
+-        assert_eq!(state.receive(&anonymous), []);
+-        assert_eq!(signal(&mut State::default(), OWNER, MANAGER, "PrepareForSleep", &true), []);
+-        assert_eq!(change_owner(&mut state, STRANGER, LOGIND, STRANGER), []);
+-        assert_eq!(signal(&mut state, OWNER, MANAGER, "PrepareForSleep", &false), [Outcome::Sleep(false)]);
+-    }
+-
+-    #[test]
+-    fn only_the_watched_properties_ask_for_a_read() {
+-        let mut state = connected();
+-        let mut changed = |interface: &str, name: &str, value: bool| {
+-            let values = HashMap::from([(name, Value::Bool(true))]);
+-            let body = if value { (interface, values, vec![]) } else { (interface, HashMap::new(), vec![name]) };
+-            signal(&mut state, OWNER, PROPERTIES, "PropertiesChanged", &body)
+-        };
+-        for value in [true, false] {
+-            for (interface, name) in [(SESSION, "IdleHint"), (SESSION, "PowerSaveMode"), (MUTTER, "LockedHint"), (LOGIND, "Active")] {
+-                assert_eq!(changed(interface, name, value), [], "{interface} {name}");
+-            }
+-            for name in ["Active", "LockedHint"] {
+-                assert_eq!(changed(SESSION, name, value), [Outcome::Changed(Service::Login)]);
+-            }
+-            assert_eq!(changed(MUTTER, "PowerSaveMode", value), [Outcome::Changed(Service::Display)]);
+-        }
+-    }
+-
+-    #[test]
+-    fn broken_or_huge_signals_are_dropped() {
+-        let mut state = connected();
+-        assert_eq!(signal(&mut state, OWNER, MANAGER, "PrepareForSleep", &1u32), []);
+-        assert_eq!(signal(&mut state, OWNER, MANAGER, "PrepareForSleep", &()), []);
+-        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &"true"), []);
+-        assert_eq!(signal(&mut state, OWNER, PROPERTIES, "PropertiesChanged", &SESSION), []);
+-        let huge = (SESSION, HashMap::from([("LockedHint", Value::from("a".repeat(BODY_LIMIT)))]), Vec::<&str>::new());
+-        assert_eq!(signal(&mut state, OWNER, PROPERTIES, "PropertiesChanged", &huge), []);
+-    }
+-
+-    #[test]
+-    fn answers_carry_the_state_or_nothing() {
+-        let session = |properties: &[(&str, Value<'_>)]| {
+-            let properties: HashMap<_, _> = properties.iter().map(|(name, value)| (*name, value)).collect();
+-            answer(Request::Read(Service::Login), &properties)
+-        };
+-        assert_eq!(session(&[("Active", true.into()), ("LockedHint", false.into()), ("Id", "2".into())]), (1, 0));
+-        assert_eq!(session(&[("Active", false.into())]), (0, UNKNOWN));
+-        assert_eq!(session(&[("Active", 1u32.into()), ("LockedHint", true.into())]), (UNKNOWN, 1));
+-        assert_eq!(session(&[("LockedHint", true.into()), ("Id", "a".repeat(BODY_LIMIT).into())]), ANSWERED);
+-        assert_eq!(answer(Request::Read(Service::ScreenSaver), &true), (1, UNKNOWN));
+-        assert_eq!(answer(Request::Read(Service::ScreenSaver), &1u32), ANSWERED);
+-        assert_eq!(answer(Request::Read(Service::Display), &Value::I32(3)), (3, UNKNOWN));
+-        assert_eq!(answer(Request::Read(Service::Display), &Value::from("3")), ANSWERED);
+-        assert_eq!(answer(Request::DelaySleep, &7u32), ANSWERED);
+-    }
+-
+-    #[test]
+-    fn a_call_is_answered_once_by_the_asked_service_or_the_bus() {
+-        let mut state = connected();
+-        let first = state.begin(1, Request::Read(Service::ScreenSaver)).unwrap();
+-        assert_eq!(reply(&mut state, STRANGER, &first, &true), []);
+-        assert_eq!(reply(&mut state, BUS, &first, &true), []);
+-        assert_eq!(refuse(&mut state, STRANGER, &first), []);
+-        assert_eq!(reply(&mut state, OWNER, &first, &true), [Outcome::Answered(1, 1, UNKNOWN)]);
+-        assert_eq!(reply(&mut state, OWNER, &first, &true), []);
+-        for sender in [OWNER, BUS] {
+-            let next = state.begin(2, Request::Read(Service::Login)).unwrap();
+-            assert_eq!(refuse(&mut state, sender, &next), [Outcome::Answered(2, UNKNOWN, UNKNOWN)]);
+-        }
+-    }
+-
+-    #[test]
+-    fn the_sleep_delay_lasts_until_it_is_given_back() {
+-        let mut state = connected();
+-        let (mut first, mut second) = (sleep_delay(&mut state, 1), sleep_delay(&mut state, 2));
+-        assert_eq!(state.sleep_delays.len(), 2);
+-        state.sleep_delays.remove(&1);
+-        assert_eq!(first.read(&mut [0]).unwrap(), 0);
+-        assert_eq!(state.sleep_delays.keys().collect::<Vec<_>>(), [&2]);
+-        assert_eq!(state.lost().len(), 3);
+-        assert_eq!(second.read(&mut [0]).unwrap(), 0);
+-    }
+-
+-    #[test]
+-    fn a_service_that_restarts_is_lost_and_found() {
+-        let mut state = connected();
+-        assert_eq!(change_owner(&mut state, BUS, LOGIND, ""), [Outcome::Running(Service::Login, false)]);
+-        assert!(state.begin(1, Request::DelaySleep).is_none());
+-        assert_eq!(change_owner(&mut state, BUS, LOGIND, STRANGER), [Outcome::Running(Service::Login, true)]);
+-        assert_eq!(change_owner(&mut state, BUS, LOGIND, OWNER), [Outcome::Running(Service::Login, false), Outcome::Running(Service::Login, true)]);
+-        assert_eq!(change_owner(&mut state, BUS, "org.example", STRANGER), []);
+-    }
+-
+-    #[test]
+-    fn the_screen_saver_of_gnome_comes_first() {
+-        let mut state = connected();
+-        let switched = [Outcome::Running(Service::ScreenSaver, false), Outcome::Running(Service::ScreenSaver, true)];
+-        assert_eq!(change_owner(&mut state, BUS, GNOME_SAVER, STRANGER), switched);
+-        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &false), []);
+-        assert_eq!(signal(&mut state, STRANGER, GNOME_SAVER, "ActiveChanged", &true), [Outcome::ScreenSaver(true)]);
+-        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, ""), []);
+-        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, OWNER), []);
+-        assert_eq!(change_owner(&mut state, BUS, GNOME_SAVER, ""), switched);
+-        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &true), [Outcome::ScreenSaver(true)]);
+-    }
+-
+-    #[test]
+-    fn a_lost_bus_stops_the_services_and_answers_the_open_calls() {
+-        let mut state = connected();
+-        state.owners.remove(MUTTER);
+-        state.begin(5, Request::Read(Service::Login)).unwrap();
+-        assert_eq!(
+-            state.lost(),
+-            [Outcome::Running(Service::Login, false), Outcome::Running(Service::ScreenSaver, false), Outcome::Answered(5, UNKNOWN, UNKNOWN)]
+-        );
+-    }
+-
+-    #[test]
+-    fn a_failed_send_removes_the_pending_call() {
+-        let mut state = connected();
+-        let mut kept = None;
+-        assert!(state.ask(1, Request::Read(Service::ScreenSaver), |message| {
+-            kept = Some(message.clone());
+-            Ok(())
+-        }));
+-        let kept = kept.unwrap();
+-        let mut failed = None;
+-        assert!(!state.ask(2, Request::Read(Service::Login), |message| {
+-            failed = Some(message.clone());
+-            Err(zbus::Error::Failure("disconnected".into()))
+-        }));
+-        let failed = failed.unwrap();
+-        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [kept.primary_header().serial_num()]);
+-        assert_eq!(reply(&mut state, OWNER, &failed, &HashMap::<&str, Value>::new()), []);
+-        assert_eq!(reply(&mut state, OWNER, &kept, &true), [Outcome::Answered(1, 1, UNKNOWN)]);
+-        assert!(state.pending.is_empty());
+-
+-        let mut disconnected = connected();
+-        assert!(!disconnected.ask(3, Request::DelaySleep, |_| Err(zbus::Error::Failure("disconnected".into()))));
+-        assert!(disconnected.pending.is_empty());
+-        assert_eq!(
+-            disconnected.lost(),
+-            [Outcome::Running(Service::Login, false), Outcome::Running(Service::ScreenSaver, false), Outcome::Running(Service::Display, false)]
+-        );
+-    }
+-
+-    #[test]
+-    fn a_missing_service_does_not_send_or_record_a_call() {
+-        let mut state = State::default();
+-        let mut sent = false;
+-        assert!(!state.ask(1, Request::Read(Service::Login), |_| {
+-            sent = true;
+-            Ok(())
+-        }));
+-        assert!(!sent);
+-        assert!(state.pending.is_empty());
+-    }
+-
+-    #[test]
+-    fn a_service_change_answers_only_its_pending_calls() {
+-        let mut state = connected();
+-        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
+-        let delay_sleep = state.begin(2, Request::DelaySleep).unwrap();
+-        let saver_read = state.begin(3, Request::Read(Service::ScreenSaver)).unwrap();
+-        let display_read = state.begin(4, Request::Read(Service::Display)).unwrap();
+-
+-        let stopped = change_owner(&mut state, BUS, LOGIND, "");
+-        assert_eq!(stopped.first(), Some(&Outcome::Running(Service::Login, false)));
+-        let mut answered = stopped[1..]
+-            .iter()
+-            .map(|outcome| match outcome {
+-                Outcome::Answered(id, first, second) => (*id, *first, *second),
+-                other => panic!("unexpected outcome: {other:?}"),
+-            })
+-            .collect::<Vec<_>>();
+-        answered.sort_unstable();
+-        assert_eq!(answered, [(1, UNKNOWN, UNKNOWN), (2, UNKNOWN, UNKNOWN)]);
+-        assert_eq!(reply(&mut state, OWNER, &login_read, &HashMap::<&str, Value>::new()), []);
+-        assert_eq!(refuse(&mut state, BUS, &delay_sleep), []);
+-        assert_eq!(state.pending.len(), 2);
+-
+-        let restarted = change_owner(&mut state, BUS, MUTTER, STRANGER);
+-        assert_eq!(
+-            restarted,
+-            [Outcome::Running(Service::Display, false), Outcome::Answered(4, UNKNOWN, UNKNOWN), Outcome::Running(Service::Display, true)]
+-        );
+-        assert_eq!(reply(&mut state, OWNER, &display_read, &Value::I32(1)), []);
+-        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [saver_read.primary_header().serial_num()]);
+-
+-        let next_display = state.begin(5, Request::Read(Service::Display)).unwrap();
+-        assert_eq!(next_display.header().destination().unwrap().to_string(), STRANGER);
+-        assert_eq!(reply(&mut state, OWNER, &saver_read, &true), [Outcome::Answered(3, 1, UNKNOWN)]);
+-        assert_eq!(reply(&mut state, STRANGER, &next_display, &Value::I32(2)), [Outcome::Answered(5, 2, UNKNOWN)]);
+-        assert!(state.pending.is_empty());
+-    }
+-
+-    #[test]
+-    fn a_screen_saver_switch_answers_only_its_old_owner_calls() {
+-        let mut state = connected();
+-        let common = state.begin(1, Request::Read(Service::ScreenSaver)).unwrap();
+-        assert_eq!(
+-            change_owner(&mut state, BUS, GNOME_SAVER, STRANGER),
+-            [
+-                Outcome::Running(Service::ScreenSaver, false),
+-                Outcome::Answered(1, UNKNOWN, UNKNOWN),
+-                Outcome::Running(Service::ScreenSaver, true),
+-            ]
+-        );
+-        assert_eq!(reply(&mut state, OWNER, &common, &true), []);
+-        assert!(state.pending.is_empty());
+-
+-        let gnome = state.begin(2, Request::Read(Service::ScreenSaver)).unwrap();
+-        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, ""), []);
+-        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [gnome.primary_header().serial_num()]);
+-        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, OWNER), []);
+-        assert_eq!(
+-            change_owner(&mut state, BUS, GNOME_SAVER, ""),
+-            [
+-                Outcome::Running(Service::ScreenSaver, false),
+-                Outcome::Answered(2, UNKNOWN, UNKNOWN),
+-                Outcome::Running(Service::ScreenSaver, true),
+-            ]
+-        );
+-        assert_eq!(reply(&mut state, STRANGER, &gnome, &true), []);
+-        assert!(state.pending.is_empty());
+-    }
+-
+-    #[test]
+-    fn stale_loss_owner_change_is_ignored() {
+-        let mut state = connected();
+-        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
+-        let delay_sleep = state.begin(2, Request::DelaySleep).unwrap();
+-        let saver_read = state.begin(3, Request::Read(Service::ScreenSaver)).unwrap();
+-
+-        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, STRANGER, ""), []);
+-        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
+-        assert_eq!(state.pending.len(), 3);
+-        assert_eq!(reply(&mut state, OWNER, &login_read, &HashMap::<&str, Value>::new()), [Outcome::Answered(1, UNKNOWN, UNKNOWN)]);
+-        assert!(state.pending.contains_key(&delay_sleep.primary_header().serial_num()));
+-        assert!(state.pending.contains_key(&saver_read.primary_header().serial_num()));
+-    }
+-
+-    #[test]
+-    fn stale_replace_owner_change_is_ignored() {
+-        let mut state = connected();
+-        let display_read = state.begin(1, Request::Read(Service::Display)).unwrap();
+-        let nothing = HashMap::<&str, Value>::new();
+-
+-        assert_eq!(change_owner_from(&mut state, BUS, MUTTER, STRANGER, ":1.9"), []);
+-        assert_eq!(change_owner_from(&mut state, BUS, MUTTER, STRANGER, OWNER), []);
+-        assert_eq!(state.owners.get(MUTTER).map(String::as_str), Some(OWNER));
+-        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [display_read.primary_header().serial_num()]);
+-        assert_eq!(
+-            signal(&mut state, OWNER, PROPERTIES, "PropertiesChanged", &(MUTTER, &nothing, vec!["PowerSaveMode"])),
+-            [Outcome::Changed(Service::Display)]
+-        );
+-        assert_eq!(reply(&mut state, OWNER, &display_read, &Value::I32(2)), [Outcome::Answered(1, 2, UNKNOWN)]);
+-    }
+-
+-    #[test]
+-    fn stale_activation_owner_change_is_ignored() {
+-        let mut state = connected();
+-        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
+-
+-        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", STRANGER), []);
+-        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", OWNER), []);
+-        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
+-        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [login_read.primary_header().serial_num()]);
+-        assert_eq!(reply(&mut state, OWNER, &login_read, &HashMap::<&str, Value>::new()), [Outcome::Answered(1, UNKNOWN, UNKNOWN)]);
+-    }
+-
+-    #[test]
+-    fn duplicate_owner_change_is_ignored() {
+-        let mut state = connected();
+-        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
+-
+-        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, OWNER, OWNER), []);
+-        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
+-        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [login_read.primary_header().serial_num()]);
+-
+-        let mut empty = State::default();
+-        assert_eq!(change_owner_from(&mut empty, BUS, LOGIND, "", ""), []);
+-        assert!(!empty.owners.contains_key(LOGIND));
+-        empty.owners.insert(LOGIND.into(), String::new());
+-        assert_eq!(change_owner_from(&mut empty, BUS, LOGIND, "", ""), []);
+-        assert_eq!(empty.owners.get(LOGIND).map(String::as_str), Some(""));
+-    }
+-
+-    #[test]
+-    fn name_owner_changed_requires_dbus_path() {
+-        let mut state = connected();
+-        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
+-        let other = Message::signal("/other", BUS, "NameOwnerChanged").unwrap().sender(BUS).unwrap();
+-
+-        assert_eq!(state.receive(&other.build(&(LOGIND, OWNER, "")).unwrap()), []);
+-        let other = Message::signal("/other", BUS, "NameOwnerChanged").unwrap().sender(BUS).unwrap();
+-        assert_eq!(state.receive(&other.build(&(LOGIND, OWNER, STRANGER)).unwrap()), []);
+-        assert_eq!(signal(&mut state, BUS, BUS, "NameOwnerChanged", &(LOGIND, OWNER, "")), []);
+-        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
+-        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [login_read.primary_header().serial_num()]);
+-
+-        let mut empty = State::default();
+-        let other = Message::signal("/other", BUS, "NameOwnerChanged").unwrap().sender(BUS).unwrap();
+-        assert_eq!(empty.receive(&other.build(&(LOGIND, "", OWNER)).unwrap()), []);
+-        assert!(empty.owners.is_empty());
+-
+-        assert_eq!(
+-            change_owner_from(&mut state, BUS, LOGIND, OWNER, ""),
+-            [Outcome::Running(Service::Login, false), Outcome::Answered(1, UNKNOWN, UNKNOWN)]
+-        );
+-    }
+-
+-    #[test]
+-    fn screen_saver_tracks_stale_signals_per_name() {
+-        let mut state = connected();
+-        let common_call = state.begin(1, Request::Read(Service::ScreenSaver)).unwrap();
+-        let switched = [Outcome::Running(Service::ScreenSaver, false), Outcome::Running(Service::ScreenSaver, true)];
+-
+-        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ""), []);
+-        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ":1.9"), []);
+-        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, "", STRANGER), []);
+-        assert_eq!(state.owners.get(GNOME_SAVER), None);
+-        assert_eq!(state.owners.get(COMMON_SAVER).map(String::as_str), Some(OWNER));
+-        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [common_call.primary_header().serial_num()]);
+-        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &true), [Outcome::ScreenSaver(true)]);
+-
+-        assert_eq!(
+-            change_owner_from(&mut state, BUS, GNOME_SAVER, "", STRANGER),
+-            [
+-                Outcome::Running(Service::ScreenSaver, false),
+-                Outcome::Answered(1, UNKNOWN, UNKNOWN),
+-                Outcome::Running(Service::ScreenSaver, true),
+-            ]
+-        );
+-        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, ":1.9", ""), []);
+-        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, ":1.9", ":1.10"), []);
+-        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, "", ":1.10"), []);
+-        assert_eq!(state.owners.get(COMMON_SAVER).map(String::as_str), Some(OWNER));
+-        assert_eq!(state.owners.get(GNOME_SAVER).map(String::as_str), Some(STRANGER));
+-
+-        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ""), switched);
+-        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &false), [Outcome::ScreenSaver(false)]);
+-
+-        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, "", STRANGER), switched);
+-        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, OWNER, ""), []);
+-        assert_eq!(state.owners.get(COMMON_SAVER).map(String::as_str), Some(""));
+-        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ""), [Outcome::Running(Service::ScreenSaver, false)]);
+-    }
+-
+-    #[test]
+-    fn genuine_owner_transitions_after_init_and_pending_isolation() {
+-        let mut state = State::default();
+-        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, STRANGER, ""), []);
+-        assert!(!state.owners.contains_key(LOGIND));
+-        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", OWNER), [Outcome::Running(Service::Login, true)]);
+-        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", OWNER), []);
+-        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, "", OWNER), [Outcome::Running(Service::ScreenSaver, true)]);
+-        assert_eq!(change_owner_from(&mut state, BUS, MUTTER, "", OWNER), [Outcome::Running(Service::Display, true)]);
+-
+-        let login_call = state.begin(1, Request::Read(Service::Login)).unwrap();
+-        let saver_call = state.begin(2, Request::Read(Service::ScreenSaver)).unwrap();
+-        let display_call = state.begin(3, Request::Read(Service::Display)).unwrap();
+-
+-        assert_eq!(
+-            change_owner_from(&mut state, BUS, LOGIND, OWNER, STRANGER),
+-            [Outcome::Running(Service::Login, false), Outcome::Answered(1, UNKNOWN, UNKNOWN), Outcome::Running(Service::Login, true)]
+-        );
+-        assert_eq!(reply(&mut state, OWNER, &login_call, &HashMap::<&str, Value>::new()), []);
+-        assert_eq!(
+-            change_owner_from(&mut state, BUS, MUTTER, OWNER, ""),
+-            [Outcome::Running(Service::Display, false), Outcome::Answered(3, UNKNOWN, UNKNOWN)]
+-        );
+-        assert_eq!(reply(&mut state, OWNER, &display_call, &Value::I32(1)), []);
+-        assert_eq!(reply(&mut state, OWNER, &saver_call, &true), [Outcome::Answered(2, 1, UNKNOWN)]);
+-        assert!(state.pending.is_empty());
+-
+-        let mut initialized = State::default();
+-        initialized.owners.insert(LOGIND.into(), ":1.10".into());
+-        assert_eq!(change_owner_from(&mut initialized, BUS, LOGIND, "", ":1.10"), []);
+-        assert_eq!(change_owner_from(&mut initialized, BUS, LOGIND, "", ":1.5"), []);
+-        assert_eq!(change_owner_from(&mut initialized, BUS, LOGIND, ":1.5", ":1.10"), []);
+-        assert_eq!(
+-            change_owner_from(&mut initialized, BUS, LOGIND, ":1.10", ":1.11"),
+-            [Outcome::Running(Service::Login, false), Outcome::Running(Service::Login, true)]
+-        );
+-    }
+-
+-    extern "C" fn unheard(_: u32, _: u64, _: i32, _: u64) {}
+-
+-    struct Host {
+-        watchers: Watchers,
+-        session: (i32, i32),
+-        saver: i32,
+-        mode: i32,
+-        grants: bool,
+-        later: bool,
+-        held: Vec<u64>,
+-        answers: Vec<(u64, i32, i32)>,
+-        told: Vec<(u32, bool, u64)>,
+-        by: Vec<(u64, u32, bool)>,
+-        reads: u32,
+-    }
+-
+-    impl Host {
+-        fn new() -> Self {
+-            Self { watchers: Watchers::default(), session: (1, 0), saver: 0, mode: 0, grants: true, later: false, held: Vec::new(), answers: Vec::new(), told: Vec::new(), by: Vec::new(), reads: 0 }
+-        }
+-
+-        fn act(&mut self, steps: Vec<Step>) {
+-            for step in steps {
+-                match step {
+-                    Step::Ask(id, request) => {
+-                        let (first, second) = match request {
+-                            Request::Read(Service::Login) => self.session,
+-                            Request::Read(Service::ScreenSaver) => (self.saver, UNKNOWN),
+-                            Request::Read(Service::Display) => (self.mode, UNKNOWN),
+-                            Request::DelaySleep => (if self.grants { 1 } else { UNKNOWN }, UNKNOWN),
+-                        };
+-                        self.reads += u32::from(matches!(request, Request::Read(_)));
+-                        self.answers.push((id, first, second));
+-                        if !self.later {
+-                            self.answer(false);
+-                        }
+-                    }
+-                    Step::Release(delay) => self.held.retain(|held| *held != delay),
+-                    Step::Tell(_, signal, id, on, delay) => {
+-                        self.told.push((signal, on, delay));
+-                        self.by.push((id, signal, on));
+-                    }
+-                }
+-            }
+-        }
+-
+-        fn answer(&mut self, newest_first: bool) {
+-            let mut answers = std::mem::take(&mut self.answers);
+-            if newest_first {
+-                answers.reverse();
+-            }
+-            for (id, first, second) in answers {
+-                if first == 1 && !self.watchers.asked.contains_key(&id) {
+-                    self.held.push(id);
+-                }
+-                let steps = self.watchers.answered(id, first, second);
+-                self.act(steps);
+-            }
+-        }
+-
+-        fn start(&mut self, id: u64) {
+-            let steps = self.watchers.watch(id, unheard);
+-            self.act(steps);
+-        }
+-
+-        fn send(&mut self, outcome: Outcome) -> Vec<(u32, bool)> {
+-            let steps = self.watchers.outcome(&outcome);
+-            self.act(steps);
+-            self.heard()
+-        }
+-
+-        fn heard(&mut self) -> Vec<(u32, bool)> {
+-            std::mem::take(&mut self.told).into_iter().map(|(signal, on, _)| (signal, on)).collect()
+-        }
+-
+-        fn delay_of_sleep(&mut self) -> u64 {
+-            self.told.clear();
+-            let steps = self.watchers.outcome(&Outcome::Sleep(true));
+-            self.act(steps);
+-            std::mem::take(&mut self.told)[0].2
+-        }
+-
+-        fn allow(&mut self, delay: u64) {
+-            let steps = self.watchers.allow_sleep(delay);
+-            self.act(steps);
+-        }
+-    }
+-
+-    #[test]
+-    fn a_start_takes_a_delay_and_reads_the_three_services() {
+-        let mut host = Host::new();
+-        (host.session, host.mode) = ((1, 1), 3);
+-        host.start(1);
+-        assert_eq!((host.held.len(), host.reads), (1, 3));
+-        assert_eq!(host.heard(), [(LOCKED, true), (ACTIVE, true), (SCREEN_SAVER, false), (DISPLAYS_ASLEEP, true)]);
+-    }
+-
+-    #[test]
+-    fn a_watcher_that_joins_while_locked_hears_each_change_once_and_in_order() {
+-        let mut host = Host::new();
+-        host.start(1);
+-        (host.session, host.saver) = ((1, 1), 1);
+-        host.send(Outcome::Changed(Service::Login));
+-        host.send(Outcome::ScreenSaver(true));
+-        host.by.clear();
+-        host.start(2);
+-        assert_eq!(std::mem::take(&mut host.by), [(2, LOCKED, true), (2, ACTIVE, true), (2, SCREEN_SAVER, true), (2, DISPLAYS_ASLEEP, false)]);
+-        host.send(Outcome::ScreenSaver(false));
+-        host.session = (1, 0);
+-        host.send(Outcome::Changed(Service::Login));
+-        assert_eq!(host.by, [(1, SCREEN_SAVER, false), (2, SCREEN_SAVER, false), (1, LOCKED, false), (1, ACTIVE, true), (2, LOCKED, false), (2, ACTIVE, true)]);
+-    }
+-
+-    #[test]
+-    fn a_session_that_is_switched_away_is_said_so_before_the_lock() {
+-        let mut host = Host::new();
+-        host.start(1);
+-        host.heard();
+-        host.session = (0, 0);
+-        assert_eq!(host.send(Outcome::Changed(Service::Login)), [(ACTIVE, false), (LOCKED, false)]);
+-        host.session = (UNKNOWN, 1);
+-        assert_eq!(host.send(Outcome::Changed(Service::Login)), [(LOCKED, true)]);
+-    }
+-
+-    #[test]
+-    fn displays_ignore_unknown_modes() {
+-        let mut host = Host::new();
+-        host.start(1);
+-        host.heard();
+-        for (mode, told) in [(UNKNOWN, None), (4, None), (1, Some(true)), (2, Some(true)), (3, Some(true)), (0, Some(false))] {
+-            host.mode = mode;
+-            let expected: Vec<_> = told.map(|on| (DISPLAYS_ASLEEP, on)).into_iter().collect();
+-            assert_eq!(host.send(Outcome::Changed(Service::Display)), expected, "{mode}");
+-        }
+-    }
+-
+-    #[test]
+-    fn sleep_waits_for_the_observer_and_the_next_one_is_delayed_again() {
+-        let mut host = Host::new();
+-        host.start(1);
+-        for _ in 0..2 {
+-            assert_eq!(host.held.len(), 1);
+-            let delay = host.delay_of_sleep();
+-            assert_eq!(host.delay_of_sleep(), 0);
+-            assert_eq!(host.held, [delay]);
+-            host.allow(delay);
+-            assert!(host.held.is_empty());
+-            host.heard();
+-            assert_eq!(host.send(Outcome::Sleep(false)), [(SLEEPING, false)]);
+-        }
+-        assert_eq!(host.held.len(), 1);
+-    }
+-
+-    #[test]
+-    fn a_late_release_of_an_old_delay_leaves_the_new_one() {
+-        let mut host = Host::new();
+-        host.start(1);
+-        let old = host.delay_of_sleep();
+-        host.send(Outcome::Sleep(false));
+-        let new = host.held.clone();
+-        host.allow(old);
+-        assert_eq!(host.held, new);
+-        assert_eq!(new.len(), 1);
+-    }
+-
+-    #[test]
+-    fn a_delay_granted_after_its_release_is_dropped() {
+-        let mut host = Host::new();
+-        host.later = true;
+-        host.start(1);
+-        let delay = host.delay_of_sleep();
+-        host.allow(delay);
+-        host.answer(false);
+-        assert!(host.held.is_empty());
+-    }
+-
+-    #[test]
+-    fn a_refused_delay_still_reports_sleep() {
+-        let mut host = Host::new();
+-        host.grants = false;
+-        host.start(1);
+-        host.heard();
+-        assert_eq!(host.send(Outcome::Sleep(true)), [(SLEEPING, true)]);
+-        assert_eq!(host.send(Outcome::Sleep(false)), [(SLEEPING, false)]);
+-        assert!(host.held.is_empty());
+-    }
+-
+-    #[test]
+-    fn a_restart_of_the_login_service_takes_a_new_delay_and_reads_again() {
+-        let mut host = Host::new();
+-        host.start(1);
+-        let delay = host.delay_of_sleep();
+-        host.allow(delay);
+-        host.heard();
+-        assert_eq!(host.send(Outcome::Running(Service::Login, false)), [(SERVICE_LOST[0], false)]);
+-        assert_eq!(host.send(Outcome::Running(Service::Login, true)), [(LOCKED, false), (ACTIVE, true)]);
+-        assert_eq!(host.held.len(), 1);
+-    }
+-
+-    #[test]
+-    fn restarts_of_the_screen_saver_and_the_display_service() {
+-        let mut host = Host::new();
+-        host.start(1);
+-        host.heard();
+-        (host.saver, host.mode) = (1, 3);
+-        assert_eq!(host.send(Outcome::Running(Service::ScreenSaver, true)), [(SCREEN_SAVER, true)]);
+-        assert_eq!(host.send(Outcome::Running(Service::ScreenSaver, false)), [(SERVICE_LOST[1], false)]);
+-        assert_eq!(host.send(Outcome::Running(Service::Display, true)), [(DISPLAYS_ASLEEP, true)]);
+-        assert_eq!(host.send(Outcome::Running(Service::Display, false)), [(SERVICE_LOST[2], false)]);
+-        assert_eq!(host.held.len(), 1);
+-    }
+-
+-    #[test]
+-    fn a_late_reply_never_replaces_a_newer_signal_and_only_the_newest_read_counts() {
+-        let mut host = Host::new();
+-        (host.mode, host.later) = (3, true);
+-        host.start(1);
+-        assert_eq!(host.send(Outcome::ScreenSaver(true)), [(SCREEN_SAVER, true)]);
+-        host.send(Outcome::Running(Service::Display, false));
+-        host.session = (1, 1);
+-        host.send(Outcome::Changed(Service::Login));
+-        host.answer(true);
+-        assert_eq!(host.heard(), [(LOCKED, true), (ACTIVE, true)]);
+-    }
+-
+-    #[test]
+-    fn a_stop_drops_the_delay_and_hears_nothing_more() {
+-        let mut host = Host::new();
+-        host.start(1);
+-        assert_eq!(host.held.len(), 1);
+-        let steps = host.watchers.stop(1);
+-        host.act(steps);
+-        assert!(host.held.is_empty());
+-        host.heard();
+-        host.later = true;
+-        host.start(2);
+-        let steps = host.watchers.stop(2);
+-        host.act(steps);
+-        host.answer(false);
+-        assert_eq!((host.held.len(), host.heard().len()), (0, 0));
+-        assert!(host.send(Outcome::Sleep(true)).is_empty());
+-    }
+-
+-    #[test]
+-    fn no_state_is_locked_while_swift_is_called() {
+-        static HEARD: Mutex<Vec<(u32, u64, i32)>> = Mutex::new(Vec::new());
+-        const DELAY: u64 = i32::MAX as u64 + 1;
+-        extern "C" fn probe(signal: u32, id: u64, on: i32, delay: u64) {
+-            assert!(WATCHERS.try_lock().is_ok() && LINKS.try_lock().is_ok());
+-            assert_eq!(delay, DELAY);
+-            loom_session_allow_sleep(delay);
+-            HEARD.lock().unwrap().push((signal, id, on));
+-        }
+-        watchers(|watchers| {
+-            watchers.last = DELAY - 1;
+-            watchers.watch(9, probe)
+-        });
+-        deliver(vec![Outcome::Sleep(true)]);
+-        loom_session_stop(9);
+-        deliver(vec![Outcome::Sleep(true)]);
+-        assert_eq!(*HEARD.lock().unwrap(), [(SLEEPING, 9, 1)]);
+-    }
+-}
++#[cfg(target_os = "windows")]
++const NOTIFICATION_LOST: u32 = 8;
+diff --git a/Devkit/gpui/src/desktop/session/linux.rs b/Devkit/gpui/src/desktop/session/linux.rs
+new file mode 100644
+index 000000000..ecf9674a6
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/session/linux.rs
+@@ -0,0 +1,1239 @@
++use super::super::bus::{self, BUS};
++use super::{ACTIVE, DISPLAYS_ASLEEP, Event, LOCKED, SCREEN_SAVER, SERVICE_LOST, SLEEPING};
++use safer_ffi::prelude::*;
++use std::{
++    collections::{BTreeMap, HashMap, HashSet},
++    num::NonZeroU32,
++    sync::{Mutex, MutexGuard, Once, PoisonError},
++    thread,
++    time::{Duration, Instant},
++};
++use zbus::{
++    blocking::{Connection, MessageIterator, connection::Builder, fdo::DBusProxy},
++    fdo,
++    message::{Message, Type},
++    zvariant::{OwnedFd, Value},
++};
++
++const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
++const LOGIND: &str = "org.freedesktop.login1";
++const MANAGER: &str = "org.freedesktop.login1.Manager";
++const SESSION: &str = "org.freedesktop.login1.Session";
++const OWN_SESSION: &str = "/org/freedesktop/login1/session/auto";
++const GNOME_SAVER: &str = "org.gnome.ScreenSaver";
++const COMMON_SAVER: &str = "org.freedesktop.ScreenSaver";
++const MUTTER: &str = "org.gnome.Mutter.DisplayConfig";
++const BODY_LIMIT: usize = 64 << 10;
++const UNKNOW
