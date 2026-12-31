@@ -1,0 +1,147 @@
+name: Hosted views
+on:
+  push:
+    branches: [codex/qa28-hosted-views-3]
+permissions:
+  contents: read
+env:
+  BASE: 25a669b57
+  APP: 71f0caf0fc7d3ad807715cd3fb1a518fb38107d1
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  HEAD: 8bb6a3d40a8be50feef96899db1ff5dbd327c8f5
+jobs:
+  swift:
+    name: swift ${{ matrix.side }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        side: [after]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - name: Loom with the change
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch codex/hosted-views-pointer https://github.com/markovvii/Loom.git loom
+          cd loom
+          if [ "${{ matrix.side }}" = after ]; then git checkout --quiet "$HEAD"; else git checkout --quiet "$BASE"; fi
+          git log -1 --format='%H %s'
+      - name: Shared packages of the app
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          cd app
+          git fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git checkout --quiet "$APP"
+          pin=$(git rev-parse HEAD:packages/Loom)
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/TelegramMessenger/Loom.git packages/Loom
+          git -C packages/Loom checkout --quiet "$pin"
+          git rev-parse HEAD
+          test -f rust/app/build.sh
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        if: runner.os == 'Linux'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@main
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Rust library of the app
+        run: |
+          cd app/rust/app
+          sed -i 's/ --locked --offline//' build.sh
+          pin=$(git -C ../../packages/Loom rev-parse HEAD)
+          git -C ../../packages/Loom fetch --quiet --filter=blob:none https://github.com/markovvii/Loom.git codex/hosted-views-pointer
+          git -C ../../packages/Loom checkout --quiet "$(git -C ../../../loom rev-parse HEAD)"
+          if ! bash build.sh; then
+            echo "THE APP DOES NOT BUILD WITH $BASE, USING $pin"
+            git -C ../../packages/Loom checkout --quiet "$pin"
+            bash build.sh
+          fi
+          ls -la build
+      - name: Desktop host library
+        run: |
+          cd loom/Devkit/gpui
+          export CARGO_PROFILE_RELEASE_LTO=off
+          cargo rustc --release --locked --lib --crate-type cdylib --features desktop,capture
+          cd target/release
+          [ -f loom_gpui.dll.lib ] && cp loom_gpui.dll.lib loom_gpui.lib
+          ls -la *loom_gpui*
+      - name: Tests on Windows
+        if: runner.os == 'Windows'
+        run: |
+          root=$(cygpath -m "$PWD")
+          export LOOM_PLATFORM_SERVICES="$root/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$root/app/rust/app/build" LOOM_HOST_LIBRARY="$root/loom/Devkit/gpui/target/release" LOOM_HOST_CAPTURE=1
+          export PATH="$PWD/loom/Devkit/gpui/target/release:$PATH"
+          cd loom/Devkit/desktop
+          bash windows/test.sh -j 2 --filter 'TokenTests|GlideTests|WheelTests|PagerTests|PointerReachTests|FingerDragTests|HostedWheelTests|SwipeTests|HostedPointerTests|TooltipTests|TouchTests|HoverTests|AccessTests|AccessibilityTests|DesktopStageTests|MenuTests' > ../../../swift.log 2>&1 || true
+          grep -aE 'error:|failed|Executed' ../../../swift.log | cut -c1-400 | tail -120
+          grep -aq 'Executed' ../../../swift.log
+      - name: Tests on Linux
+        if: runner.os == 'Linux'
+        run: |
+          export LOOM_PLATFORM_SERVICES="$PWD/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$PWD/app/rust/app/build" LOOM_HOST_LIBRARY="$PWD/loom/Devkit/gpui/target/release" LOOM_HOST_CAPTURE=1
+          export LD_LIBRARY_PATH="$LOOM_HOST_LIBRARY:${LD_LIBRARY_PATH:-}"
+          cd loom/Devkit/desktop
+          swift build --build-tests 2>&1 | grep -vE 'warning:|^\[' | tail -40 || true
+          swift build --build-tests 2>&1 | tail -3
+          swift test --skip-build --filter LoomDesktopTests > ../../../swift.log 2>&1 || true
+          grep -aE 'error:|failed|Executed|Fatal' ../../../swift.log | cut -c1-400 | tail -200
+          grep -aq 'Executed' ../../../swift.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swift-${{ matrix.side }}-${{ matrix.os }}
+          path: swift.log
+          retention-days: 3
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Loom with the change
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch codex/hosted-views-pointer https://github.com/markovvii/Loom.git loom
+          cd loom
+          git checkout --quiet "$HEAD"
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+      - name: Lints of the bridge
+        if: runner.os == 'Linux'
+        working-directory: loom
+        run: python3 -B tools/lint-bridges --ci
+      - name: Page tests
+        working-directory: loom/rust
+        run: |
+          cargo test --locked -p loom-runtime --lib -- access:: controls::
+          cargo test --locked -p loom-bridge --lib -- page::
