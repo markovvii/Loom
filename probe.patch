@@ -1,0 +1,111 @@
+diff --git a/Sources/LoomUI/Portable/PortableMenu.swift b/Sources/LoomUI/Portable/PortableMenu.swift
+index aa7a8e9..6ef4646 100644
+--- a/Sources/LoomUI/Portable/PortableMenu.swift
++++ b/Sources/LoomUI/Portable/PortableMenu.swift
+@@ -6,7 +6,28 @@ import LoomCoreAnimation
+ import LoomGeometry
+ import LoomNavigation
+ 
++public final class LoomMenuGround: LoomHostView {
++    public var kind = ""
++}
++
+ public final class LoomMenuPanel: LoomHostView {
++    public static var probe = ""
++    public static var probePlate: (() -> LoomHostView)?
++    public static var probeOutset: CGFloat = 0
++    public static var probeGrows = true
++    public static var probeSlow = 1.0
++    private let probe = LoomMenuPanel.probe, outset = LoomMenuPanel.probeOutset, grows = LoomMenuPanel.probeGrows
++
++    private static func ground() -> LoomHostView {
++        if let plate = probePlate?() {
++            plate.masksToBounds = false
++            return plate
++        }
++        let view = LoomMenuGround(frame: .zero)
++        view.kind = probe
++        return view
++    }
++
+     public typealias Backdrop = LoomMenuBackdrop
+     public typealias Shadow = LoomMenuShadow
+ 
+@@ -37,12 +58,13 @@ public final class LoomMenuPanel: LoomHostView {
+         self.backdrop = backdrop == .glass ? .blur : backdrop
+         self.shadow = shadow.map { LoomMenuShadowLayer(radius: $0.radius, opacity: $0.opacity, drop: $0.drop) }
+         edges = rim ? [SimpleLayer(), SimpleLayer()] : []
+-        materialView = self.backdrop == .blur ? LoomHostView(frame: .zero) : nil
++        materialView = self.backdrop == .blur ? Self.ground() : nil
+         super.init(frame: CGRect(origin: .zero, size: content.frame.size))
+         (self.cornerRadius, masksToBounds) = (cornerRadius, false)
+         self.fill.backgroundColor = fill
+         for part in [materialView, self.fill].compactMap({ $0 }) {
+             (part.cornerRadius, part.isEventLess) = (cornerRadius, true)
++            if !grows, part === materialView { part.cornerRadius = 0 }
+             addSubview(part)
+         }
+         (content.cornerRadius, content.masksToBounds) = (cornerRadius, true)
+@@ -69,8 +91,8 @@ public final class LoomMenuPanel: LoomHostView {
+         func gray(_ white: Double, _ alpha: Double = 1) -> LoomColor { .loomSRGB(red: white, green: white, blue: white, alpha: alpha) }
+         let layout = LoomMenuPanelLayout(bounds: bounds, body: bodyRect, collapsed: backdropRect, radius: cornerRadius, glass: false, hosts: false, dark: dark)
+         limit = layout.limit
+-        materialView?.frame = layout.effect.tokenRect
+-        materialView?.backgroundColor = gray(layout.ground)
++        materialView?.frame = layout.effect.tokenRect.insetBy(dx: -outset, dy: -outset)
++        if probe.isEmpty { materialView?.backgroundColor = gray(layout.ground) }
+         fill.frame = layout.content.tokenRect
+         content.frame = layout.content.tokenRect
+         shadow?.update(roundedRect: layout.shape.tokenRect, cornerRadius: cornerRadius)
+@@ -104,7 +126,7 @@ public final class LoomMenuPanel: LoomHostView {
+         if let show = Self.motion?.show { return appear(from: 0, in: show) }
+         var growth = LoomMenuGrowth(from: anchor, in: bounds, flipped: true)
+         (growth.scale, growth.radius) = (fromScale, cornerRadius)
+-        LoomMenuPlayer(growth).grow(layer, parts: [materialView?.layer, fill.layer, content.layer, edges.first], hairline: edges.last)
++        LoomMenuPlayer(growth).grow(layer, parts: [grows ? materialView?.layer : nil, fill.layer, content.layer, edges.first], hairline: edges.last)
+     }
+ }
+ 
+@@ -114,8 +136,8 @@ private struct LoomMenuPlayer {
+     init(_ growth: LoomMenuGrowth) { (grown, frames) = growth.frames() }
+ 
+     private func play(_ layer: SimpleLayer?, _ values: [String: (LoomMenuFrame) -> Double]) {
+-        let shown = LoomKeyframes(values: values.mapValues { frames.map($0) }, times: frames.map(\.fraction), duration: grown.seconds)
+-        layer?.applyKeyframes(shown, LoomKeyframeMirrorOptions(maximumDuration: grown.seconds, maximumRepeats: 1), completion: nil)
++        let shown = LoomKeyframes(values: values.mapValues { frames.map($0) }, times: frames.map(\.fraction), duration: grown.seconds * LoomMenuPanel.probeSlow)
++        layer?.applyKeyframes(shown, LoomKeyframeMirrorOptions(maximumDuration: grown.seconds * LoomMenuPanel.probeSlow, maximumRepeats: 1), completion: nil)
+     }
+ 
+     func grow(_ layer: SimpleLayer?, parts: [SimpleLayer?] = [], hairline: SimpleLayer? = nil) {
+@@ -160,6 +182,8 @@ extension LoomAnimationTiming {
+ }
+ 
+ extension LoomHostView {
++    public func probeLeave(after seconds: Double) { leave(after: seconds) {} }
++
+     func appear(from start: Double = LoomMenuBubble.fadeStart, in seconds: Double = LoomMenuBubble.fadeDuration) {
+         guard seconds > 0 else { return }
+         fade(from: start, to: 1, .named("easeOut", seconds), completion: nil)
+diff --git a/Sources/LoomUI/Renderer/DesktopStage.swift b/Sources/LoomUI/Renderer/DesktopStage.swift
+index 301d6bb..351061c 100644
+--- a/Sources/LoomUI/Renderer/DesktopStage.swift
++++ b/Sources/LoomUI/Renderer/DesktopStage.swift
+@@ -710,6 +710,10 @@ public final class DesktopStage: LoomWindowSystem {
+     state views = []
+     component Shown(view, x, y) {
+         ZStack(alignment: .topLeading) {
++            if view.glass == "menu" { Rect().backdrop(material: "menu").frame(width: view.width, height: view.height).margin(leading: view.left, top: view.top).accessibility(role: "none") }
++            if view.glass == "round" { Rect().backdrop(material: "menu").cornerRadius(topLeading: view.radiusTL, topTrailing: view.radiusTR, bottomLeading: view.radiusBL, bottomTrailing: view.radiusBR).frame(width: view.width, height: view.height).margin(leading: view.left, top: view.top).accessibility(role: "none") }
++            if view.glass == "blur" { Rect().backdrop(blur: 20, saturation: 1.8).frame(width: view.width, height: view.height).margin(leading: view.left, top: view.top).accessibility(role: "none") }
++            if view.glass == "glass" { Rect().glass(radius: view.radiusTL, shadow: false, border: false).frame(width: view.width, height: view.height).margin(leading: view.left, top: view.top).accessibility(role: "none") }
+             if view.fill != "" { Rect().fill(view.fill).frame(width: view.width, height: view.height).margin(leading: view.left, top: view.top).accessibility(role: "none") } else if view.ground != nil { Rect().fill(view.ground).frame(width: view.groundWidth, height: view.groundHeight).margin(leading: view.groundLeft, top: view.groundTop).accessibility(role: "none") }
+             if view.leaving != "" { Image(view.leaving).contentMode("stretch").tint(view.tint).frame(width: view.pictureWidth, height: view.pictureHeight).margin(leading: view.left + view.pictureX, top: view.top + view.pictureY).accessibility(role: "none") }
+             if view.picture != "" { Image(view.picture).contentMode("stretch").tint(view.tint).opacity(view.arrival).frame(width: view.pictureWidth, height: view.pictureHeight).margin(leading: view.left + view.pictureX, top: view.top + view.pictureY).accessibility(role: "none") }
+@@ -1496,6 +1500,7 @@ public final class DesktopStage: LoomWindowSystem {
+                 let inset = item.inset(of: ground)
+                 fields.merge(["fill": .string(""), "ground": .string(ink.text), "groundLeft": number(inset.x), "groundTop": number(inset.y), "groundWidth": number(ground.width), "groundHeight": number(ground.height)]) { $1 }
+             }
++            if let ground = item.host as? LoomMenuGround, !ground.kind.isEmpty { fields["glass"] = .string(ground.kind) }
+             if let blend = item.blend { fields.merge(["blend": .string(blend), "mix": .double(item.opacity), "opacity": .double(1)]) { $1 } }
+             let value = Value.record(fields.merging(writing(over: item)) { field, _ in field })
+             if item.pane == nil { nextRecords[id] = (snapshot, value) }

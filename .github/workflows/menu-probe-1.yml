@@ -1,0 +1,114 @@
+name: Menu probe
+on:
+  push:
+    branches: [codex/qa28-menu-probe-1]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: a9bf0e19599447c2327be14c26b71f18da9ffeaf
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  PACKAGES: libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb xauth imagemagick x11-utils python3-pil fonts-dejavu-core
+defaults:
+  run:
+    shell: bash
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Loom
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          git -C loom checkout --quiet "$BASE"
+      - name: Packages
+        run: |
+          for try in 1 2 3; do
+            timeout 300 sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update && timeout 600 sudo apt-get -q -o Acquire::Retries=3 install -y $PACKAGES && break
+            test "$try" != 3
+          done
+      - name: Desktop host library
+        working-directory: loom/Devkit/gpui
+        run: |
+          cargo rustc --release --locked --lib --crate-type cdylib --features desktop,capture -- -C link-arg=-Wl,-soname,libloom_gpui.so
+          ls -la target/release/libloom_gpui.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host
+          path: loom/Devkit/gpui/target/release/libloom_gpui.so
+          retention-days: 3
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - name: Loom with the probe
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          git apply --stat --apply ../check/probe.patch
+          cp ../check/main.swift Devkit/desktop/Tests/ime/hosted/main.swift
+      - name: Packages
+        run: |
+          for try in 1 2 3; do
+            timeout 300 sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update && timeout 600 sudo apt-get -q -o Acquire::Retries=3 install -y $PACKAGES && break
+            test "$try" != 3
+          done
+          curl --retry 3 --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: Compile the probe
+        run: |
+          mkdir -p host
+          export LOOM_HOST_LIBRARY="$PWD/host"
+          cd loom/Devkit/desktop
+          swift build --target HostedEditorInput > ../../../quick.log 2>&1 && echo "THE PROBE COMPILES" || { grep -aE -A4 'error:' ../../../quick.log | cut -c1-400 | sort -u | head -60; tail -5 ../../../quick.log | cut -c1-300; exit 1; }
+      - name: Fetch the host library of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for try in $(seq 90); do
+            if gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n host -D host 2>/dev/null; then break; fi
+            sleep 20
+          done
+          ls -la host/libloom_gpui.so
+      - name: Link the probe
+        run: |
+          export LOOM_HOST_LIBRARY="$PWD/host"
+          cd loom/Devkit/desktop
+          swift build --product HostedEditorInput > ../../../link.log 2>&1 || { grep -aE -A4 'error:' ../../../link.log | cut -c1-400 | head -40; tail -20 ../../../link.log | cut -c1-300; exit 1; }
+          bin=$(swift build --show-bin-path)
+          mkdir -p ../../../kit
+          cp "$bin/HostedEditorInput" ../../../host/libloom_gpui.so ../../../kit/
+          cp -r "$bin"/*.resources ../../../kit/ 2>/dev/null || true
+          du -sh ../../../kit
+      - name: Show the menus in a window
+        run: |
+          bash check/docs.sh docs
+          mkdir -p shots run
+          chmod 700 run
+          export XDG_RUNTIME_DIR="$PWD/run" LD_LIBRARY_PATH="$PWD/kit"
+          timeout 1200 xvfb-run -a -s '-screen 0 1080x680x24' python3 -Bu check/probe.py "$PWD/kit/HostedEditorInput" "$PWD/docs" "$PWD/shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kit
+          path: kit
+          if-no-files-found: warn
+          retention-days: 3
