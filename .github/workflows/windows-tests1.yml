@@ -1,0 +1,57 @@
+name: Desktop tests with the services of the app
+on:
+  push:
+    branches: [codex/qa28-windows-tests-1]
+permissions:
+  contents: read
+env:
+  BASE: b4b4a12f545df938725bcf2ef91520ae3a66d4bb
+  APP: 7bb9edfb775fbfac2c3ebeb4a47d5aeeb9afff86
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  package:
+    name: package (${{ matrix.os }}, ${{ matrix.change }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        change: [plain]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Tests of the packages
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          cd app
+          git fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git checkout --quiet "$APP"
+          if [ "${{ matrix.change }}" = removed ]; then
+            cat ../check/app3-*.patch | tr -d '\r' > ../app.patch
+            git apply --index ../app.patch
+            sed -i 's/"suite": "PlatformWindowsTests", "rust_bridge": True, /&"optimized": False, /' tools/test-linux-parsers
+          fi
+          sed -i 's/"suite": "PlatformWindowsTests", "rust_bridge": True, "submodules": \[\]/&, "optimized": PLATFORM != "windows"/' tools/test-linux-parsers
+          git diff --stat; grep -c 'PlatformWindowsTests.*PLATFORM' tools/test-linux-parsers
+          suites="PlatformWindowsTests PlatformServicesTests FoundationUtilsTests"
+          if [ "$RUNNER_OS" = Windows ]; then suites="$suites WindowsServicesTests"; python=python; else python=python3; sudo apt-get update -q; sudo apt-get install -y -q libasound2-dev libfontconfig-dev; fi
+          if [ "${{ matrix.change }}" = plain ]; then suites="PlatformWindowsTests PlatformServicesTests"; fi
+          mapfile -t modules < <($python tools/test-linux-parsers --submodules $suites | tr -d '\r')
+          echo "${modules[@]}"
+          [ ${#modules[@]} -eq 0 ] || git submodule update --init --depth 1 -- "${modules[@]}"
+          $python tools/test-linux-parsers $suites
