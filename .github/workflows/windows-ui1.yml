@@ -1,0 +1,44 @@
+name: LoomUI on Windows
+on:
+  push:
+    branches: [codex/qa28-windows-ui-1]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: LoomUI (${{ matrix.name }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: before, ref: f31fc0089aa1756c9004fc7e0d3af472fba5a175}
+          - {name: after, ref: 4c5a09640485d76002d7df59506942ef599fe5aa}
+          - {name: today, ref: ad21b20c05688e4dc878908e66cd5699b81c353a}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Build
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet ${{ matrix.ref }}
+          code=0
+          swift build -j 2 --target LoomUI > ../build.log 2>&1 || code=$?
+          echo "exit $code"
+          grep -nE 'error:|Stack dump|Assertion|Build of|Compiling LoomUI Context|Compiling LoomUI Color' ../build.log | grep -v 'this is an error' | cut -c1-300 | tail -20
+          [ $code = 0 ] && exit 0
+          swift build -j 2 --target LoomUI -v > ../verbose.log 2>&1 || true
+          tail -40 ../verbose.log | cut -c1-1500
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: {name: "log-${{ matrix.name }}", path: "*.log", retention-days: 2}
