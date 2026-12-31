@@ -1,0 +1,106 @@
+name: Hosted views
+on:
+  push:
+    branches: [codex/qa28-hosted-views-13]
+permissions:
+  contents: read
+env:
+  BASE: 6ab5adcc15e9780eb3f1574087ca47fbfd1bf9c0
+  APP: 71f0caf0fc7d3ad807715cd3fb1a518fb38107d1
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  HEAD: 9dd1f681bb0c16f294f8ea30947ef29061376dbe
+jobs:
+  swift:
+    name: swift ${{ matrix.side }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        side: [before, after]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - name: Loom with the change
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch codex/hosted-views-pointer https://github.com/markovvii/Loom.git loom
+          cd loom
+          if [ "${{ matrix.side }}" = after ]; then git checkout --quiet "$HEAD"; else git checkout --quiet "$BASE"; fi
+          git log -1 --format='%H %s'
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        if: runner.os == 'Linux'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@main
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Desktop host library
+        run: |
+          cd loom/Devkit/gpui
+          export CARGO_PROFILE_RELEASE_LTO=off
+          cargo rustc --release --locked --lib --crate-type cdylib --features desktop,capture
+          cd target/release
+          [ -f loom_gpui.dll.lib ] && cp loom_gpui.dll.lib loom_gpui.lib
+          ls -la *loom_gpui*
+      - name: Build the tests
+        run: |
+          root=$PWD
+          if [ "$RUNNER_OS" = Windows ]; then root=$(cygpath -m "$PWD"); fi
+          export LOOM_HOST_LIBRARY="$root/loom/Devkit/gpui/target/release" LOOM_HOST_CAPTURE=1
+          extra=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            export MSYS2_ARG_CONV_EXCL="/STACK:;/MANIFEST:;/MANIFESTINPUT:"
+            extra=(-j 3 -Xlinker /STACK:8388608 -Xlinker /MANIFEST:EMBED -Xlinker "/MANIFESTINPUT:$root/loom/Devkit/desktop/windows/Tests.manifest")
+          fi
+          cd loom/Devkit/desktop
+          built=no
+          for try in 1 2 3 4; do
+            if swift build --build-tests "${extra[@]}" > "$root/build.log" 2>&1; then built=yes; break; fi
+            echo "build $try failed"
+            grep -aE -A3 'error:' "$root/build.log" | cut -c1-400 | sort -u | head -40 || true
+            tail -5 "$root/build.log" | cut -c1-300
+          done
+          test "$built" = yes
+      - name: Run every suite in its own process
+        run: |
+          root=$PWD
+          if [ "$RUNNER_OS" = Windows ]; then
+            root=$(cygpath -m "$PWD")
+            library=$(cd "$(cygpath -u "$SDKROOT")/../../Library" && pwd)
+            for folder in "$library"/*/usr/bin64; do echo "$folder"; export PATH="$folder:$PATH"; done
+          fi
+          export PATH="$PWD/loom/Devkit/gpui/target/release:$PATH" LD_LIBRARY_PATH="$PWD/loom/Devkit/gpui/target/release:${LD_LIBRARY_PATH:-}"
+          export SWIFT_BACKTRACE=enable=no
+          cd loom/Devkit/desktop
+          ls .build/debug/*.xctest
+          if [ "$RUNNER_OS" = Windows ]; then ldd .build/debug/LoomDesktopPackageTests.xctest | grep -i 'not found' || echo "every library is found"; fi
+          python3 -u "$root/check/suites.py" . "$PWD/.build/debug/LoomDesktopPackageTests.xctest" "$root"
+          grep -vP '\t(passed|skipped)' "$root/results.txt" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swift-${{ matrix.side }}-${{ matrix.os }}
+          path: |
+            build.log
+            raw.log
+            results.txt
+          retention-days: 3
