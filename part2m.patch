@@ -1,0 +1,1194 @@
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index 5ef4d69fbef8b422f728231c610eeade6c0c808d..037ae08e8fbe0513d60793308410198c20d11416 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -43,8 +43,8 @@ From the bottom up. A layer may depend only on layers below it.
+ 
+ - Use `Platform.current.workspace` for URLs, Finder and running applications, and for sleep, session and screen lock events. Use `.application` for activation, lifecycle, icons, dock state and appearance. Keep native window lookups and responder callbacks at the window boundary.
+ - Use `PlatformWindowWatch` to follow the focus, occlusion, minimization and close of one window. Read its `state` and keep playback, decode and read tracking decisions in the feature. Rebind it when the view changes windows and pass `nil` to detach. Tests install `Platform.headless(windows:)` and drive `HeadlessWindows`. On Linux and Windows a window of the app is a `PlatformTrackedWindow`: it calls `.application.track` when it comes to the front, changes or closes, and `DesktopApplication` answers for it.
+-- On Windows `WindowsServices.install` starts `WindowsTimeZone`, so call it before anything reads the time. Foundation looks the time zone up by a name that Windows translates, and falls back to GMT where the display language isn't English.
+-- Dates, times and numbers take their form from `SystemLanguage.formats`. Keep a formatter or a setting made from it in `SystemFormats`, not in a `static let`: a person can change the region or the clock while the app runs. On Windows `WindowsRegion` follows these settings and `SystemLanguage` posts `NSLocale.currentLocaleDidChangeNotification`, as Foundation does on the Mac. `Localization` then publishes the language once more, so everything that follows `languageSignal` or `appearanceSignal` writes its texts again.
++- On Windows Loom gives Foundation the time zone of the system when the window program is made (`SystemTimeZone`), so make it before anything reads the time. Foundation looks the time zone up by a name that Windows translates, and falls back to GMT where the display language isn't English.
++- Dates, times and numbers take their form from `SystemLanguage.formats`. Keep a formatter or a setting made from it in `SystemFormats`, not in a `static let`: a person can change the region or the clock while the app runs. On Windows Loom follows these settings (`SystemTimeZone`) and `SystemLanguage` posts `NSLocale.currentLocaleDidChangeNotification`, as Foundation does on the Mac. `Localization` then publishes the language once more, so everything that follows `languageSignal` or `appearanceSignal` writes its texts again.
+ - Use `.input` for current events, modifiers, mouse state, key characters and monitors, and for the permission to monitor input in other apps. Keep each monitor's `PlatformObservation` for its lifetime and cancel it when tracking ends. Native menu and drag callbacks can use `input.nativeEvent`.
+ - Use `.screens.screen(for: window.frame)` for display facts and `Window(contentRect:…, platformScreen:)` for placement. Use `.cursor`, `.haptics`, `.sounds` and `.accessibility` for system feedback.
+ - Use `.pasteboard` for the general clipboard. Convert a native editor or drag session's supplied board with `.platformPasteboard` and pass it through the entire operation. Keep file order and duplicates. Send image and document bytes to their XPC decoders.
+diff --git a/packages/FoundationUtils/Package.swift b/packages/FoundationUtils/Package.swift
+index 28fafdfbff2b33b191ca3c1be54c0c4d20f82713..c17440d479dd08c83f353e4e914b0ed10c8c2633 100644
+--- a/packages/FoundationUtils/Package.swift
++++ b/packages/FoundationUtils/Package.swift
+@@ -23,7 +23,7 @@ package = Package(
+             name: "FoundationUtils",
+             dependencies: [.product(name: "PlatformServices", package: "PlatformServices"), .product(name: "TelegramRust", package: "TelegramRust")] + (engine.isEmpty ? [] : [.product(name: "SwiftSignalKit", package: "TelegramEngine")]),
+             exclude: engine.isEmpty ? ["FileDownloadSignal.swift", "ResourcesQueue.swift"] : []),
+-        .testTarget(name: "FoundationUtilsTests", dependencies: ["FoundationUtils", .product(name: "PlatformServices", package: "PlatformServices"), .product(name: "PlatformWindows", package: "PlatformServices", condition: .when(platforms: [.windows]))]),
++        .testTarget(name: "FoundationUtilsTests", dependencies: ["FoundationUtils", .product(name: "PlatformServices", package: "PlatformServices")]),
+         .executableTarget(name: "AppUpdatesProbe", dependencies: ["AppUpdates"]),
+         .testTarget(name: "AppUpdatesTests", dependencies: ["AppUpdates", "AppUpdatesProbe", "FoundationUtils", .product(name: "ContentDigest", package: "BoundedInflate"), .product(name: "PlatformServices", package: "PlatformServices")]),
+         .testTarget(name: "FastBlurTests", dependencies: ["FastBlur"]),
+diff --git a/packages/FoundationUtils/Tests/FoundationUtilsTests/DateAndMessageTests.swift b/packages/FoundationUtils/Tests/FoundationUtilsTests/DateAndMessageTests.swift
+index f5ed3199479bbf111cf1d0d95382a759996a021a..24db489fa3f9fd84e47cb0ffd263969ed2d76de8 100644
+--- a/packages/FoundationUtils/Tests/FoundationUtilsTests/DateAndMessageTests.swift
++++ b/packages/FoundationUtils/Tests/FoundationUtilsTests/DateAndMessageTests.swift
+@@ -1,18 +1,10 @@
+ @testable import FoundationUtils
+ #if os(Windows)
+-import PlatformWindows
+ import WinSDK
+ #endif
+ import XCTest
+ 
+ final class DateAndMessageTests: XCTestCase {
+-    #if os(Windows)
+-    override class func setUp() {
+-        super.setUp()
+-        WindowsTimeZone.start()
+-    }
+-    #endif
+-
+     override func tearDown() {
+         DateUtils.setDateLocalizationFunc { _ in nil }
+         super.tearDown()
+diff --git a/packages/PlatformServices/Package.swift b/packages/PlatformServices/Package.swift
+index 1792953c3114c4fac0424a9421cd7eaf8a56c3ba..6df7f7607e33c62dfe095d15d1c01c1a6a167a1b 100644
+--- a/packages/PlatformServices/Package.swift
++++ b/packages/PlatformServices/Package.swift
+@@ -32,7 +32,6 @@ let package = Package(
+         .target(name: "PathRaster"),
+         .target(name: "PlatformServices", dependencies: ["PathRaster", .product(name: "TelegramRust", package: "TelegramRust"), .target(name: "PlatformWindowsPathsNative", condition: .when(platforms: [.windows]))], linkerSettings: [.linkedLibrary("_FoundationICU", .when(platforms: [.linux, .windows]))]),
+         .target(name: "PlatformLinux", dependencies: ["PlatformServices", .product(name: "ContentDigest", package: "BoundedInflate"), .product(name: "TelegramRust", package: "TelegramRust")]),
+-        .target(name: "CWinHTTP", linkerSettings: [.linkedLibrary("winhttp", .when(platforms: [.windows]))]),
+         .target(name: "PlatformWindowsAudioNative", linkerSettings: [.linkedLibrary("ole32", .when(platforms: [.windows]))]),
+         .target(name: "PlatformWindowsBlockCipherNative", linkerSettings: [.linkedLibrary("bcrypt", .when(platforms: [.windows]))]),
+         .target(name: "PlatformWindowsCodeSigningNative", linkerSettings: ["bcrypt", "crypt32", "version", "wintrust"].map { .linkedLibrary($0, .when(platforms: [.windows])) }),
+@@ -41,7 +40,6 @@ let package = Package(
+         .target(name: "PlatformWindows", dependencies: [
+             "PlatformServices",
+             .product(name: "TelegramRust", package: "TelegramRust"),
+-            .target(name: "CWinHTTP", condition: .when(platforms: [.windows])),
+             .target(name: "PlatformWindowsAudioNative", condition: .when(platforms: [.windows])),
+             .target(name: "PlatformWindowsBlockCipherNative", condition: .when(platforms: [.windows])),
+             .target(name: "PlatformWindowsCodeSigningNative", condition: .when(platforms: [.windows])),
+diff --git a/packages/PlatformServices/Sources/CWinHTTP/CWinHTTP.c b/packages/PlatformServices/Sources/CWinHTTP/CWinHTTP.c
+deleted file mode 100644
+index 20d5494123295f2211ce61d1536415c8cd4a24eb..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/CWinHTTP/CWinHTTP.c
++++ /dev/null
+@@ -1 +0,0 @@
+-#include "CWinHTTP.h"
+diff --git a/packages/PlatformServices/Sources/CWinHTTP/include/CWinHTTP.h b/packages/PlatformServices/Sources/CWinHTTP/include/CWinHTTP.h
+deleted file mode 100644
+index 94d9c60e8690c6a636e58fc17d1efaeaf4cd2291..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/CWinHTTP/include/CWinHTTP.h
++++ /dev/null
+@@ -1,9 +0,0 @@
+-#ifndef CWINHTTP_H
+-#define CWINHTTP_H
+-
+-#if defined(_WIN32)
+-#include <windows.h>
+-#include <winhttp.h>
+-#endif
+-
+-#endif
+diff --git a/packages/PlatformServices/Sources/PlatformServices/FoundationTimeZone.swift b/packages/PlatformServices/Sources/PlatformServices/FoundationTimeZone.swift
+index 9a7b710c5ecab97be5cb3f187963840aef774666..1a1316c2065646a2e84a97b305a4170207554cb8 100644
+--- a/packages/PlatformServices/Sources/PlatformServices/FoundationTimeZone.swift
++++ b/packages/PlatformServices/Sources/PlatformServices/FoundationTimeZone.swift
+@@ -13,10 +13,6 @@ public enum FoundationTimeZone {
+         #endif
+     }
+ 
+-    public static func usable(_ zone: TimeZone) -> TimeZone {
+-        replacements[zone.identifier].flatMap { TimeZone(identifier: $0) } ?? zone
+-    }
+-
+     public static let replacements: [String: String] = [
+         "Africa/Asmara": "Africa/Addis_Ababa",
+         "Africa/Ceuta": "Europe/Oslo",
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsRegion.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsRegion.swift
+deleted file mode 100644
+index 2c7237ca631aaa551c6d275598983d04259af2bf..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsRegion.swift
++++ /dev/null
+@@ -1,25 +0,0 @@
+-#if os(Windows)
+-import Dispatch
+-import Foundation
+-import PlatformServices
+-
+-public enum WindowsRegion {
+-    private static let settleTime = 0.25
+-    static let watch = WindowsRegistryWatch(#"Control Panel\International"#)
+-    private static let observation = watch?.follow(settled { SystemLanguage.refresh() })
+-
+-    static func settled(_ change: @escaping () -> Void) -> () -> Void {
+-        var last: DispatchWorkItem?
+-        return {
+-            last?.cancel()
+-            let item = DispatchWorkItem(block: change)
+-            last = item
+-            DispatchQueue.main.asyncAfter(deadline: .now() + settleTime, execute: item)
+-        }
+-    }
+-
+-    public static func start() {
+-        _ = observation
+-    }
+-}
+-#endif
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsRegistryWatch.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsRegistryWatch.swift
+deleted file mode 100644
+index 3f1a55872a7b7c3f2b46d1c54583df815c3b75b4..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsRegistryWatch.swift
++++ /dev/null
+@@ -1,31 +0,0 @@
+-#if os(Windows)
+-import Foundation
+-import PlatformServices
+-import WinSDK
+-
+-final class WindowsRegistryWatch: @unchecked Sendable {
+-    let key: HKEY?, changes, stop: HANDLE?
+-
+-    init?(_ path: String) {
+-        (key, changes, stop) = (WindowsRegistryReader(access: REGSAM(KEY_NOTIFY)).openKey(path), CreateEventW(nil, false, false, nil), CreateEventW(nil, true, false, nil))
+-        guard key != nil, changes != nil, stop != nil else { return nil }
+-    }
+-
+-    deinit {
+-        if let key { RegCloseKey(key) }
+-        for case let event? in [changes, stop] { CloseHandle(event) }
+-    }
+-
+-    func follow(_ changed: @escaping () -> Void) -> PlatformObservation {
+-        let thread = Thread { [self] in
+-            while RegNotifyChangeKeyValue(key, true, DWORD(REG_NOTIFY_CHANGE_LAST_SET), changes, true) == ERROR_SUCCESS {
+-                changed()
+-                guard WaitForMultipleObjects(2, [stop, changes], false, INFINITE) == WAIT_OBJECT_0 + 1 else { return }
+-            }
+-        }
+-        thread.name = "WindowsRegistryWatch"
+-        thread.start()
+-        return PlatformBlockObservation { [self] in SetEvent(stop) }
+-    }
+-}
+-#endif
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsSystemProxy.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsSystemProxy.swift
+index 4e1321924782d08ac5c0279bde747ce708d01dcd..c12a1e667666f4dd90e12cc87094f73ac7ffbd03 100644
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsSystemProxy.swift
++++ b/packages/PlatformServices/Sources/PlatformWindows/WindowsSystemProxy.swift
+@@ -2,10 +2,6 @@ import Dispatch
+ import Foundation
+ import PlatformServices
+ import TelegramRust
+-#if os(Windows)
+-import CWinHTTP
+-import WinSDK
+-#endif
+ 
+ public struct WindowsWinHTTPProxyResult: Equatable, Sendable {
+     public let proxy: String?
+@@ -20,21 +16,14 @@ public struct WindowsWinHTTPProxyResult: Equatable, Sendable {
+ public protocol WindowsSystemProxyHost: Sendable {
+     func currentUserProxyConfig() -> SystemProxySettings?
+     func autoProxy(for url: String, autoDetect: Bool, autoConfigURL: String?) -> WindowsWinHTTPProxyResult?
+-    func defaultProxyConfig() -> WindowsWinHTTPProxyResult?
+     func observeSettings(_ changed: @escaping () -> Void) -> PlatformObservation?
+ }
+ 
+ public extension WindowsSystemProxyHost {
+     func observeSettings(_ changed: @escaping () -> Void) -> PlatformObservation? { nil }
+-
+-    func defaultProxyConfig() -> WindowsWinHTTPProxyResult? {
+-        nil
+-    }
+ }
+ 
+ public final class WindowsSystemProxy: PlatformSystemProxy, Sendable {
+-    public static let system = WindowsSystemProxy(host: makeSystemHost())
+-
+     private let host: any WindowsSystemProxyHost
+     private let queue: DispatchQueue
+ 
+@@ -51,18 +40,7 @@ public final class WindowsSystemProxy: PlatformSystemProxy, Sendable {
+     }
+ 
+     public func currentSettings() -> SystemProxySettings {
+-        if let settings = host.currentUserProxyConfig() {
+-            return settings
+-        }
+-        if let fallback = host.defaultProxyConfig() {
+-            return SystemProxySettings(
+-                autoDetect: false,
+-                autoConfigURL: nil,
+-                proxy: fallback.proxy,
+-                proxyBypass: fallback.proxyBypass
+-            )
+-        }
+-        return SystemProxySettings()
++        host.currentUserProxyConfig() ?? SystemProxySettings()
+     }
+ 
+     public func observeSettings(_ changed: @escaping @Sendable () -> Void) -> PlatformObservation? {
+@@ -76,12 +54,7 @@ public final class WindowsSystemProxy: PlatformSystemProxy, Sendable {
+     }
+ 
+     public func resolve(for url: URL) -> SystemProxyResolution {
+-        guard let settings = host.currentUserProxyConfig() else {
+-            guard let fallback = host.defaultProxyConfig() else {
+-                return .direct
+-            }
+-            return Self.resolve(url: url, proxy: fallback.proxy, proxyBypass: fallback.proxyBypass)
+-        }
++        guard let settings = host.currentUserProxyConfig() else { return .direct }
+ 
+         let autoConfigURL = settings.autoConfigURL?.trimmedNonEmpty
+ 
+@@ -151,282 +124,4 @@ public final class WindowsSystemProxy: PlatformSystemProxy, Sendable {
+         default: return .unavailable
+         }
+     }
+-
+-    private static func makeSystemHost() -> any WindowsSystemProxyHost {
+-        #if os(Windows)
+-        WinHTTPSystemProxyHost()
+-        #else
+-        UnavailableWindowsSystemProxyHost()
+-        #endif
+-    }
+-}
+-
+-private struct UnavailableWindowsSystemProxyHost: WindowsSystemProxyHost {
+-    func currentUserProxyConfig() -> SystemProxySettings? { nil }
+-    func autoProxy(for url: String, autoDetect: Bool, autoConfigURL: String?) -> WindowsWinHTTPProxyResult? { nil }
+-    func defaultProxyConfig() -> WindowsWinHTTPProxyResult? { nil }
+-}
+-
+-#if os(Windows)
+-private struct WinHTTPSystemProxyHost: WindowsSystemProxyHost {
+-    private final class ProxyResolverWaiter: @unchecked Sendable {
+-        let semaphore = DispatchSemaphore(value: 0)
+-        var succeeded = false
+-    }
+-
+-    private final class ProxyResolverRegistry: @unchecked Sendable {
+-        static let shared = ProxyResolverRegistry()
+-
+-        private let lock = NSLock()
+-        private var nextID: UInt = 1
+-        private var waiters: [UInt: ProxyResolverWaiter] = [:]
+-
+-        func register(_ waiter: ProxyResolverWaiter) -> DWORD_PTR {
+-            lock.lock()
+-            defer { lock.unlock() }
+-            var id = nextID
+-            nextID &+= 1
+-            if nextID == 0 {
+-                nextID = 1
+-            }
+-            while waiters[id] != nil {
+-                id &+= 1
+-                if id == 0 {
+-                    id = 1
+-                }
+-            }
+-            waiters[id] = waiter
+-            return DWORD_PTR(id)
+-        }
+-
+-        func complete(id: DWORD_PTR, succeeded: Bool) {
+-            let waiter: ProxyResolverWaiter?
+-            lock.lock()
+-            waiter = waiters.removeValue(forKey: UInt(id))
+-            lock.unlock()
+-            guard let waiter else { return }
+-            waiter.succeeded = succeeded
+-            waiter.semaphore.signal()
+-        }
+-
+-        func remove(id: DWORD_PTR) {
+-            lock.lock()
+-            _ = waiters.removeValue(forKey: UInt(id))
+-            lock.unlock()
+-        }
+-    }
+-
+-    func observeSettings(_ changed: @escaping () -> Void) -> PlatformObservation? {
+-        WindowsRegistryWatch(#"Software\Microsoft\Windows\CurrentVersion\Internet Settings"#)?.follow(changed)
+-    }
+-
+-    func currentUserProxyConfig() -> SystemProxySettings? {
+-        var config = WINHTTP_CURRENT_USER_IE_PROXY_CONFIG()
+-        guard WinHttpGetIEProxyConfigForCurrentUser(&config) else { return nil }
+-        defer {
+-            if let ptr = config.lpszAutoConfigUrl { _ = GlobalFree(ptr) }
+-            if let ptr = config.lpszProxy { _ = GlobalFree(ptr) }
+-            if let ptr = config.lpszProxyBypass { _ = GlobalFree(ptr) }
+-        }
+-        return SystemProxySettings(
+-            autoDetect: config.fAutoDetect.boolValue,
+-            autoConfigURL: Self.decodeWideString(config.lpszAutoConfigUrl),
+-            proxy: Self.decodeWideString(config.lpszProxy),
+-            proxyBypass: Self.decodeWideString(config.lpszProxyBypass)
+-        )
+-    }
+-
+-    func autoProxy(
+-        for url: String,
+-        autoDetect: Bool,
+-        autoConfigURL: String?
+-    ) -> WindowsWinHTTPProxyResult? {
+-        guard let session = "Telegram".withCString(encodedAs: UTF16.self, { userAgent in
+-            WinHttpOpen(
+-                userAgent,
+-                DWORD(WINHTTP_ACCESS_TYPE_NO_PROXY),
+-                nil,
+-                nil,
+-                DWORD(WINHTTP_FLAG_ASYNC)
+-            )
+-        }) else {
+-            return nil
+-        }
+-        defer { _ = WinHttpCloseHandle(session) }
+-
+-        if let result = queryAutoProxy(
+-            session: session,
+-            url: url,
+-            autoDetect: autoDetect,
+-            autoConfigURL: autoConfigURL
+-        ) {
+-            return result
+-        }
+-
+-        if autoDetect, let autoConfigURL {
+-            return queryAutoProxy(
+-                session: session,
+-                url: url,
+-                autoDetect: false,
+-                autoConfigURL: autoConfigURL
+-            )
+-        }
+-        return nil
+-    }
+-
+-    func defaultProxyConfig() -> WindowsWinHTTPProxyResult? {
+-        var proxyInfo = WINHTTP_PROXY_INFO()
+-        guard WinHttpGetDefaultProxyConfiguration(&proxyInfo) else { return nil }
+-        defer {
+-            if let ptr = proxyInfo.lpszProxy { _ = GlobalFree(ptr) }
+-            if let ptr = proxyInfo.lpszProxyBypass { _ = GlobalFree(ptr) }
+-        }
+-        if proxyInfo.dwAccessType == DWORD(WINHTTP_ACCESS_TYPE_NO_PROXY) {
+-            return WindowsWinHTTPProxyResult(proxy: nil, proxyBypass: nil)
+-        }
+-        return WindowsWinHTTPProxyResult(
+-            proxy: Self.decodeWideString(proxyInfo.lpszProxy),
+-            proxyBypass: Self.decodeWideString(proxyInfo.lpszProxyBypass)
+-        )
+-    }
+-
+-    private func queryAutoProxy(
+-        session: HINTERNET,
+-        url: String,
+-        autoDetect: Bool,
+-        autoConfigURL: String?
+-    ) -> WindowsWinHTTPProxyResult? {
+-        guard autoDetect || autoConfigURL != nil else {
+-            return nil
+-        }
+-
+-        var resolver: HINTERNET?
+-        guard WinHttpCreateProxyResolver(session, &resolver) == DWORD(ERROR_SUCCESS),
+-              let resolver else {
+-            return nil
+-        }
+-        defer { _ = WinHttpCloseHandle(resolver) }
+-
+-        let callback: WINHTTP_STATUS_CALLBACK = { _, rawContext, status, _, _ in
+-            guard rawContext != 0 else {
+-                return
+-            }
+-            if status == DWORD(WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE) {
+-                ProxyResolverRegistry.shared.complete(id: rawContext, succeeded: true)
+-            } else if status == DWORD(WINHTTP_CALLBACK_STATUS_REQUEST_ERROR) {
+-                ProxyResolverRegistry.shared.complete(id: rawContext, succeeded: false)
+-            }
+-        }
+-
+-        _ = WinHttpSetStatusCallback(
+-            resolver,
+-            callback,
+-            DWORD(WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE) | DWORD(WINHTTP_CALLBACK_STATUS_REQUEST_ERROR),
+-            0
+-        )
+-        defer {
+-            _ = WinHttpSetStatusCallback(
+-                resolver,
+-                nil,
+-                DWORD(WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS),
+-                0
+-            )
+-        }
+-
+-        return url.withCString(encodedAs: UTF16.self) { urlPointer in
+-            let invoke: (UnsafePointer<WCHAR>?) -> WindowsWinHTTPProxyResult? = { pacPointer in
+-                var options = WINHTTP_AUTOPROXY_OPTIONS()
+-                var flags: DWORD = 0
+-                if autoDetect {
+-                    flags |= DWORD(WINHTTP_AUTOPROXY_AUTO_DETECT)
+-                    options.dwAutoDetectFlags = DWORD(
+-                        WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A
+-                    )
+-                }
+-                if let pacPointer {
+-                    flags |= DWORD(WINHTTP_AUTOPROXY_CONFIG_URL)
+-                    options.lpszAutoConfigUrl = pacPointer
+-                }
+-                options.dwFlags = flags
+-                options.fAutoLogonIfChallenged = false
+-
+-                let waiter = ProxyResolverWaiter()
+-                let contextID = ProxyResolverRegistry.shared.register(waiter)
+-                defer { ProxyResolverRegistry.shared.remove(id: contextID) }
+-
+-                let requestStatus = WinHttpGetProxyForUrlEx(
+-                    resolver,
+-                    urlPointer,
+-                    &options,
+-                    contextID
+-                )
+-
+-                if requestStatus == DWORD(ERROR_IO_PENDING) {
+-                    let waitResult = waiter.semaphore.wait(timeout: .now() + .seconds(30))
+-                    guard waitResult == .success, waiter.succeeded else {
+-                        return nil
+-                    }
+-                } else if requestStatus != DWORD(ERROR_SUCCESS) {
+-                    return nil
+-                }
+-
+-                var proxyResult = WINHTTP_PROXY_RESULT()
+-                guard WinHttpGetProxyResult(resolver, &proxyResult) == DWORD(ERROR_SUCCESS) else {
+-                    return nil
+-                }
+-                defer { WinHttpFreeProxyResult(&proxyResult) }
+-
+-                return Self.formatProxyResult(proxyResult)
+-            }
+-
+-            if let autoConfigURL {
+-                return autoConfigURL.withCString(encodedAs: UTF16.self) { pacPointer in
+-                    invoke(pacPointer)
+-                }
+-            }
+-            return invoke(nil)
+-        }
+-    }
+-
+-    private static func formatProxyResult(_ proxyResult: WINHTTP_PROXY_RESULT) -> WindowsWinHTTPProxyResult? {
+-        guard proxyResult.cEntries > 0, let entriesPointer = proxyResult.pEntries else {
+-            return nil
+-        }
+-
+-        let count = Int(proxyResult.cEntries)
+-        var formattedEntries: [String] = []
+-        formattedEntries.reserveCapacity(count)
+-
+-        for index in 0..<count {
+-            let entry = entriesPointer[index]
+-            if entry.fBypass.boolValue || !entry.fProxy.boolValue {
+-                formattedEntries.append("DIRECT")
+-                continue
+-            }
+-
+-            guard let rawHost = decodeWideString(entry.pwszProxy), entry.ProxyPort > 0 else {
+-                formattedEntries.append("PROXY")
+-                continue
+-            }
+-
+-            let endpoint = "\(IPAddressText.bracketed(rawHost)):\(entry.ProxyPort)"
+-            switch entry.ProxyScheme {
+-            case INTERNET_SCHEME(INTERNET_SCHEME_SOCKS): formattedEntries.append("SOCKS \(endpoint)")
+-            case INTERNET_SCHEME(INTERNET_SCHEME_HTTPS): formattedEntries.append("HTTPS \(endpoint)")
+-            default: formattedEntries.append("PROXY \(endpoint)")
+-            }
+-        }
+-
+-        return WindowsWinHTTPProxyResult(
+-            proxy: formattedEntries.joined(separator: "; "),
+-            proxyBypass: nil
+-        )
+-    }
+-
+-    private static func decodeWideString(_ pointer: LPWSTR?) -> String? {
+-        guard let pointer else { return nil }
+-        let string = String(decodingCString: pointer, as: UTF16.self)
+-        return string.isEmpty ? nil : string
+-    }
+ }
+-#endif
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsTimeZone.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsTimeZone.swift
+deleted file mode 100644
+index 6e020dd7c9e07045a74170dda9c69993680c2fdf..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsTimeZone.swift
++++ /dev/null
+@@ -1,120 +0,0 @@
+-import Dispatch
+-import Foundation
+-import PlatformServices
+-#if os(Windows)
+-import _FoundationICU
+-import CRT
+-import WinSDK
+-#endif
+-
+-public protocol WindowsTimeZoneSource: AnyObject {
+-    var identifier: String? { get }
+-    var secondsFromGMT: Int? { get }
+-    var ignoresDaylightTime: Bool { get }
+-    func waitForChange() -> Bool
+-}
+-
+-public final class WindowsTimeZone {
+-    private let source: WindowsTimeZoneSource
+-    private let current: () -> TimeZone
+-    private let apply: (TimeZone) -> Void
+-    private let changed: () -> Void
+-
+-    public init(source: WindowsTimeZoneSource, current: @escaping () -> TimeZone, apply: @escaping (TimeZone) -> Void, changed: @escaping () -> Void) {
+-        self.source = source
+-        self.current = current
+-        self.apply = apply
+-        self.changed = changed
+-    }
+-
+-    public static func zone(identifier: String?, secondsFromGMT: Int?, ignoresDaylightTime: Bool, at date: Date = Date()) -> TimeZone? {
+-        let named = identifier.flatMap { TimeZone(identifier: FoundationTimeZone.usableIdentifier($0)) }
+-        if let named, !ignoresDaylightTime, secondsFromGMT == nil || named.secondsFromGMT(for: date) == secondsFromGMT { return named }
+-        return secondsFromGMT.flatMap { TimeZone(secondsFromGMT: $0) } ?? named
+-    }
+-
+-    @discardableResult public func refresh() -> Bool {
+-        guard let zone = Self.zone(identifier: source.identifier, secondsFromGMT: source.secondsFromGMT, ignoresDaylightTime: source.ignoresDaylightTime),
+-              zone.identifier != current().identifier else { return false }
+-        apply(zone)
+-        return true
+-    }
+-
+-    public func follow() {
+-        while source.waitForChange() {
+-            if refresh() { changed() }
+-        }
+-    }
+-}
+-
+-#if os(Windows)
+-public extension WindowsTimeZone {
+-    private static let system: WindowsTimeZone? = {
+-        guard ProcessInfo.processInfo.environment["TZ"] == nil else { return nil }
+-        let zone = WindowsTimeZone(source: SystemWindowsTimeZoneSource(), current: { TimeZone.current }, apply: SystemWindowsTimeZoneSource.apply) {
+-            DispatchQueue.main.async { NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil) }
+-        }
+-        zone.refresh()
+-        let thread = Thread { zone.follow() }
+-        thread.name = "WindowsTimeZone"
+-        thread.start()
+-        return zone
+-    }()
+-
+-    static func start() { _ = system }
+-
+-    static func identifier(of name: [UInt16]) -> String? {
+-        #if compiler(>=6.3)
+-        let ucal_getTimeZoneIDForWindowsID = swift_ucal_getTimeZoneIDForWindowsID
+-        #endif
+-        var units = [UInt16](repeating: 0, count: 128), status = U_ZERO_ERROR
+-        let count = ucal_getTimeZoneIDForWindowsID(name, -1, nil, &units, Int32(units.count), &status)
+-        return status == U_ZERO_ERROR && count > 0 ? String(decoding: units.prefix(Int(count)), as: UTF16.self) : nil
+-    }
+-
+-    @discardableResult static func repairCurrent() -> Bool {
+-        let current = TimeZone.current, usable = FoundationTimeZone.usable(current)
+-        SystemWindowsTimeZoneSource.apply(current.identifier == "GMT" ? NSTimeZone.default : usable)
+-        return usable.identifier != current.identifier
+-    }
+-}
+-
+-private final class SystemWindowsTimeZoneSource: WindowsTimeZoneSource {
+-    private static let path = #"SYSTEM\CurrentControlSet\Control\TimeZoneInformation"#
+-    private static let variable = Array("TZ".utf16) + [0]
+-    private let registry = WindowsRegistryReader(root: HKEY_LOCAL_MACHINE, access: REGSAM(KEY_QUERY_VALUE | KEY_NOTIFY))
+-    private let key: HKEY?
+-
+-    init() { key = registry.openKey(Self.path) }
+-
+-    deinit {
+-        if let key { RegCloseKey(key) }
+-    }
+-
+-    static func apply(_ zone: TimeZone) {
+-        let isGiven = GetEnvironmentVariableW(variable, nil, 0) > 0
+-        _tzset()
+-        SetEnvironmentVariableW(variable, Array(zone.identifier.utf16) + [0])
+-        NSTimeZone.resetSystemTimeZone()
+-        NSTimeZone.default = .current
+-        _ = TimeZone.current
+-        if !isGiven { SetEnvironmentVariableW(variable, nil) }
+-    }
+-
+-    var identifier: String? { registry.string("TimeZoneKeyName", at: Self.path).flatMap { WindowsTimeZone.identifier(of: Array($0.utf16) + [0]) } }
+-    var ignoresDaylightTime: Bool { (registry.number("DynamicDaylightTimeDisabled", at: Self.path) ?? 0) != 0 }
+-
+-    var secondsFromGMT: Int? {
+-        var information = TIME_ZONE_INFORMATION()
+-        let state = GetTimeZoneInformation(&information)
+-        guard state != TIME_ZONE_ID_INVALID else { return nil }
+-        let season = state == DWORD(TIME_ZONE_ID_DAYLIGHT) ? information.DaylightBias : state == DWORD(TIME_ZONE_ID_STANDARD) ? information.StandardBias : 0
+-        return -60 * Int(information.Bias + season)
+-    }
+-
+-    func waitForChange() -> Bool {
+-        guard let key else { return false }
+-        return RegNotifyChangeKeyValue(key, false, DWORD(REG_NOTIFY_CHANGE_LAST_SET), nil, false) == ERROR_SUCCESS
+-    }
+-}
+-#endif
+diff --git a/packages/PlatformServices/Tests/PlatformServicesTests/FoundationTimeZoneTests.swift b/packages/PlatformServices/Tests/PlatformServicesTests/FoundationTimeZoneTests.swift
+index 5d1e2e3ebab5808ccd1bb86f1ec80d478e085049..54059b3821ae6b45254a44520e8bcdd989dc9522 100644
+--- a/packages/PlatformServices/Tests/PlatformServicesTests/FoundationTimeZoneTests.swift
++++ b/packages/PlatformServices/Tests/PlatformServicesTests/FoundationTimeZoneTests.swift
+@@ -32,13 +32,6 @@ final class FoundationTimeZoneTests: XCTestCase {
+         #endif
+     }
+ 
+-    func testUsableTimeZoneKeepsAGoodZone() throws {
+-        let berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+-        XCTAssertEqual(FoundationTimeZone.usable(berlin).identifier, "Europe/Berlin")
+-        let utc = try XCTUnwrap(TimeZone(identifier: "Etc/UTC"))
+-        XCTAssertEqual(FoundationTimeZone.usable(utc).secondsFromGMT(), 0)
+-    }
+-
+     func testOnlyWindowsReplacesAName() {
+         #if os(Windows)
+         XCTAssertEqual(FoundationTimeZone.zone(identifier: "Asia/Kolkata")?.identifier, "Asia/Calcutta")
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSystemProxyChangesTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSystemProxyChangesTests.swift
+index 5bc1fd104ae85730acb5e5b3ce03ddee0a525b2f..24f5e112ae5b7e5dc601a06c018c785c57c386b9 100644
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSystemProxyChangesTests.swift
++++ b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSystemProxyChangesTests.swift
+@@ -1,11 +1,8 @@
+ import CallSoundFixtures
+ import Foundation
+ import PlatformServices
+-@testable import PlatformWindows
++import PlatformWindows
+ import XCTest
+-#if os(Windows)
+-import WinSDK
+-#endif
+ 
+ private extension Shared where Value == Int {
+     func add() { change { $0 += 1 } }
+@@ -50,62 +47,4 @@ final class WindowsSystemProxyChangesTests: XCTestCase {
+         XCTAssertTrue(reports.reaches(1, within: 0))
+         observation.cancel()
+     }
+-
+-    #if os(Windows)
+-    private func write(_ value: String, at path: String) {
+-        let units = Array(value.utf16) + [0]
+-        XCTAssertEqual(RegSetKeyValueW(HKEY_CURRENT_USER, Array(path.utf16) + [0], Array("Value".utf16) + [0], DWORD(REG_SZ), units, DWORD(units.count * 2)), ERROR_SUCCESS)
+-    }
+-
+-    func testTheRegistryReportsAKeyAndTheKeysInsideUntilItIsCancelled() throws {
+-        let path = #"Software\TelegramRegistryWatchTests-"# + UUID().uuidString, notices = Shared(0)
+-        write("first", at: path)
+-        defer { RegDeleteTreeW(HKEY_CURRENT_USER, Array(path.utf16) + [0]) }
+-        let observation = try XCTUnwrap(WindowsRegistryWatch(path)).follow { notices.add() }
+-        XCTAssertTrue(notices.reaches(1, within: 10))
+-        write("second", at: path)
+-        XCTAssertTrue(notices.reaches(2, within: 10))
+-        write("inside", at: path + #"\Connections"#)
+-        XCTAssertTrue(notices.reaches(3, within: 10))
+-        Thread.sleep(forTimeInterval: 0.2)
+-        observation.cancel()
+-        Thread.sleep(forTimeInterval: 0.2)
+-        let late = Shared(0)
+-        let other = try XCTUnwrap(WindowsRegistryWatch(path)).follow { late.add() }
+-        XCTAssertTrue(late.reaches(1, within: 10))
+-        write("third", at: path)
+-        XCTAssertTrue(late.reaches(2, within: 10))
+-        XCTAssertFalse(notices.reaches(6, within: 0.2))
+-        other.cancel()
+-    }
+-
+-    func testAMissingKeyIsNotFollowed() {
+-        XCTAssertNil(WindowsRegistryWatch(#"Software\TelegramRegistryWatchTests-missing"#))
+-    }
+-
+-    func testTheWatchEndsWithItsObservation() throws {
+-        weak var watch: WindowsRegistryWatch?
+-        let notices = Shared(0)
+-        var observation: PlatformObservation?
+-        try {
+-            let made = try XCTUnwrap(WindowsRegistryWatch("Software"))
+-            watch = made
+-            observation = made.follow { notices.add() }
+-        }()
+-        XCTAssertTrue(notices.reaches(1, within: 10))
+-        XCTAssertNotNil(watch)
+-        observation?.cancel()
+-        observation = nil
+-        let limit = Date(timeIntervalSinceNow: 10)
+-        while watch != nil, Date() < limit { Thread.sleep(forTimeInterval: 0.01) }
+-        XCTAssertNil(watch)
+-    }
+-
+-    func testTheSettingsOfThisUserAreFollowedAndReportNothingByThemselves() throws {
+-        let reports = Shared(0)
+-        let observation = try XCTUnwrap(WindowsSystemProxy.system.observeSettings { reports.add() })
+-        XCTAssertFalse(reports.reaches(1, within: 1))
+-        observation.cancel()
+-    }
+-    #endif
+ }
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSystemProxyTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSystemProxyTests.swift
+index 99321c10f476e7d3f8bc58385c87915d02bf5afc..6780ac764c72af00cbbe42930aa06c694c2ab8d8 100644
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSystemProxyTests.swift
++++ b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSystemProxyTests.swift
+@@ -14,17 +14,14 @@ private final class FakeWindowsSystemProxyHost: WindowsSystemProxyHost, @uncheck
+ 
+     private let lock = NSLock()
+     private var _currentUserConfig: SystemProxySettings?
+-    private var _defaultConfig: WindowsWinHTTPProxyResult?
+     private var _autoProxyHandler: (@Sendable (String, Bool, String?) -> WindowsWinHTTPProxyResult?)?
+     private var _autoProxyCalls: [AutoProxyCall] = []
+ 
+     init(
+         currentUserConfig: SystemProxySettings? = nil,
+-        defaultConfig: WindowsWinHTTPProxyResult? = nil,
+         autoProxy: (@Sendable (String, Bool, String?) -> WindowsWinHTTPProxyResult?)? = nil
+     ) {
+         _currentUserConfig = currentUserConfig
+-        _defaultConfig = defaultConfig
+         _autoProxyHandler = autoProxy
+     }
+ 
+@@ -53,12 +50,6 @@ private final class FakeWindowsSystemProxyHost: WindowsSystemProxyHost, @uncheck
+         lock.unlock()
+         return handler?(url, autoDetect, autoConfigURL)
+     }
+-
+-    func defaultProxyConfig() -> WindowsWinHTTPProxyResult? {
+-        lock.lock()
+-        defer { lock.unlock() }
+-        return _defaultConfig
+-    }
+ }
+ 
+ final class WindowsSystemProxyTests: XCTestCase {
+@@ -226,28 +217,6 @@ final class WindowsSystemProxyTests: XCTestCase {
+         XCTAssertEqual(WindowsSystemProxy(host: host).resolve(for: telegramURL), loopback)
+     }
+ 
+-    func testFallsBackToDefaultWinHTTPConfigWhenCurrentUserConfigUnavailable() {
+-        let host = FakeWindowsSystemProxyHost(
+-            currentUserConfig: nil,
+-            defaultConfig: WindowsWinHTTPProxyResult(
+-                proxy: "socks=127.0.0.1:1080",
+-                proxyBypass: "localhost;<local>"
+-            )
+-        )
+-        let proxy = WindowsSystemProxy(host: host)
+-
+-        XCTAssertEqual(proxy.resolve(for: telegramURL), loopback)
+-        XCTAssertEqual(
+-            proxy.currentSettings(),
+-            SystemProxySettings(
+-                autoDetect: false,
+-                autoConfigURL: nil,
+-                proxy: "socks=127.0.0.1:1080",
+-                proxyBypass: "localhost;<local>"
+-            )
+-        )
+-    }
+-
+     func testBypassRulesLocalWildcardAndIPv6() {
+         let host = FakeWindowsSystemProxyHost(
+             currentUserConfig: SystemProxySettings(
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsTimeZoneTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsTimeZoneTests.swift
+deleted file mode 100644
+index 70206d1677d5de701bdf17fdc07564bd06b7ce5c..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsTimeZoneTests.swift
++++ /dev/null
+@@ -1,130 +0,0 @@
+-import Foundation
+-import PlatformServices
+-@testable import PlatformWindows
+-import XCTest
+-#if os(Windows)
+-import CRT
+-import WinSDK
+-#endif
+-
+-private final class FakeTimeZoneSource: WindowsTimeZoneSource {
+-    var identifier: String?, secondsFromGMT: Int?
+-    var ignoresDaylightTime = false
+-    var changes: [(FakeTimeZoneSource) -> Void] = []
+-
+-    init(_ name: String?, _ offset: Int?) { (identifier, secondsFromGMT) = (name, offset) }
+-
+-    func waitForChange() -> Bool {
+-        guard !changes.isEmpty else { return false }
+-        changes.removeFirst()(self)
+-        return true
+-    }
+-}
+-
+-final class WindowsTimeZoneTests: XCTestCase {
+-    func testNoZoneOfWindowsHasANameThatStopsAFormatter() throws {
+-        #if os(Windows)
+-        for identifier in names.compactMap(WindowsTimeZone.identifier) {
+-            let zone = try XCTUnwrap(WindowsTimeZone.zone(identifier: identifier, secondsFromGMT: nil, ignoresDaylightTime: false), identifier)
+-            XCTAssertNil(FoundationTimeZone.replacements[zone.identifier], identifier)
+-            XCTAssertEqual(zone.identifier, FoundationTimeZone.usableIdentifier(identifier))
+-        }
+-        #endif
+-        XCTAssertEqual(WindowsTimeZone.zone(identifier: "Etc/UTC", secondsFromGMT: 0, ignoresDaylightTime: false)?.identifier, "GMT")
+-        XCTAssertEqual(WindowsTimeZone.zone(identifier: "Asia/Kolkata", secondsFromGMT: 19_800, ignoresDaylightTime: false)?.identifier, "Asia/Calcutta")
+-    }
+-
+-    #if os(Windows)
+-    private var names: [[UInt16]] {
+-        var zone = DYNAMIC_TIME_ZONE_INFORMATION(), names: [[UInt16]] = []
+-        while EnumDynamicTimeZoneInformation(DWORD(names.count), &zone) == ERROR_SUCCESS {
+-            names.append(Mirror(reflecting: zone.TimeZoneKeyName).children.compactMap { $0.value as? UInt16 })
+-        }
+-        return names
+-    }
+-
+-    func testTheZonesOfWindowsHaveKnownNames() {
+-        for (name, identifier) in [("W. Europe Standard Time", "Europe/Berlin"), ("Eastern Standard Time", "America/New_York"), ("Russian Standard Time", "Europe/Moscow"), ("UTC", "Etc/UTC"), ("RTZ 2 (зима)", nil)] {
+-            XCTAssertEqual(WindowsTimeZone.identifier(of: Array(name.utf16) + [0]), identifier, name)
+-        }
+-        XCTAssertGreaterThan(names.compactMap(WindowsTimeZone.identifier).filter { TimeZone(identifier: $0) != nil }.count, 100)
+-    }
+-
+-    func testSeveralValuesOfTheRegionInARowAreOneChange() {
+-        var changes = 0
+-        let report = WindowsRegion.settled { changes += 1 }
+-        for _ in 0 ..< 10 { report() }
+-        let end = Date(timeIntervalSinceNow: 10)
+-        while changes == 0, Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+-        XCTAssertEqual(changes, 1)
+-    }
+-
+-    func testTheZoneThatTheHostTookFromTheSystemIsRepaired() throws {
+-        let before = TimeZone.current.identifier, shown = NSTimeZone.default, instant = Date(timeIntervalSince1970: 1_800_000_000)
+-        func use(_ name: String) {
+-            _ = _putenv_s("TZ", name)
+-            NSTimeZone.resetSystemTimeZone()
+-            _ = TimeZone.current
+-            _ = _putenv_s("TZ", "")
+-        }
+-        defer { NSTimeZone.default = shown; use(before) }
+-        for (name, usable, clock, repaired) in [("Etc/UTC", "GMT", "08:00", true), ("Asia/Kolkata", "Asia/Calcutta", "13:30", true),
+-                                              ("GMT", "Asia/Calcutta", "13:30", false), ("Europe/Berlin", "Europe/Berlin", "09:00", false)] {
+-            use(name)
+-            XCTAssertEqual(TimeZone.current.identifier, name)
+-            XCTAssertEqual(WindowsTimeZone.repairCurrent(), repaired)
+-            XCTAssertFalse(WindowsTimeZone.repairCurrent())
+-            XCTAssertEqual([TimeZone.current.identifier, NSTimeZone.default.identifier], [usable, usable])
+-            let formatter = DateFormatter()
+-            formatter.locale = Locale(identifier: "en_US_POSIX")
+-            formatter.dateFormat = "HH:mm"
+-            XCTAssertEqual(formatter.string(from: instant), clock)
+-            formatter.timeStyle = .short
+-            formatter.timeZone = NSTimeZone.local
+-            XCTAssertFalse(formatter.string(from: instant).isEmpty)
+-        }
+-    }
+-    #endif
+-
+-    func testNamesKeepTheirDaylightRules() throws {
+-        let winter = Date(timeIntervalSince1970: 1_768_478_400), summer = Date(timeIntervalSince1970: 1_784_116_800)
+-        let berlin = try XCTUnwrap(WindowsTimeZone.zone(identifier: "Europe/Berlin", secondsFromGMT: 3600, ignoresDaylightTime: false, at: winter))
+-        XCTAssertEqual(berlin.secondsFromGMT(for: winter), 3600)
+-        XCTAssertEqual(berlin.secondsFromGMT(for: summer), 7200)
+-        XCTAssertEqual(WindowsTimeZone.zone(identifier: "Europe/Moscow", secondsFromGMT: nil, ignoresDaylightTime: false)?.identifier, "Europe/Moscow")
+-    }
+-
+-    func testUnknownNamesAndZonesWithoutDaylightTimeUseTheOffsetOfWindows() {
+-        XCTAssertEqual(WindowsTimeZone.zone(identifier: "A/New_Zone", secondsFromGMT: 20_700, ignoresDaylightTime: false)?.secondsFromGMT(), 20_700)
+-        XCTAssertEqual(WindowsTimeZone.zone(identifier: nil, secondsFromGMT: 10_800, ignoresDaylightTime: false)?.secondsFromGMT(), 10_800)
+-        let fixed = WindowsTimeZone.zone(identifier: "Europe/Berlin", secondsFromGMT: 3600, ignoresDaylightTime: true)
+-        XCTAssertEqual(fixed?.secondsFromGMT(for: Date(timeIntervalSince1970: 1_784_116_800)), 3600)
+-        XCTAssertEqual(WindowsTimeZone.zone(identifier: "Europe/Moscow", secondsFromGMT: 14_400, ignoresDaylightTime: false)?.secondsFromGMT(), 14_400)
+-        XCTAssertNil(WindowsTimeZone.zone(identifier: nil, secondsFromGMT: nil, ignoresDaylightTime: false))
+-    }
+-
+-    func testOnlyARealChangeIsReported() {
+-        let source = FakeTimeZoneSource("Europe/Moscow", 10_800)
+-        var zone = TimeZone(identifier: "GMT")!, reports = 0
+-        let subject = WindowsTimeZone(source: source, current: { zone }, apply: { zone = $0 }, changed: { reports += 1 })
+-        XCTAssertTrue(subject.refresh())
+-        XCTAssertEqual(zone.identifier, "Europe/Moscow")
+-        source.changes = [{ _ in }, { ($0.identifier, $0.secondsFromGMT) = ("Asia/Tokyo", 32_400) }, { _ in }]
+-        subject.follow()
+-        XCTAssertEqual(zone.identifier, "Asia/Tokyo")
+-        XCTAssertEqual(reports, 1)
+-    }
+-
+-    #if os(Windows)
+-    func testFoundationShowsTheClockOfWindows() throws {
+-        try XCTSkipIf(ProcessInfo.processInfo.environment["TZ"] != nil)
+-        WindowsTimeZone.start()
+-        var stamp = time_t(Date().timeIntervalSince1970), local = tm()
+-        XCTAssertEqual(localtime_s(&local, &stamp), 0)
+-        let parts = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(stamp)))
+-        XCTAssertEqual([parts.hour, parts.minute], [Int(local.tm_hour), Int(local.tm_min)])
+-        XCTAssertNil(ProcessInfo.processInfo.environment["TZ"])
+-    }
+-    #endif
+-}
+diff --git a/packages/TelegramHost/Sources/TelegramDesktop/main.swift b/packages/TelegramHost/Sources/TelegramDesktop/main.swift
+index b073de8c9c1243e0d0b13f7101fede21a1369e74..973daea3acafa852b7fedf9b420e6b43444903e4 100644
+--- a/packages/TelegramHost/Sources/TelegramDesktop/main.swift
++++ b/packages/TelegramHost/Sources/TelegramDesktop/main.swift
+@@ -107,9 +107,7 @@ do {
+     }
+     #endif
+     let program = try LoomHostProgram(TelegramStart.windowArguments(arguments, keptIn: folder), size: TelegramStart.size, identity: HostIdentity(id: StartIdentity.id, name: StartIdentity.name, program: Bundle.main.executablePath ?? CommandLine.arguments[0], earlierID: StartIdentity.earlierID, icon: Bundle.main.path(forResource: "Logo_64", ofType: "png")))
+-    #if os(Windows)
+-    WindowsTimeZone.repairCurrent()
+-    #elseif os(Linux)
++    #if os(Linux)
+     LinuxPlatform.makeSharePreview = StartFilms.shareSurface
+     LinuxPlatform.install(searchProvider: (busName: StartSearch.busName, objectPath: StartSearch.objectPath))
+     LoomHostProgram.filmEncoders = StartServices.filmEncoders()
+diff --git a/packages/WindowsServices/Sources/WindowsServices/WindowsServices.swift b/packages/WindowsServices/Sources/WindowsServices/WindowsServices.swift
+index 49c814d31bc8c97e5951085d1f0ac4af7a56cb93..e45244cb2673cd9aa0e04a49d3686e4c22ba688d 100644
+--- a/packages/WindowsServices/Sources/WindowsServices/WindowsServices.swift
++++ b/packages/WindowsServices/Sources/WindowsServices/WindowsServices.swift
+@@ -9,29 +9,25 @@ public enum WindowsServices {
+         public var input: PlatformInput?
+         public var films: PlatformFilms?
+         public var audio: PlatformAudio?
+-        public var systemProxy: PlatformSystemProxy?
+         public var codeSigning: PlatformCodeSigning?
+ 
+-        public init(input: PlatformInput? = nil, films: PlatformFilms? = nil, audio: PlatformAudio? = nil, systemProxy: PlatformSystemProxy? = nil, codeSigning: PlatformCodeSigning? = nil) {
+-            (self.input, self.films, self.audio, self.systemProxy, self.codeSigning) = (input, films, audio, systemProxy, codeSigning)
++        public init(input: PlatformInput? = nil, films: PlatformFilms? = nil, audio: PlatformAudio? = nil, codeSigning: PlatformCodeSigning? = nil) {
++            (self.input, self.films, self.audio, self.codeSigning) = (input, films, audio, codeSigning)
+         }
+     }
+ 
+     private static var installed: PlatformServicing?
+ 
+     public static func base(isolatedHelpers: IsolatedBackend, options: Options = Options()) -> PlatformServicing {
+-        Platform.headless(isolatedHelpers: isolatedHelpers, input: options.input, fonts: WindowsFonts(), audio: options.audio, codeSigning: options.codeSigning, films: options.films, systemProxy: options.systemProxy)
++        Platform.headless(isolatedHelpers: isolatedHelpers, input: options.input, fonts: WindowsFonts(), audio: options.audio, codeSigning: options.codeSigning, films: options.films)
+     }
+ 
+     @discardableResult
+     public static func install(directory: URL? = nil, options: Options = Options()) -> Bool {
+         guard Platform.isHeadless, Platform.current !== installed else { return false }
+         WindowsStartImages.prefetch()
+-        WindowsTimeZone.start()
+-        WindowsRegion.start()
+         ProcessIsolatedBackend.install(directory: directory) { base(isolatedHelpers: $0, options: options) }
+         Platform.installAudio(options.audio ?? WindowsAudio())
+-        Platform.installSystemProxy(options.systemProxy ?? WindowsSystemProxy.system)
+         Platform.installCodeSigning(options.codeSigning ?? WindowsCodeSigning())
+         installed = Platform.current
+         return true
+diff --git a/packages/WindowsServices/Tests/WindowsServicesTests/WindowsServicesTests.swift b/packages/WindowsServices/Tests/WindowsServicesTests/WindowsServicesTests.swift
+index 88048bd998a84ce051d96466bdc60ba0afc28c95..778be13141e841d68d8482949f2ffbf7cc315bb4 100644
+--- a/packages/WindowsServices/Tests/WindowsServicesTests/WindowsServicesTests.swift
++++ b/packages/WindowsServices/Tests/WindowsServicesTests/WindowsServicesTests.swift
+@@ -1,37 +1,24 @@
+ import Foundation
+ import IsolatedProcess
+ import PlatformServices
+-@testable import PlatformWindows
++import PlatformWindows
+ import WindowsServices
+ import XCTest
+ #if os(Windows)
+ import PlatformTestSupport
+-import CRT
+-import WinSDK
+ 
+ final class WindowsServicesTests: XCTestCase {
+-    private static let namesTheZone = ProcessInfo.processInfo.environment["TZ"] != nil
+     private var previous: PlatformServicing?
+ 
+-    override class func setUp() {
+-        guard !namesTheZone else { return }
+-        _putenv_s("TZ", TimeZone.current.secondsFromGMT() == 32400 ? "America/Phoenix" : "Asia/Tokyo")
+-        NSTimeZone.resetSystemTimeZone()
+-        _ = TimeZone.current
+-        _putenv_s("TZ", "")
+-    }
+-
+     override func setUp() {
+         previous = Platform.current
+         Platform.installAudio(nil)
+-        Platform.installSystemProxy(nil)
+         Platform.installCodeSigning(nil)
+         Platform.install(Platform.headless())
+     }
+ 
+     override func tearDown() {
+         Platform.installAudio(nil)
+-        Platform.installSystemProxy(nil)
+         Platform.installCodeSigning(nil)
+         previous.map(Platform.install)
+     }
+@@ -55,28 +42,6 @@ final class WindowsServicesTests: XCTestCase {
+         XCTAssertTrue(Platform.current === other)
+     }
+ 
+-    func testInstallGivesFoundationTheClockOfWindows() throws {
+-        try XCTSkipIf(Self.namesTheZone, "TZ names the zone")
+-        WindowsServices.install()
+-        var stamp = time_t(Date().timeIntervalSince1970), local = tm()
+-        XCTAssertEqual(localtime_s(&local, &stamp), 0)
+-        let parts = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(stamp)))
+-        XCTAssertEqual([parts.hour, parts.minute], [Int(local.tm_hour), Int(local.tm_min)])
+-    }
+-
+-    func testInstallFollowsTheRegionOfWindows() {
+-        let language = SystemLanguage.current, other = SystemLanguage(preferred: language.languages, formats: "en-AQ", hours: "h12")
+-        defer { SystemLanguage.refresh() }
+-        WindowsServices.install()
+-        for _ in 0 ..< 2 {
+-            SystemLanguage.refresh(other)
+-            SetEvent(WindowsRegion.watch?.changes)
+-            let end = Date(timeIntervalSinceNow: 10)
+-            while SystemLanguage.current != language, Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+-            XCTAssertEqual(SystemLanguage.current, language)
+-        }
+-    }
+-
+     func testTheWindowHostBuildsOnTheInstalledServices() {
+         let input = Platform.headless().input
+         WindowsServices.install(options: WindowsServices.Options(input: input))
+@@ -167,38 +132,6 @@ final class WindowsServicesTests: XCTestCase {
+         output.close()
+     }
+ 
+-    func testInstallWiresWindowsSystemProxyAndSurvivesWindowHost() {
+-        XCTAssertTrue(Platform.current.systemProxy is NoopSystemProxy)
+-        XCTAssertTrue(WindowsServices.install())
+-        XCTAssertTrue(Platform.current.systemProxy is WindowsSystemProxy)
+-        XCTAssertTrue((Platform.current.systemProxy as AnyObject) === WindowsSystemProxy.system)
+-
+-        Platform.install(WindowHost(Platform.current))
+-        XCTAssertTrue((Platform.current.systemProxy as AnyObject) === WindowsSystemProxy.system)
+-
+-        _ = Platform.current.systemProxy.currentSettings()
+-    }
+-
+-    func testInstallUsesCustomSystemProxyAndDoesNotOverwriteWhenAlreadyInstalled() {
+-        final class FakeHost: WindowsSystemProxyHost, @unchecked Sendable {
+-            func currentUserProxyConfig() -> SystemProxySettings? {
+-                SystemProxySettings(proxy: "socks=127.0.0.1:1080")
+-            }
+-            func autoProxy(for url: String, autoDetect: Bool, autoConfigURL: String?) -> WindowsWinHTTPProxyResult? {
+-                nil
+-            }
+-        }
+-
+-        let custom = WindowsSystemProxy(host: FakeHost())
+-        XCTAssertTrue(WindowsServices.install(options: WindowsServices.Options(systemProxy: custom)))
+-        XCTAssertTrue((Platform.current.systemProxy as AnyObject) === custom)
+-        XCTAssertEqual(Platform.current.systemProxy.currentSettings().proxy, "socks=127.0.0.1:1080")
+-
+-        let replacement = WindowsSystemProxy(host: FakeHost())
+-        XCTAssertFalse(WindowsServices.install(options: WindowsServices.Options(systemProxy: replacement)))
+-        XCTAssertTrue((Platform.current.systemProxy as AnyObject) === custom)
+-    }
+-
+     func testInstallWiresWindowsCodeSigningAndKeepsItUnderWindowHost() {
+         XCTAssertTrue(Platform.current.codeSigning is UnsignedCode)
+         XCTAssertTrue(WindowsServices.install())
+diff --git a/tools/lint-deps.allow.json b/tools/lint-deps.allow.json
+index d158c42d4742b51a045c53ec318574be558d72d1..52220acfe8f104030288f5e41c4f061741182ed1 100644
+--- a/tools/lint-deps.allow.json
++++ b/tools/lint-deps.allow.json
+@@ -487,7 +487,6 @@
+   "PlatformServices -> PlatformWindowsPathsNative": "PlatformFiles.swift imports it inside #if os(Windows), which the lint does not read",
+   "PlatformWindows -> PlatformWindowsPathsNative": "WindowsLongPaths.swift imports it inside #if os(Windows), which the lint does not read",
+   "PlatformWindows -> PlatformWindowsTextNative": "WindowsSystemTextHost.swift imports it inside #if os(Windows), which the lint does not read",
+-  "PlatformWindows -> CWinHTTP": "WindowsSystemProxy.swift imports it inside #if os(Windows), which the lint does not read",
+   "PlatformDocumentMac -> BoundedMemory": "The pixels of a lifted subject leave their surface through the bounds-checked copy of BoundedMemory",
+   "WidgetRenderXPC -> PlatformMac": "The widget client shows its frames in the platform layer's still layers (#966)",
+   "MacPixels -> BoundedMemory": "Wraps surface and heap bytes in bitmaps and images without unsafe code",
+diff --git a/tools/lint-linux.baseline.json b/tools/lint-linux.baseline.json
+index f95b4e87b43bd149b8bc799c6151edd85015798d..e5b909c879629e733ea0e3c4ed2fe0208480884e 100644
+--- a/tools/lint-linux.baseline.json
++++ b/tools/lint-linux.baseline.json
+@@ -187,7 +187,7 @@
+     "PeerMediaUI": ["PeerMediaPaging", "PeerMediaUI", "SharedMediaRows"],
+     "PeerModerationUI": ["ModerationRules", "PeerModerationUI"],
+     "PlatformIsolation": ["IsolatedFixtureHelper", "IsolatedProcess", "IsolatedProcessNative", "IsolatedServiceChecks", "IsolatedServiceProbes"],
+-    "PlatformServices": ["CWinHTTP", "PathRaster", "PlatformLinux", "PlatformServices", "PlatformWindows", "PlatformWindowsAudioNative", "PlatformWindowsBlockCipherNative", "PlatformWindowsCodeSigningNative", "PlatformWindowsPathsNative", "PlatformWindowsTextNative"],
++    "PlatformServices": ["PathRaster", "PlatformLinux", "PlatformServices", "PlatformWindows", "PlatformWindowsAudioNative", "PlatformWindowsBlockCipherNative", "PlatformWindowsCodeSigningNative", "PlatformWindowsPathsNative", "PlatformWindowsTextNative"],
+     "PollResultsUI": ["PollDraftRules", "PollResultsUI"],
+     "PremiumUI": ["PremiumUI"],
+     "PreviewSenderUI": ["PreviewSenderRules", "PreviewSenderUI"],
+diff --git a/tools/lint-swift-size.baseline.json b/tools/lint-swift-size.baseline.json
+index 9a148b34a690c52bfd568f3298610e18a0e086b7..9ba0b0774f316dc3fd90600ed4ec3050516b44d6 100644
+--- a/tools/lint-swift-size.baseline.json
++++ b/tools/lint-swift-size.baseline.json
+@@ -1,6 +1,6 @@
+ {
+  "policy": "Owner rule (2026-12-19): Swift only shrinks. Every unit (a package's sources, a package's tests, the app target, a tool) keeps at most its recorded line count, and the total keeps shrinking. Moving code to another package grows that package and fails; delete the old code instead. A unit that has to grow needs a reason in tools/lint-swift-size.allow.json. Since 2026-12-26 the total never rises, whatever the reason: a change that adds Swift removes at least as much elsewhere, and the same tests keep passing. --update-baseline only lowers ceilings, drops deleted units and records new ones.",
+- "total": 946422,
++ "total": 945625,
+  "units": {
+   "Telegram-Mac": 10703,
+   "TelegramShare": 1906,
+@@ -69,7 +69,7 @@
+   "packages/FeatureScreensUI:sources": 9243,
+   "packages/FeatureScreensUI:tests": 5717,
+   "packages/FoundationUtils:sources": 1581,
+-  "packages/FoundationUtils:tests": 1443,
++  "packages/FoundationUtils:tests": 1435,
+   "packages/GalleryUI:sources": 8594,
+   "packages/GalleryUI:tests": 4076,
+   "packages/GroupCallScreenUI:sources": 2945,
+@@ -154,8 +154,8 @@
+   "packages/PlatformIsolation:tests": 389,
+   "packages/PlatformMac:sources": 14763,
+   "packages/PlatformMac:tests": 6544,
+-  "packages/PlatformServices:sources": 33897,
+-  "packages/PlatformServices:tests": 41430,
++  "packages/PlatformServices:sources": 33410,
++  "packages/PlatformServices:tests": 41201,
+   "packages/PollResultsUI:sources": 1006,
+   "packages/PollResultsUI:tests": 461,
+   "packages/PremiumUI:sources": 854,
+@@ -194,7 +194,7 @@
+   "packages/TelegramCoreBackend:tests": 2885,
+   "packages/TelegramHelpers:sources": 2471,
+   "packages/TelegramHelpers:tests": 1556,
+-  "packages/TelegramHost:sources": 2917,
++  "packages/TelegramHost:sources": 2915,
+   "packages/TelegramHost:tests": 8839,
+   "packages/TelegramIconsTheme:sources": 161,
+   "packages/TelegramIconsTheme:tests": 80,
+@@ -225,8 +225,8 @@
+   "packages/WebAppUI:tests": 4000,
+   "packages/WidgetRenderXPC:sources": 3997,
+   "packages/WidgetRenderXPC:tests": 4110,
+-  "packages/WindowsServices:sources": 68,
+-  "packages/WindowsServices:tests": 291,
++  "packages/WindowsServices:sources": 64,
++  "packages/WindowsServices:tests": 224,
+   "tools/engine": 5271,
+   "tools/loom-telegram-gen": 142,
+   "tools/robustness": 569,
