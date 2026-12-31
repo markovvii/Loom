@@ -1,0 +1,100 @@
+name: Windows system
+on:
+  push:
+    branches: [codex/qa28-windows-system-5]
+permissions:
+  contents: read
+env:
+  BASE: f631ce2a665f89e7c6b45540f1bded05f862f02f
+  APP: b6694cb06f06eed8be34055cb7fbe9d9aa90f7b2
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  swift:
+    name: swift (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - name: Loom with the change
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          tr -d '\r' < ../check/windows-system.patch > ../change.patch
+          git apply --index ../change.patch
+          python3 ../check/host_tests_only.py Devkit/desktop/Package.swift
+      - name: Shared packages of the app
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          cd app
+          git fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git checkout --quiet "$APP"
+          pin=$(git rev-parse HEAD:packages/Loom)
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/TelegramMessenger/Loom.git packages/Loom
+          git -C packages/Loom checkout --quiet "$pin"
+          git rev-parse HEAD
+          test -f rust/app/build.sh
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        if: runner.os == 'Linux'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@main
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Rust library of the app
+        run: |
+          cd app/rust/app
+          cargo fetch --locked
+          bash build.sh
+          ls -la build
+      - name: Desktop host library
+        run: |
+          cd loom/Devkit/gpui
+          export CARGO_PROFILE_RELEASE_LTO=off
+          cargo rustc --release --locked --lib --crate-type cdylib --features desktop
+          cd target/release
+          [ -f loom_gpui.dll.lib ] && cp loom_gpui.dll.lib loom_gpui.lib
+          ls -la *loom_gpui*
+      - name: Tests on Windows
+        if: runner.os == 'Windows'
+        env:
+          LOOM_IDLE_SMOKE: '1'
+        run: |
+          root=$(cygpath -m "$PWD")
+          export LOOM_PLATFORM_SERVICES="$root/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$root/app/rust/app/build" LOOM_HOST_LIBRARY="$root/loom/Devkit/gpui/target/release" LOOM_HOST_CAPTURE=0
+          export PATH="$PWD/loom/Devkit/gpui/target/release:$PATH"
+          cd loom/Devkit/desktop
+          MSYS2_ARG_CONV_EXCL='*' swift build --build-tests -Xlinker /FORCE:MULTIPLE
+          MSYS2_ARG_CONV_EXCL='*' swift test --skip-build -Xlinker /FORCE:MULTIPLE --filter 'ResourceTests|NetworkTests|IdleTests|PlatformTests|HostInputTests'
+      - name: Tests on Linux
+        if: runner.os == 'Linux'
+        run: |
+          export LOOM_PLATFORM_SERVICES="$PWD/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$PWD/app/rust/app/build" LOOM_HOST_LIBRARY="$PWD/loom/Devkit/gpui/target/release" LOOM_HOST_CAPTURE=0
+          export LD_LIBRARY_PATH="$LOOM_HOST_LIBRARY:${LD_LIBRARY_PATH:-}"
+          cd loom/Devkit/desktop
+          swift build --build-tests
+          swift test --skip-build --filter 'LinuxPlatformTests|HostInputTests'
+          PATH="$PATH" /usr/bin/python3 Tests/power/linux.py swift test --skip-build --filter PowerTests
