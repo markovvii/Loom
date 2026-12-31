@@ -1,0 +1,2056 @@
+diff --git a/Devkit/desktop/README.md b/Devkit/desktop/README.md
+index aa3e0e8ed..71ffbf782 100644
+--- a/Devkit/desktop/README.md
++++ b/Devkit/desktop/README.md
+@@ -672,7 +672,7 @@ LoomDesktop installs the system media transport controls as `Platform.current.me
+ 
+ ## Idle time
+ 
+-LoomDesktop answers `Platform.current.input.idleTime` on Linux and Windows. On Linux the Rust host reads idle time from Mutter's `IdleMonitor`, then from the Wayland `ext-idle-notify-v1` protocol on KDE, Sway, Hyprland and other compositors, and finally from the X11 screen saver extension. On Windows it reads `GetLastInputInfo`. `LinuxIdleTime` and `WindowsIdleTime` turn the readings into seconds. A Wayland session never uses the X11 reading. Without an answer from the system, the time since the last key, click, scroll or pointer move in the window is used.
++LoomDesktop answers `Platform.current.input.idleTime` on Linux and Windows. On Linux the Rust host reads idle time from Mutter's `IdleMonitor`, then from the Wayland `ext-idle-notify-v1` protocol on KDE, Sway, Hyprland and other compositors, and finally from the X11 screen saver extension. On Windows it reads `GetLastInputInfo`. `LinuxIdleTime` turns the Linux readings into seconds, `idle/windows.rs` those of Windows. A Wayland session never uses the X11 reading. Without an answer from the system, the time since the last key, click, scroll or pointer move in the window is used.
+ 
+ `LOOM_IDLE_SMOKE` turns on the native test on Windows. It moves the pointer.
+ 
+diff --git a/Devkit/desktop/Sources/CLoomHost/include/loom_host.h b/Devkit/desktop/Sources/CLoomHost/include/loom_host.h
+index 05bb09f84..b20d14897 100644
+--- a/Devkit/desktop/Sources/CLoomHost/include/loom_host.h
++++ b/Devkit/desktop/Sources/CLoomHost/include/loom_host.h
+@@ -609,6 +609,8 @@ typedef struct { const float *_Nonnull data; size_t length; } LoomAudioSamples;
+ bool loom_assistive_screen_reader(void);
+ bool loom_assistive_observe(void (*_Nonnull changed)(void));
+ void loom_assistive_stop(void);
++void loom_power_observe(uint64_t id, void (*_Nonnull changed)(uint64_t id, bool present, double percentage));
++void loom_power_stop(uint64_t id);
+ typedef struct { uint8_t bytes[16]; } LoomLocalAddress;
+ LoomLocalAddress loom_local_address(void);
+ void loom_window_icon_push(uint32_t width, uint32_t height, LoomImageBytes rgba);
+@@ -714,7 +716,7 @@ typedef struct {
+     int64_t position, end, minimum_seek, maximum_seek;
+     bool next, previous;
+ } LoomTransport;
+-typedef struct { uint32_t connectivity, cost; bool known; } LoomNetwork;
++typedef struct { bool connected, metered; } LoomNetwork;
+ typedef struct {
+     uint32_t failure;
+     double latitude, longitude, accuracy, altitude, altitude_accuracy, heading, speed;
+@@ -759,8 +761,7 @@ static inline bool loom_copy_picture(uint8_t *_Nonnull data, size_t length) {
+     return loom_shell_picture_read((LoomClipboardBuffer){data, length});
+ }
+ void loom_input_observe(void (*_Nonnull received)(void));
+-int64_t loom_idle_last_input(void);
+-uint64_t loom_idle_ticks(void);
++double loom_idle_time(void);
+ void loom_keyboard_observe(void (*_Nonnull changed)(void));
+ void loom_keyboard_layouts(void (*_Nonnull found)(uint64_t handle, const char *_Nonnull language, bool active));
+ void loom_displays_reset(void);
+@@ -781,10 +782,7 @@ static inline bool loom_show_transport(LoomTransport state, uint32_t changes, co
+ void loom_transport_clear(void);
+ LoomNetwork loom_network_state(void);
+ void loom_network_observe(void (*_Nonnull changed)(void));
+-void loom_power_observe(void (*_Nonnull changed)(void));
+-void loom_power_stop(void);
+-bool loom_memory_low(void);
+-void loom_memory_observe(void (*_Nonnull low)(void));
++void loom_memory_observe(void (*_Nonnull changed)(uint32_t level));
+ void loom_memory_stop(void);
+ int32_t loom_capability_access(const char *_Nonnull name);
+ void loom_capability_request(uint32_t id, const char *_Nonnull name, void (*_Nonnull reply)(uint32_t id, int32_t status));
+@@ -1157,8 +1155,6 @@ void loom_monitors_list(void (*_Nonnull monitor)(const char *_Nonnull name, Loom
+ void loom_input_observe(void (*_Nonnull received)(void));
+ int64_t loom_idle_mutter(void);
+ int64_t loom_idle_screen_saver(void);
+-void loom_power_observe(uint64_t id, void (*_Nonnull changed)(uint64_t id, bool present, double percentage));
+-void loom_power_stop(uint64_t id);
+ void loom_session_observe(uint64_t id, void (*_Nonnull event)(uint32_t signal, uint64_t id, int32_t on, uint64_t delay));
+ void loom_session_stop(uint64_t id);
+ void loom_session_allow_sleep(uint64_t delay);
+diff --git a/Devkit/desktop/Sources/LinuxPortal/HostPowerBus.swift b/Devkit/desktop/Sources/HostInput/HostPowerBus.swift
+similarity index 73%
+rename from Devkit/desktop/Sources/LinuxPortal/HostPowerBus.swift
+rename to Devkit/desktop/Sources/HostInput/HostPowerBus.swift
+index b2b87b331..c6f2d67d6 100644
+--- a/Devkit/desktop/Sources/LinuxPortal/HostPowerBus.swift
++++ b/Devkit/desktop/Sources/HostInput/HostPowerBus.swift
+@@ -1,17 +1,18 @@
++#if LOOM_PLATFORM_SERVICES
+ import CLoomHost
+ import Foundation
+-import HostInput
+ import PlatformServices
+ 
+-final class HostPowerBus: PlatformPower {
+-    static let shared = HostPowerBus()
++public final class HostPowerBus: PlatformPower {
++    public static let shared = HostPowerBus()
++    package static var wake: () -> Void = { loom_host_signal() }
+     private let lock = NSLock()
+     private var lastID: UInt64 = 0
+     private let readings = HostEventObservers<(id: UInt64, battery: PlatformBattery)>()
+ 
+     private init() {}
+ 
+-    func observeBattery(on queue: DispatchQueue, _ handler: @escaping (PlatformBattery) -> Void) -> PlatformObservation {
++    public func observeBattery(on queue: DispatchQueue, _ handler: @escaping (PlatformBattery) -> Void) -> PlatformObservation {
+         let watch = PlatformWatch(queue: queue, handler: PlatformBattery.ignoringRisesOfOnePercent(handler))
+         let id = lock.withLock {
+             lastID &+= 1
+@@ -27,8 +28,9 @@ final class HostPowerBus: PlatformPower {
+         loom_power_observe(id) { id, present, percentage in
+             guard let battery = present ? PlatformBattery(percent: percentage) : .absent else { return }
+             HostPowerBus.shared.readings.notify((id, battery))
+-            HostMainQueue.wake()
++            HostPowerBus.wake()
+         }
+         return watch
+     }
+ }
++#endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostMemory.swift b/Devkit/desktop/Sources/WindowsClipboard/HostMemory.swift
+new file mode 100644
+index 000000000..f98ab1db5
+--- /dev/null
++++ b/Devkit/desktop/Sources/WindowsClipboard/HostMemory.swift
+@@ -0,0 +1,21 @@
++#if os(Windows) && LOOM_PLATFORM_SERVICES
++import CLoomHost
++import Foundation
++import HostInput
++import PlatformServices
++
++final class HostMemory: PlatformMemoryPressure {
++    static let levels: HostEventObservers<PlatformMemoryPressureLevel?> = HostEventObservers(start: {
++        loom_memory_observe { level in
++            HostMemory.levels.notify(level == 0 ? nil : level == 1 ? .warning : .critical)
++            loom_host_signal()
++        }
++    }, stop: { loom_memory_stop() })
++
++    func observe(on queue: DispatchQueue, _ handler: @escaping (PlatformMemoryPressureLevel) -> Void) -> PlatformObservation {
++        let shortages = PlatformMemoryShortages(queue: queue, handler: handler)
++        shortages.follow(Self.levels.add { [weak shortages] in shortages?.report($0) })
++        return shortages
++    }
++}
++#endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostNetwork.swift b/Devkit/desktop/Sources/WindowsClipboard/HostNetwork.swift
+index 8534071ba..292895b69 100644
+--- a/Devkit/desktop/Sources/WindowsClipboard/HostNetwork.swift
++++ b/Devkit/desktop/Sources/WindowsClipboard/HostNetwork.swift
+@@ -3,28 +3,29 @@ import CLoomHost
+ import Foundation
+ import HostInput
+ import PlatformServices
+-import PlatformWindows
+ 
+-final class HostNetwork: WindowsNetworkSource {
++final class HostNetwork: PortableNetwork {
+     private static let observers = HostObservers()
++    private let address: () -> Data?
+ 
+-    func currentNetworkState() -> WindowsNetworkState? {
+-        defer { loom_host_signal() }
+-        let network = loom_network_state()
+-        guard network.known else { return nil }
+-        return WindowsNetworkState(connectivity: WindowsConnectivity(rawValue: network.connectivity), cost: WindowsConnectionCost(rawValue: network.cost))
+-    }
++    init(address: @escaping () -> Data?) { self.address = address }
+ 
+-    func observeNetworkChanges(_ handler: @escaping () -> Void) -> PlatformObservation {
+-        let observation = Self.observers.add(handler)
++    override func observePath(on queue: DispatchQueue, _ handler: @escaping (PlatformNetworkPath) -> Void) -> PlatformObservation {
++        let watch = PlatformWatch(queue: queue, handler: handler)
++        let refresh: () -> Void = { [weak watch, address] in
++            watch?.refresh { reply in
++                let network = loom_network_state()
++                reply(PlatformNetworkPath(isConnected: network.connected, isMetered: network.metered, address: address()))
++            }
++            loom_host_signal()
++        }
++        watch.follow(Self.observers.add(refresh))
+         loom_network_observe { HostNetwork.changed() }
++        queue.async(execute: refresh)
+         loom_host_signal()
+-        return observation
++        return watch
+     }
+ 
+-    static func changed() {
+-        observers.notify()
+-        loom_host_signal()
+-    }
++    static func changed() { observers.notify() }
+ }
+ #endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostResources.swift b/Devkit/desktop/Sources/WindowsClipboard/HostResources.swift
+deleted file mode 100644
+index 5deb5549d..000000000
+--- a/Devkit/desktop/Sources/WindowsClipboard/HostResources.swift
++++ /dev/null
+@@ -1,46 +0,0 @@
+-#if os(Windows) && LOOM_PLATFORM_SERVICES
+-import CLoomHost
+-import Foundation
+-import HostInput
+-import PlatformServices
+-import PlatformWindows
+-import WinSDK
+-
+-private extension HostObservers {
+-    func notifyLater() {
+-        DispatchQueue.global(qos: .utility).async { [self] in
+-            notify()
+-            loom_host_signal()
+-        }
+-    }
+-}
+-
+-final class HostPower: WindowsPowerSource {
+-    private static let observers: HostObservers = HostObservers(start: { loom_power_observe { HostPower.observers.notifyLater() } }, stop: { loom_power_stop() })
+-
+-    func currentPowerStatus() -> WindowsPowerStatus? {
+-        defer { loom_host_signal() }
+-        var status = SYSTEM_POWER_STATUS()
+-        guard GetSystemPowerStatus(&status) else { return nil }
+-        return WindowsPowerStatus(batteryFlag: status.BatteryFlag, batteryLifePercent: status.BatteryLifePercent)
+-    }
+-
+-    func observePowerChanges(_ handler: @escaping () -> Void) -> PlatformObservation {
+-        defer { loom_host_signal() }
+-        return Self.observers.add(handler)
+-    }
+-}
+-
+-final class HostMemory: WindowsMemorySource {
+-    private static let observers: HostObservers = HostObservers(start: { loom_memory_observe { HostMemory.observers.notifyLater() } }, stop: { loom_memory_stop() })
+-
+-    func currentMemoryStatus() -> WindowsMemoryStatus? {
+-        var status = MEMORYSTATUSEX()
+-        status.dwLength = DWORD(MemoryLayout<MEMORYSTATUSEX>.size)
+-        guard GlobalMemoryStatusEx(&status) else { return nil }
+-        return WindowsMemoryStatus(isPhysicalMemoryLow: loom_memory_low(), availableCommit: status.ullAvailPageFile, commitLimit: status.ullTotalPageFile)
+-    }
+-
+-    func observeLowMemory(_ handler: @escaping () -> Void) -> PlatformObservation { Self.observers.add(handler) }
+-}
+-#endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift b/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift
+index 3a272e3c7..bcabf97eb 100644
+--- a/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift
++++ b/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift
+@@ -13,7 +13,6 @@ public final class WindowsPlatform: HostServices {
+     public static var speak: (String) -> Void = { _ in }
+     #if os(Windows)
+     package static var makeSharePreview: () -> PlatformShareSurface? = { nil }
+-    private static var idle: WindowsIdleTime?
+     #endif
+     public let base: PlatformServicing
+     private let helpers: PlatformServicing
+@@ -119,9 +118,9 @@ public final class WindowsPlatform: HostServices {
+         self.filePreviews = WindowsFilePreviews(bus: previewBus, workspace: workspace, deliver: Self.onMain)
+         sharing = DesktopSharing(transport: HostShare())
+         mediaControls = WindowsMediaControls(host: HostMediaControls())
+-        network = WindowsNetwork(source: HostNetwork(), address: address)
+-        power = WindowsPower(source: HostPower())
+-        memoryPressure = WindowsMemoryPressure(source: HostMemory(), schedule: { Self.repeating(every: 10, $0) })
++        network = HostNetwork(address: address)
++        power = HostPowerBus.shared
++        memoryPressure = HostMemory()
+         capturePermissions = WindowsCapturePermissions(host: HostCapture(), deliver: Self.onMain)
+         location = WindowsLocation(host: HostLocation(), onMain: Self.onMain)
+         processUsage = WindowsProcessUsage(times: HostProcessUsage.times, privateBytes: HostProcessUsage.privateBytes)
+@@ -177,10 +176,6 @@ public final class WindowsPlatform: HostServices {
+     public func isolatedService(_ helper: IsolatedHelper) -> IsolatedService { helpers.isolatedService(helper) }
+ 
+     #if os(Windows)
+-    static func systemIdleTime() -> WindowsIdleTime {
+-        WindowsIdleTime(lastInput: { UInt32(exactly: loom_idle_last_input()) }, ticks: { loom_idle_ticks() })
+-    }
+-
+     static func place(_ name: String, of app: String) -> URL? {
+         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent(app).appendingPathComponent(name)
+     }
+@@ -201,16 +196,11 @@ public final class WindowsPlatform: HostServices {
+ 
+     public static func copy(_ text: String) -> Bool { ClipboardTransport.copy(text) }
+ 
+-    public static func inputReceived() { idle?.inputReceived() }
+-
+     public static func install(app: String = "org.telegram.loom.desktop", name: String = "LoomDesktop", program: String? = nil, earlier: String? = nil, icon: String? = nil,
+                                microphone: WindowsMicrophoneHost? = nil, address: @escaping () -> Data? = HostAddress.current) {
+-        let idle = systemIdleTime()
+-        WindowsPlatform.idle = idle
+-        loom_input_observe { WindowsPlatform.idle?.inputReceived() }
+         if let shaders = place("Shaders", of: app) { loom_host_keep_shaders(shaders.path) }
+         let notifications = HostToastBus.connect(app: app, name: name, icon: icon).map { WindowsNotificationCenter(bus: $0, deliver: onMain) }
+-        let platform = WindowsPlatform(ClipboardTransport(), notifications: notifications, idle: { idle.current }, tray: NativeTray.shared,
++        let platform = WindowsPlatform(ClipboardTransport(), notifications: notifications, idle: { loom_idle_time() }, tray: NativeTray.shared,
+                                        appearance: WindowsAppearanceCenter(source: HostAppearance(), deliver: onMain),
+                                        window: HostWindowControl(), secrets: secrets(app: app, earlier: earlier), webViews: webViews(app: app),
+                                        keyboard: HostKeyboard.connect(), shortcuts: WindowsGlobalShortcuts(host: HostShortcuts(), onMain: onMain),
+diff --git a/Devkit/desktop/Tests/LinuxPortalTests/PowerTests.swift b/Devkit/desktop/Tests/LinuxPortalTests/PowerTests.swift
+index ca108d9b7..b13ac8f47 100644
+--- a/Devkit/desktop/Tests/LinuxPortalTests/PowerTests.swift
++++ b/Devkit/desktop/Tests/LinuxPortalTests/PowerTests.swift
+@@ -1,4 +1,5 @@
+ import Foundation
++import HostInput
+ import PlatformServices
+ import XCTest
+ @testable import LinuxPortal
+@@ -7,11 +8,11 @@ final class PowerTests: XCTestCase {
+     func testPowerOnAPrivateBus() throws {
+         guard ProcessInfo.processInfo.environment["LOOM_POWER_SMOKE"] != nil else { throw XCTSkip("LOOM_POWER_SMOKE is not set") }
+         let power = LinuxPlatform(portal: nil, notifications: nil, monitors: nil, idle: LinuxPlatform.systemIdleTime()).power
+-        let wake = HostMainQueue.wake
+-        defer { HostMainQueue.wake = wake }
++        let wake = HostPowerBus.wake
++        defer { HostPowerBus.wake = wake }
+         var events: [Int?] = []
+         var received = expectation(description: "initial battery")
+-        HostMainQueue.wake = { DispatchQueue.main.async { received.fulfill() } }
++        HostPowerBus.wake = { DispatchQueue.main.async { received.fulfill() } }
+         let observation = power.observeBattery(on: .main) { battery in
+             XCTAssertTrue(Thread.isMainThread)
+             events.append(battery.percent)
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/IdleTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/IdleTests.swift
+index ef7fa40dc..3bb8a4aa0 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/IdleTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/IdleTests.swift
+@@ -1,19 +1,18 @@
+ #if os(Windows) && LOOM_PLATFORM_SERVICES
++import CLoomHost
+ import Foundation
+ import WinSDK
+ import XCTest
+-@testable import WindowsClipboard
+ 
+ final class IdleTests: XCTestCase {
+     func testIdleTimeOfTheRunningSession() throws {
+         guard ProcessInfo.processInfo.environment["LOOM_IDLE_SMOKE"] != nil else { throw XCTSkip("LOOM_IDLE_SMOKE is not set") }
+-        let idle = WindowsPlatform.systemIdleTime()
+         movePointer()
+-        XCTAssertLessThan(idle.current, 1)
++        XCTAssertLessThan(loom_idle_time(), 1)
+         Thread.sleep(forTimeInterval: 2)
+-        XCTAssertEqual(idle.current, 2, accuracy: 0.8)
++        XCTAssertEqual(loom_idle_time(), 2, accuracy: 0.8)
+         movePointer()
+-        XCTAssertLessThan(idle.current, 1)
++        XCTAssertLessThan(loom_idle_time(), 1)
+     }
+ 
+     private func movePointer() {
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/NetworkTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/NetworkTests.swift
+index 7631c0684..6c5957f78 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/NetworkTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/NetworkTests.swift
+@@ -1,22 +1,22 @@
+ #if os(Windows) && LOOM_PLATFORM_SERVICES
++import CLoomHost
+ import Foundation
+ import HostInput
+ import PlatformServices
+-import PlatformWindows
+ import XCTest
+ @testable import WindowsClipboard
+ 
+ final class NetworkTests: XCTestCase {
+-    func testThePlatformReportsTheConnectionInUse() throws {
++    func testThePlatformReportsTheConnectionInUse() {
+         let saved = Platform.current
+         defer { Platform.install(saved) }
+         WindowsPlatform.install()
+-        XCTAssertTrue(Platform.current.network is WindowsNetwork)
+-        let state = try XCTUnwrap(HostNetwork().currentNetworkState())
++        XCTAssertTrue(Platform.current.network is HostNetwork)
++        let state = loom_network_state()
+         let reported = expectation(description: "path")
+         let observation = Platform.current.network.observePath(on: .global()) {
+-            XCTAssertEqual($0.isConnected, !state.connectivity.isEmpty)
+-            XCTAssertEqual($0.isMetered, !state.cost.isDisjoint(with: [.fixed, .variable, .overDataLimit, .roaming]))
++            XCTAssertEqual($0.isConnected, state.connected)
++            XCTAssertEqual($0.isMetered, state.metered)
+             XCTAssertEqual($0.address, HostAddress.current())
+             reported.fulfill()
+         }
+@@ -43,19 +43,5 @@ final class NetworkTests: XCTestCase {
+         wait(for: [second], timeout: 10)
+         XCTAssertEqual(addresses, [cable, radio])
+     }
+-
+-    func testAChangeReachesEveryObserverUntilItIsCancelled() {
+-        var calls: [String] = []
+-        let first = HostNetwork().observeNetworkChanges { calls.append("first") }
+-        let second = HostNetwork().observeNetworkChanges { calls.append("second") }
+-        HostNetwork.changed()
+-        XCTAssertEqual(calls.sorted(), ["first", "second"])
+-        first.cancel()
+-        HostNetwork.changed()
+-        XCTAssertEqual(calls.sorted(), ["first", "second", "second"])
+-        second.cancel()
+-        HostNetwork.changed()
+-        XCTAssertEqual(calls.count, 3)
+-    }
+ }
+ #endif
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/ResourceTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/ResourceTests.swift
+index 7106dfa2f..4448093f3 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/ResourceTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/ResourceTests.swift
+@@ -3,30 +3,23 @@ import Foundation
+ import HostInput
+ import PlatformServices
+ import PlatformWindows
++import WinSDK
+ import XCTest
+ @testable import WindowsClipboard
+ 
+ final class ResourceTests: XCTestCase {
+-    func testThePlatformReportsTheBattery() throws {
+-        let status = try XCTUnwrap(HostPower().currentPowerStatus())
+-        try XCTSkipIf(status.batteryFlag == WindowsPowerStatus.unknown, "Windows doesn't know the battery")
+-        let hasBattery = status.batteryFlag & WindowsPowerStatus.noSystemBattery == 0
+-        let reported = expectation(description: "battery")
+-        let observation = WindowsPlatform(FakeOwner()).power.observeBattery(on: .main) {
+-            XCTAssertTrue(Thread.isMainThread)
+-            XCTAssertEqual($0.percent, hasBattery ? Int(status.batteryLifePercent) : nil)
+-            reported.fulfill()
+-        }
+-        wait(for: [reported], timeout: 10)
+-        observation.cancel()
+-    }
+-
+-    func testPowerChangesReachAnObserverAgainAfterTheLastOneLeft() {
++    func testThePlatformReportsTheBatteryAgainAfterTheLastObserverLeft() throws {
++        var status = SYSTEM_POWER_STATUS()
++        XCTAssertTrue(GetSystemPowerStatus(&status))
++        try XCTSkipIf(status.BatteryFlag == 255, "Windows doesn't know the battery")
+         for name in ["first", "again"] {
+-            let changed = expectation(description: name)
+-            changed.assertForOverFulfill = false
+-            let observation = HostPower().observePowerChanges { changed.fulfill() }
+-            wait(for: [changed], timeout: 10)
++            let reported = expectation(description: name)
++            let observation = WindowsPlatform(FakeOwner()).power.observeBattery(on: .main) {
++                XCTAssertTrue(Thread.isMainThread)
++                XCTAssertEqual($0.percent, status.BatteryFlag & 128 == 0 ? Int(status.BatteryLifePercent) : nil)
++                reported.fulfill()
++            }
++            wait(for: [reported], timeout: 10)
+             observation.cancel()
+         }
+     }
+@@ -45,17 +38,11 @@ final class ResourceTests: XCTestCase {
+         XCTAssertEqual(steps, ["start", "second", "stop", "start", "stop"])
+     }
+ 
+-    func testThePlatformReadsTheMemoryOfWindows() throws {
+-        XCTAssertTrue(WindowsPlatform(FakeOwner()).memoryPressure is WindowsMemoryPressure)
+-        let source = HostMemory()
+-        let status = try XCTUnwrap(source.currentMemoryStatus())
+-        XCTAssertGreaterThan(status.commitLimit, 1 << 30)
+-        XCTAssertTrue((1 << 20..<status.commitLimit).contains(status.availableCommit))
++    func testThePlatformReadsTheMemoryOfWindows() {
++        XCTAssertTrue(WindowsPlatform(FakeOwner()).memoryPressure is HostMemory)
+         let read = expectation(description: "read")
+-        let readings = WindowsPlatform.repeating(every: 10) { read.fulfill() }
+-        let notifications = source.observeLowMemory {}
++        let readings = HostMemory.levels.add { _ in read.fulfill() }
+         wait(for: [read], timeout: 5)
+-        notifications.cancel()
+         readings.cancel()
+     }
+ 
+diff --git a/Devkit/gpui/src/desktop/idle.rs b/Devkit/gpui/src/desktop/idle.rs
+index bd956abb7..776abeb91 100644
+--- a/Devkit/gpui/src/desktop/idle.rs
++++ b/Devkit/gpui/src/desktop/idle.rs
+@@ -16,6 +16,8 @@ thread_local! {
+ pub fn received() {
+     #[cfg(target_os = "linux")]
+     super::activation::heard();
++    #[cfg(target_os = "windows")]
++    windows::received();
+     if let Some(received) = RECEIVED.get() {
+         received();
+     }
+diff --git a/Devkit/gpui/src/desktop/idle/windows.rs b/Devkit/gpui/src/desktop/idle/windows.rs
+index 6a96f3c2d..4949e60bc 100644
+--- a/Devkit/gpui/src/desktop/idle/windows.rs
++++ b/Devkit/gpui/src/desktop/idle/windows.rs
+@@ -1,12 +1,86 @@
++use super::super::audio::lock;
+ use safer_ffi::prelude::*;
++use std::sync::{LazyLock, Mutex};
+ use winsafe::{GetLastInputInfo, GetTickCount64};
+ 
+-#[ffi_export]
+-pub fn loom_idle_last_input() -> i64 {
+-    GetLastInputInfo().map_or(-1, |info| info.dwTime.into())
++const READING_SKEW: u32 = 60_000;
++
++struct Idle {
++    own_input: u64,
++    known: Option<(u32, u64)>,
++}
++
++static IDLE: LazyLock<Mutex<Idle>> = LazyLock::new(|| Mutex::new(Idle::new(GetTickCount64())));
++
++impl Idle {
++    fn new(now: u64) -> Self {
++        Self { own_input: now, known: None }
++    }
++
++    fn since_input_in_the_session(&mut self, reading: u32, now: u64) -> Option<u64> {
++        if let Some((known, tick)) = self.known
++            && known == reading
++            && tick <= now
++        {
++            return Some(now - tick);
++        }
++        let low = now as u32;
++        let elapsed = if reading.wrapping_sub(low) < READING_SKEW { 0 } else { low.wrapping_sub(reading).into() };
++        self.known = Some((reading, now.checked_sub(elapsed)?));
++        Some(elapsed)
++    }
++
++    fn milliseconds(&mut self, reading: Option<u32>, now: u64) -> u64 {
++        reading.and_then(|reading| self.since_input_in_the_session(reading, now)).unwrap_or(now.saturating_sub(self.own_input))
++    }
++}
++
++pub(super) fn received() {
++    lock(&IDLE).own_input = GetTickCount64();
+ }
+ 
+ #[ffi_export]
+-pub fn loom_idle_ticks() -> u64 {
+-    GetTickCount64()
++pub fn loom_idle_time() -> f64 {
++    let mut idle = lock(&IDLE);
++    let reading = GetLastInputInfo().ok().map(|info| info.dwTime);
++    idle.milliseconds(reading, GetTickCount64()) as f64 / 1000.
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const WRAP: u64 = 1 << 32;
++
++    #[test]
++    fn idle_time_is_the_tick_difference_also_when_the_tick_count_wraps() {
++        for (reading, now, expected) in [(10_000, 71_500, 61_500), (u32::MAX - 999, WRAP + 4_000, 5_000), (1_000, WRAP + 31_000, 30_000), (10_016, 10_000, 0), (6, WRAP - 10, 0)] {
++            assert_eq!(Idle::new(0).milliseconds(Some(reading), now), expected, "{reading} {now}");
++        }
++    }
++
++    #[test]
++    fn idle_time_keeps_growing_past_one_wrap() {
++        let mut idle = Idle::new(0);
++        assert_eq!(idle.milliseconds(Some(1_000), 61_000), 60_000);
++        assert_eq!(idle.milliseconds(Some(1_000), 61_000 + WRAP), 60_000 + WRAP);
++        assert_eq!(idle.milliseconds(Some(62_000), 63_000 + WRAP), 1_000);
++    }
++
++    #[test]
++    fn own_input_answers_when_windows_does_not() {
++        let mut idle = Idle::new(100_000);
++        assert_eq!(idle.milliseconds(None, 130_000), 30_000);
++        idle.own_input = 130_000;
++        assert_eq!(idle.milliseconds(None, 142_000), 12_000);
++        assert_eq!(idle.milliseconds(Some(140_000), 142_000), 2_000);
++        assert_eq!(Idle::new(596_000).milliseconds(Some(3_000_000_000), 600_000), 4_000);
++    }
++
++    #[test]
++    fn windows_knows_the_last_input() {
++        assert!(GetLastInputInfo().is_ok());
++        received();
++        assert!((0.0..GetTickCount64() as f64).contains(&loom_idle_time()));
++    }
+ }
+diff --git a/Devkit/gpui/src/desktop/mod.rs b/Devkit/gpui/src/desktop/mod.rs
+index 8deccee54..acdc0a0c9 100644
+--- a/Devkit/gpui/src/desktop/mod.rs
++++ b/Devkit/gpui/src/desktop/mod.rs
+@@ -111,7 +111,7 @@ mod player;
+ mod programs;
+ #[cfg(target_os = "linux")]
+ mod portal;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "windows"))]
+ mod power;
+ #[cfg(target_os = "linux")]
+ mod previewer;
+diff --git a/Devkit/gpui/src/desktop/network.rs b/Devkit/gpui/src/desktop/network.rs
+index f6aaecadf..cd06e1d62 100644
+--- a/Devkit/gpui/src/desktop/network.rs
++++ b/Devkit/gpui/src/desktop/network.rs
+@@ -7,37 +7,23 @@ use windows::{
+     core::Result,
+ };
+ 
+-const LOCAL: u32 = 0x20;
+-const INTERNET: u32 = 0x40;
+-const FIXED: u32 = 0x2;
+-const VARIABLE: u32 = 0x4;
+-const OVER_LIMIT: u32 = 0x10000;
+-const ROAMING: u32 = 0x40000;
+-
+ #[derive_ReprC]
+ #[repr(C)]
+-#[derive(Clone, Copy, Debug, Default, PartialEq)]
++#[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct LoomNetwork {
+-    connectivity: u32,
+-    cost: u32,
+-    known: bool,
++    connected: bool,
++    metered: bool,
+ }
+ 
++const UNKNOWN: LoomNetwork = LoomNetwork { connected: true, metered: true };
++
+ static OBSERVED: Mutex<bool> = Mutex::new(false);
+ 
+ fn network(level: NetworkConnectivityLevel, cost: NetworkCostType, over_limit: bool, roaming: bool) -> LoomNetwork {
+-    let connectivity = match level {
+-        NetworkConnectivityLevel::None => 0,
+-        NetworkConnectivityLevel::InternetAccess => INTERNET,
+-        _ => LOCAL,
+-    };
+-    let cost = match cost {
+-        NetworkCostType::Fixed => FIXED,
+-        NetworkCostType::Variable => VARIABLE,
+-        _ => 0,
+-    };
+-    let limits = if over_limit { OVER_LIMIT } else { 0 } | if roaming { ROAMING } else { 0 };
+-    LoomNetwork { connectivity, cost: cost | limits, known: true }
++    LoomNetwork {
++        connected: level != NetworkConnectivityLevel::None,
++        metered: over_limit || roaming || matches!(cost, NetworkCostType::Fixed | NetworkCostType::Variable),
++    }
+ }
+ 
+ fn describe(profile: &ConnectionProfile) -> Result<LoomNetwork> {
+@@ -48,9 +34,9 @@ fn describe(profile: &ConnectionProfile) -> Result<LoomNetwork> {
+ #[ffi_export]
+ pub fn loom_network_state() -> LoomNetwork {
+     match NetworkInformation::GetInternetConnectionProfile() {
+-        Ok(profile) => describe(&profile).unwrap_or_default(),
+-        Err(error) if error.code().is_ok() => LoomNetwork { known: true, ..Default::default() },
+-        Err(_) => LoomNetwork::default(),
++        Ok(profile) => describe(&profile).unwrap_or(UNKNOWN),
++        Err(error) if error.code().is_ok() => LoomNetwork { connected: false, metered: false },
++        Err(_) => UNKNOWN,
+     }
+ }
+ 
+@@ -71,23 +57,26 @@ mod tests {
+     use super::*;
+ 
+     #[test]
+-    fn levels_and_costs_become_flags() {
++    fn a_routed_network_is_a_connection_and_a_limited_plan_roaming_or_an_exceeded_limit_costs_money() {
+         use {NetworkConnectivityLevel as Level, NetworkCostType as Cost};
+-        let flags = |level, cost, over_limit, roaming| {
+-            let state = network(level, cost, over_limit, roaming);
+-            assert!(state.known);
+-            (state.connectivity, state.cost)
++        let state = |level, cost, over_limit, roaming| {
++            let LoomNetwork { connected, metered } = network(level, cost, over_limit, roaming);
++            (connected, metered)
+         };
+-        assert_eq!(flags(Level::None, Cost::Unknown, false, false), (0, 0));
+-        assert_eq!(flags(Level::ConstrainedInternetAccess, Cost::Fixed, false, true), (0x20, 0x40002));
+-        assert_eq!(flags(Level::InternetAccess, Cost::Unrestricted, false, false), (0x40, 0));
+-        assert_eq!(flags(Level::InternetAccess, Cost::Variable, true, false), (0x40, 0x10004));
++        assert_eq!(state(Level::None, Cost::Unknown, false, false), (false, false));
++        for level in [Level::LocalAccess, Level::ConstrainedInternetAccess, Level::InternetAccess] {
++            assert_eq!(state(level, Cost::Unrestricted, false, false), (true, false));
++        }
++        for (cost, over_limit, roaming) in [(Cost::Fixed, false, false), (Cost::Variable, false, false), (Cost::Unrestricted, true, false), (Cost::Unknown, false, true)] {
++            assert_eq!(state(Level::InternetAccess, cost, over_limit, roaming), (true, true));
++        }
+     }
+ 
+     #[test]
+     fn windows_answers_and_accepts_an_observer() {
+         extern "C" fn changed() {}
+-        assert!(loom_network_state().known);
++        let profile = NetworkInformation::GetInternetConnectionProfile();
++        assert_eq!(loom_network_state(), profile.and_then(|profile| describe(&profile)).unwrap_or(LoomNetwork { connected: false, metered: false }));
+         loom_network_observe(changed);
+         assert!(*OBSERVED.lock().unwrap());
+     }
+diff --git a/Devkit/gpui/src/desktop/power.rs b/Devkit/gpui/src/desktop/power.rs
+index 9d44da0bd..81fd83eb7 100644
+--- a/Devkit/gpui/src/desktop/power.rs
++++ b/Devkit/gpui/src/desktop/power.rs
+@@ -1,33 +1,22 @@
+-use super::bus;
+-use futures::{
+-    StreamExt,
+-    future::{AbortHandle, Abortable},
+-};
+ use safer_ffi::prelude::*;
+ use std::{
+-    collections::{BTreeMap, HashMap, VecDeque},
+-    fs,
+-    num::NonZeroU32,
+-    path::Path,
+-    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+-    thread,
++    collections::{BTreeMap, VecDeque},
++    sync::{Mutex, MutexGuard, PoisonError},
+     time::{Duration, Instant},
+ };
+-use zbus::{Connection, Message, MessageStream, connection::Builder, fdo::DBusProxy, message::Type, zvariant::Value};
+ 
+-const SERVICE: &str = "org.freedesktop.UPower";
+-const PATH: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
+-const DEVICE: &str = "org.freedesktop.UPower.Device";
+-const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+-const BODY_LIMIT: usize = 64 << 10;
++#[cfg(target_os = "linux")]
++mod linux;
++#[cfg(target_os = "windows")]
++mod windows;
++#[cfg(target_os = "linux")]
++use linux::{Watch, watch};
++#[cfg(target_os = "windows")]
++use windows::{Watch, watch};
+ 
+ type Changed = extern "C" fn(u64, bool, f64);
+ 
+-const FIRST_RETRY: Duration = Duration::from_millis(250);
+-const MAX_RETRY: Duration = Duration::from_secs(30);
+-const POLL: Duration = Duration::from_secs(30);
+ const GRACE: Duration = Duration::from_secs(3);
+-const SUPPLIES: &str = "/sys/class/power_supply";
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ enum Battery {
+@@ -70,7 +59,7 @@ impl Readings {
+             let battery = match device {
+                 Some((present, percentage)) => {
+                     *since = None;
+-                    if present { level((percentage * 100.).round() / 100.).filter(|battery| *battery != Battery::Level(0.)) } else { Some(Battery::Absent) }
++                    if present { level((percentage * 100.).round() / 100.).filter(|battery| cfg!(target_os = "windows") || *battery != Battery::Level(0.)) } else { Some(Battery::Absent) }
+                 }
+                 None => {
+                     let since = *since.get_or_insert(now);
+@@ -83,83 +72,6 @@ impl Readings {
+     }
+ }
+ 
+-fn number(pack: &HashMap<String, String>, key: &str) -> Option<f64> {
+-    pack.get(key)?.parse().ok()
+-}
+-
+-fn charge(pack: &HashMap<String, String>) -> Option<(&'static str, f64, f64, f64)> {
+-    let minimum = |unit: &str| number(pack, &format!("{unit}_EMPTY")).or_else(|| number(pack, &format!("{unit}_EMPTY_DESIGN"))).unwrap_or(0.);
+-    let mut estimate = None;
+-    for threshold in ["FULL", "FULL_DESIGN"] {
+-        for unit in ["ENERGY", "CHARGE"] {
+-            let Some(full) = number(pack, &format!("{unit}_{threshold}")) else { continue };
+-            let current = format!("{unit}_NOW");
+-            if let Some(now) = number(pack, &current) {
+-                return Some((unit, now, full, minimum(unit)));
+-            }
+-            if estimate.is_some() || pack.contains_key(&current) {
+-                continue;
+-            }
+-            let Some(percent) = number(pack, "CAPACITY").filter(|percent| (0.0..=100.0).contains(percent)) else { continue };
+-            let empty = minimum(unit);
+-            estimate = Some((unit, empty + (full - empty) * percent / 100., full, empty));
+-        }
+-    }
+-    estimate
+-}
+-
+-fn system_battery(directory: &Path) -> Option<Battery> {
+-    let mut packs = Vec::new();
+-    let mut unreadable = false;
+-    for supply in fs::read_dir(directory).ok()? {
+-        let Ok(data) = supply.and_then(|supply| fs::read(supply.path().join("uevent"))) else {
+-            unreadable = true;
+-            continue;
+-        };
+-        let fields: HashMap<String, String> = String::from_utf8_lossy(&data)
+-            .lines()
+-            .filter_map(|line| line.strip_prefix("POWER_SUPPLY_")?.split_once('='))
+-            .filter(|(key, value)| !key.is_empty() && !value.is_empty())
+-            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+-            .collect();
+-        let Some(kind) = fields.get("TYPE") else {
+-            unreadable = true;
+-            continue;
+-        };
+-        if kind == "Battery" && fields.get("SCOPE").is_none_or(|scope| scope != "Device") && fields.get("PRESENT").is_none_or(|present| present != "0") {
+-            packs.push(fields);
+-        }
+-    }
+-    if packs.is_empty() {
+-        return (!unreadable).then_some(Battery::Absent);
+-    }
+-    if let [pack] = packs.as_slice()
+-        && let Some(capacity) = number(pack, "CAPACITY")
+-    {
+-        return level(capacity);
+-    }
+-    let (mut remaining, mut total) = (0., 0.);
+-    for pack in &packs {
+-        let (unit, now, full, empty) = charge(pack)?;
+-        if !(now >= 0. && empty >= 0. && full > empty) {
+-            return None;
+-        }
+-        let scale = if unit == "ENERGY" || packs.len() == 1 {
+-            1.
+-        } else {
+-            number(pack, "VOLTAGE_MIN_DESIGN").filter(|voltage| *voltage > 0.)? / 1_000_000.
+-        };
+-        remaining += (now.max(empty).min(full) - empty) * scale;
+-        total += (full - empty) * scale;
+-    }
+-    level((10_000. * remaining / total).round() / 100.)
+-}
+-
+-struct Watch {
+-    abort: AbortHandle,
+-    _stop: [mpsc::Sender<()>; 2],
+-}
+-
+ #[derive(Default)]
+ struct Power {
+     readings: Readings,
+@@ -188,13 +100,13 @@ fn next_report() -> Option<(Changed, u64, Battery)> {
+     None
+ }
+ 
+-fn deliver(only: Option<u64>, polling: bool) {
+-    let without_upower = polling && power().as_ref().is_some_and(|power| power.readings.device.is_none() && !power.readings.unknown_since.is_empty());
+-    let system = without_upower.then(|| system_battery(Path::new(SUPPLIES))).flatten();
++fn deliver(only: Option<u64>, poll: Option<fn() -> Option<Battery>>) {
++    let is_unknown = || power().as_ref().is_some_and(|power| power.readings.device.is_none() && !power.readings.unknown_since.is_empty());
++    let system = poll.filter(|_| is_unknown()).and_then(|poll| poll());
+     {
+         let mut guard = power();
+         let Some(power) = guard.as_mut() else { return };
+-        let reports = power.readings.reports(only, polling, Instant::now(), || system);
++        let reports = power.readings.reports(only, poll.is_some(), Instant::now(), || system);
+         power.reports.extend(reports);
+         if std::mem::replace(&mut power.delivering, true) {
+             return;
+@@ -210,127 +122,10 @@ fn deliver(only: Option<u64>, polling: bool) {
+ 
+ fn update(generation: u64, device: Option<(bool, f64)>) {
+     if power().as_mut().is_some_and(|power| power.generation == generation && power.readings.update(device)) {
+-        deliver(None, false);
+-    }
+-}
+-
+-fn reading(message: &Message) -> Option<(bool, f64)> {
+-    let body = message.body();
+-    if body.data().len() > BODY_LIMIT {
+-        return None;
+-    }
+-    let properties: HashMap<&str, Value> = body.deserialize().ok()?;
+-    match (properties.get("IsPresent"), properties.get("Percentage")) {
+-        (Some(Value::Bool(false)), _) => Some((false, 0.)),
+-        (Some(Value::Bool(true)), Some(Value::F64(level))) if level.is_finite() => Some((true, *level)),
+-        _ => None,
++        deliver(None, None);
+     }
+ }
+ 
+-fn device_changed(message: &Message) -> bool {
+-    let header = message.header();
+-    let body = message.body();
+-    header.path().is_some_and(|path| path.as_str() == PATH)
+-        && header.interface().is_some_and(|name| name.as_str() == PROPERTIES)
+-        && header.member().is_some_and(|name| name.as_str() == "PropertiesChanged")
+-        && body.data().len() <= BODY_LIMIT
+-        && body.deserialize::<(&str, HashMap<&str, Value>, Vec<&str>)>().is_ok_and(|(interface, changed, invalidated)| {
+-            interface == DEVICE && ["IsPresent", "Percentage"].iter().any(|key| changed.contains_key(key) || invalidated.contains(key))
+-        })
+-}
+-
+-fn owner_change(message: &Message) -> Option<(String, String)> {
+-    let body = bus::owner_signal(message)?;
+-    if body.data().len() > BODY_LIMIT {
+-        return None;
+-    }
+-    let (name, old, new): (&str, &str, &str) = body.deserialize().ok()?;
+-    (name == SERVICE).then(|| (old.to_owned(), new.to_owned()))
+-}
+-
+-async fn request(connection: &Connection) -> zbus::Result<NonZeroU32> {
+-    let call = Message::method_call(PATH, "GetAll")?.destination(SERVICE)?.interface(PROPERTIES)?.build(&DEVICE)?;
+-    connection.send(&call).await?;
+-    Ok(call.primary_header().serial_num())
+-}
+-
+-async fn observe(id: u64) -> zbus::Result<()> {
+-    let connection = Builder::system()?.method_timeout(Duration::from_secs(3)).build().await?;
+-    let bus = DBusProxy::new(&connection).await?;
+-    let mut messages = MessageStream::from(&connection);
+-    let rule = format!("type='signal',sender='{SERVICE}',path='{PATH}',interface='{PROPERTIES}',member='PropertiesChanged',arg0='{DEVICE}'");
+-    bus.add_match_rule(rule.as_str().try_into()?).await?;
+-    let rule = bus::owner_rule(SERVICE);
+-    bus.add_match_rule(rule.as_str().try_into()?).await?;
+-    let mut owner = match bus.get_name_owner(SERVICE.try_into()?).await {
+-        Ok(name) => name.to_string(),
+-        Err(zbus::fdo::Error::NameHasNoOwner(_)) => String::new(),
+-        Err(error) => return Err(error.into()),
+-    };
+-    let mut pending = if owner.is_empty() { None } else { Some(request(&connection).await?) };
+-    while let Some(message) = messages.next().await {
+-        let message = message?;
+-        let header = message.header();
+-        if message.message_type() == Type::Signal
+-            && let Some((old, new)) = owner_change(&message)
+-        {
+-            if bus::apply_owner_change(&mut owner, &old, &new) {
+-                update(id, None);
+-                pending = if owner.is_empty() { None } else { Some(request(&connection).await?) };
+-            }
+-            continue;
+-        }
+-        if owner.is_empty() || !header.sender().is_some_and(|name| name.as_str() == owner) {
+-            continue;
+-        }
+-        match message.message_type() {
+-            Type::Signal if device_changed(&message) => {
+-                update(id, None);
+-                pending = Some(request(&connection).await?);
+-            }
+-            Type::MethodReturn if pending.is_some() && pending == header.reply_serial() => {
+-                pending = None;
+-                if let Some((present, level)) = reading(&message) {
+-                    update(id, Some((present, level)));
+-                }
+-            }
+-            _ => {}
+-        }
+-    }
+-    Ok(())
+-}
+-
+-fn watch(generation: u64) -> Watch {
+-    let (abort, registration) = AbortHandle::new_pair();
+-    let (stop, stopped) = mpsc::channel();
+-    let (stop_polling, polling) = mpsc::channel();
+-    _ = thread::Builder::new().name("loom-power-poll".into()).spawn(move || {
+-        while polling.recv_timeout(POLL) == Err(mpsc::RecvTimeoutError::Timeout) {
+-            deliver(None, true);
+-        }
+-    });
+-    _ = thread::Builder::new().name("loom-power".into()).spawn(move || {
+-        let attempts = futures::stream::repeat(()).then(|()| observe(generation));
+-        let mut attempts = std::pin::pin!(Abortable::new(attempts, registration));
+-        let mut delay = FIRST_RETRY;
+-        loop {
+-            let start = Instant::now();
+-            if zbus::block_on(attempts.next()).is_none() {
+-                break;
+-            }
+-            update(generation, None);
+-            if start.elapsed() >= MAX_RETRY {
+-                delay = FIRST_RETRY;
+-            }
+-            if stopped.recv_timeout(delay) != Err(mpsc::RecvTimeoutError::Timeout) {
+-                break;
+-            }
+-            delay = (delay * 2).min(MAX_RETRY);
+-        }
+-    });
+-    Watch { abort, _stop: [stop, stop_polling] }
+-}
+-
+ #[ffi_export]
+ pub fn loom_power_observe(id: u64, changed: extern "C" fn(u64, bool, f64)) {
+     {
+@@ -343,7 +138,7 @@ pub fn loom_power_observe(id: u64, changed: extern "C" fn(u64, bool, f64)) {
+             power.watch = Some(watch(power.generation));
+         }
+     }
+-    deliver(Some(id), false);
++    deliver(Some(id), None);
+ }
+ 
+ #[ffi_export]
+@@ -355,133 +150,13 @@ pub fn loom_power_stop(id: u64) {
+         && let Some(watch) = power.watch.take()
+     {
+         power.generation += 1;
+-        watch.abort.abort();
++        watch.stop();
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use super::bus::BUS;
+-
+-    fn display<const N: usize>(properties: [(&str, Value<'_>); N]) -> Option<(bool, f64)> {
+-        let call = Message::method_call(PATH, "GetAll").unwrap().build(&DEVICE).unwrap();
+-        let reply = Message::method_return(&call.header()).unwrap().build(&HashMap::from(properties)).unwrap();
+-        reading(&reply)
+-    }
+-
+-    #[test]
+-    fn a_missing_battery_differs_from_a_bad_reading() {
+-        let level = |value| display([("IsPresent", Value::Bool(true)), ("Percentage", value)]);
+-        assert_eq!(level(Value::F64(41.25)), Some((true, 41.25)));
+-        assert_eq!(display([("IsPresent", Value::Bool(false))]), Some((false, 0.)));
+-        assert_eq!(display([("Percentage", Value::F64(33.))]), None);
+-        assert_eq!(display([("IsPresent", Value::Bool(true))]), None);
+-        assert_eq!(level(Value::from("14")), None);
+-        assert_eq!(level(Value::F64(f64::NAN)), None);
+-        assert_eq!(level(Value::F64(f64::INFINITY)), None);
+-        assert_eq!(display([("IsPresent", Value::Bool(false)), ("other", Value::from("a".repeat(BODY_LIMIT)))]), None);
+-    }
+-
+-    #[test]
+-    fn only_changes_to_the_display_battery_trigger_a_read() {
+-        let changed = |path: &str, interface: &str, key: &str| {
+-            let signal = Message::signal(path, PROPERTIES, "PropertiesChanged").unwrap();
+-            let body = (interface, HashMap::<&str, Value>::new(), vec![key]);
+-            device_changed(&signal.build(&body).unwrap())
+-        };
+-        assert!(changed(PATH, DEVICE, "Percentage"));
+-        assert!(changed(PATH, DEVICE, "IsPresent"));
+-        assert!(!changed(PATH, DEVICE, "UpdateTime"));
+-        assert!(!changed(PATH, SERVICE, "Percentage"));
+-        assert!(!changed("/other", DEVICE, "Percentage"));
+-    }
+-
+-    fn owner_signal(sender: &str, path: &str, interface: &str, name: &str, old: &str, new: &str) -> Message {
+-        Message::signal(path, interface, "NameOwnerChanged")
+-            .unwrap()
+-            .sender(sender)
+-            .unwrap()
+-            .build(&(name, old, new))
+-            .unwrap()
+-    }
+-
+-    fn apply_owner_change(current: &mut String, message: &Message) -> bool {
+-        let Some((old, new)) = owner_change(message) else {
+-            return false;
+-        };
+-        bus::apply_owner_change(current, &old, &new)
+-    }
+-
+-    #[test]
+-    fn only_the_bus_can_announce_a_new_owner() {
+-        let check = |sender: &str, path: &str, interface: &str, name: &str| {
+-            let mut owner = ":1.1".to_owned();
+-            let applied = apply_owner_change(&mut owner, &owner_signal(sender, path, interface, name, ":1.1", ":1.2"));
+-            (applied, owner)
+-        };
+-        assert_eq!(check(BUS, "/org/freedesktop/DBus", BUS, SERVICE), (true, ":1.2".to_owned()));
+-        assert_eq!(check(":1.3", "/org/freedesktop/DBus", BUS, SERVICE), (false, ":1.1".to_owned()));
+-        assert_eq!(check(BUS, "/other", BUS, SERVICE), (false, ":1.1".to_owned()));
+-        assert_eq!(check(BUS, "/org/freedesktop/DBus", "other.interface", SERVICE), (false, ":1.1".to_owned()));
+-        assert_eq!(check(BUS, "/org/freedesktop/DBus", BUS, "other.service"), (false, ":1.1".to_owned()));
+-    }
+-
+-    #[test]
+-    fn stale_loss_owner_change_is_ignored() {
+-        let mut owner = ":1.9".to_owned();
+-        let message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", "");
+-        assert!(!apply_owner_change(&mut owner, &message));
+-        assert_eq!(owner, ":1.9");
+-    }
+-
+-    #[test]
+-    fn stale_replace_owner_change_is_ignored() {
+-        let mut owner = ":1.9".to_owned();
+-        let other = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", ":1.7");
+-        assert!(!apply_owner_change(&mut owner, &other));
+-        assert_eq!(owner, ":1.9");
+-        let same_new = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", ":1.9");
+-        assert!(!apply_owner_change(&mut owner, &same_new));
+-        assert_eq!(owner, ":1.9");
+-    }
+-
+-    #[test]
+-    fn stale_activation_owner_change_is_ignored() {
+-        let mut owner = ":1.9".to_owned();
+-        let other = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.5");
+-        assert!(!apply_owner_change(&mut owner, &other));
+-        assert_eq!(owner, ":1.9");
+-        let same_new = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.9");
+-        assert!(!apply_owner_change(&mut owner, &same_new));
+-        assert_eq!(owner, ":1.9");
+-    }
+-
+-    #[test]
+-    fn duplicate_owner_change_is_ignored() {
+-        let mut owner = ":1.2".to_owned();
+-        let message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.2", ":1.2");
+-        assert!(!apply_owner_change(&mut owner, &message));
+-        assert_eq!(owner, ":1.2");
+-        let mut empty = String::new();
+-        let empty_message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", "");
+-        assert!(!apply_owner_change(&mut empty, &empty_message));
+-        assert_eq!(empty, "");
+-    }
+-
+-    #[test]
+-    fn genuine_activation_replace_and_loss_update_owner() {
+-        let mut owner = String::new();
+-        let activation = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.2");
+-        assert!(apply_owner_change(&mut owner, &activation));
+-        assert_eq!(owner, ":1.2");
+-        let replace = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.2", ":1.3");
+-        assert!(apply_owner_change(&mut owner, &replace));
+-        assert_eq!(owner, ":1.3");
+-        let loss = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.3", "");
+-        assert!(apply_owner_change(&mut owner, &loss));
+-        assert_eq!(owner, "");
+-    }
+ 
+     fn listening() -> Readings {
+         let mut readings = Readings::default();
+@@ -510,7 +185,8 @@ mod tests {
+     fn no_battery_is_said_and_an_unreadable_one_is_not() {
+         assert_eq!(of(false, 0.), [(1, Battery::Absent)]);
+         assert_eq!(of(false, 15.), [(1, Battery::Absent)]);
+-        for percentage in [0., -1., 100.5, 204.351, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
++        assert_eq!(of(true, 0.).is_empty(), cfg!(target_os = "linux"));
++        for percentage in [-1., 100.5, 204.351, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+             assert_eq!(of(true, percentage), [], "{percentage}");
+         }
+     }
+@@ -562,89 +238,4 @@ mod tests {
+         assert!(!readings.update(Some((true, 30.))));
+         assert_eq!(after(&mut readings, start, 0, false, None), []);
+     }
+-
+-    #[test]
+-    fn a_callback_finds_no_lock_and_may_observe_and_stop() {
+-        static HEARD: Mutex<Vec<(u64, bool, f64)>> = Mutex::new(Vec::new());
+-        extern "C" fn quiet(_: u64, _: bool, _: f64) {
+-            panic!("a stopped subscription was told");
+-        }
+-        extern "C" fn probe(id: u64, present: bool, percent: f64) {
+-            assert!(POWER.try_lock().is_ok());
+-            loom_power_observe(8, quiet);
+-            loom_power_stop(8);
+-            HEARD.lock().unwrap().push((id, present, percent));
+-        }
+-        let (stops, _stopped): (Vec<_>, Vec<_>) = (0..2).map(|_| mpsc::channel()).unzip();
+-        let mut state = Power { generation: 2, watch: Some(Watch { abort: AbortHandle::new_pair().0, _stop: stops.try_into().unwrap() }), ..Power::default() };
+-        state.readings.unknown_since.insert(7, None);
+-        state.subscribers.insert(7, probe);
+-        *power() = Some(state);
+-        update(1, Some((true, 90.)));
+-        let (done, finished) = mpsc::channel();
+-        thread::spawn(move || {
+-            update(2, Some((true, 41.)));
+-            done.send(()).unwrap();
+-        });
+-        finished.recv_timeout(Duration::from_secs(10)).expect("the callback's own calls returned");
+-        loom_power_stop(7);
+-        update(2, Some((true, 40.)));
+-        assert_eq!(*HEARD.lock().unwrap(), [(7, true, 41.)]);
+-    }
+-
+-    fn supply(root: &Path, name: &str, fields: &[&str]) {
+-        fs::create_dir_all(root.join(name)).unwrap();
+-        fs::write(root.join(name).join("uevent"), fields.iter().map(|field| format!("POWER_SUPPLY_{field}\n")).collect::<String>()).unwrap();
+-    }
+-
+-    fn folder(name: &str) -> std::path::PathBuf {
+-        let root = std::env::temp_dir().join(format!("loom-power-{name}-{}", std::process::id()));
+-        fs::create_dir(&root).unwrap();
+-        root
+-    }
+-
+-    #[test]
+-    fn system_batteries_without_upower() {
+-        let root = folder("system");
+-        assert_eq!(system_battery(&root.join("missing")), None);
+-        let read = |root: &Path| system_battery(root);
+-        supply(&root, "AC", &["TYPE=Mains"]);
+-        supply(&root, "mouse", &["TYPE=Battery", "SCOPE=Device", "CAPACITY=10"]);
+-        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=0"]);
+-        assert_eq!(read(&root), Some(Battery::Absent));
+-        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80", "ENERGY_NOW=32000000", "ENERGY_FULL=40000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(80.)));
+-        supply(&root, "BAT1", &["TYPE=Battery", "ENERGY_FULL=10000000", "CAPACITY=95", "CHARGE_NOW=200000", "CHARGE_FULL=1000000", "VOLTAGE_MIN_DESIGN=10000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(68.)));
+-        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80", "ENERGY_FULL=40000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(68.)));
+-        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=101", "ENERGY_FULL=40000000"]);
+-        assert_eq!(read(&root), None);
+-        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80"]);
+-        assert_eq!(read(&root), None);
+-        supply(&root, "BAT0", &["TYPE=Battery", "ENERGY_NOW=30000000", "ENERGY_FULL=40000000", "ENERGY_EMPTY=10000000", "ENERGY_FULL_DESIGN=50000000", "ENERGY_EMPTY_DESIGN=5000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(55.)));
+-        supply(&root, "BAT1", &["TYPE=Battery", "CHARGE_NOW=100000", "CHARGE_FULL_DESIGN=1200000", "CHARGE_EMPTY_DESIGN=200000", "VOLTAGE_MIN_DESIGN=10000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(50.)));
+-        supply(&root, "BAT1", &["TYPE=Battery", "CAPACITY=40", "CHARGE_FULL_DESIGN=1200000", "CHARGE_EMPTY_DESIGN=200000", "VOLTAGE_MIN_DESIGN=10000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(60.)));
+-        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=0"]);
+-        supply(&root, "BAT0", &["TYPE=Battery", "ENERGY_NOW=30000000", "ENERGY_FULL_DESIGN=50000000"]);
+-        assert_eq!(read(&root), Some(Battery::Level(60.)));
+-        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=1"]);
+-        assert_eq!(read(&root), None);
+-        fs::remove_dir_all(&root).unwrap();
+-    }
+-
+-    #[test]
+-    fn an_unreadable_or_untyped_sibling_does_not_hide_a_battery() {
+-        let root = folder("sibling");
+-        fs::create_dir_all(root.join("unreadable")).unwrap();
+-        assert_eq!(system_battery(&root), None);
+-        supply(&root, "untyped", &["NAME=ucsi"]);
+-        assert_eq!(system_battery(&root), None);
+-        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=73"]);
+-        assert_eq!(system_battery(&root), Some(Battery::Level(73.)));
+-        fs::remove_dir_all(&root).unwrap();
+-    }
+ }
+diff --git a/Devkit/gpui/src/desktop/power/linux.rs b/Devkit/gpui/src/desktop/power/linux.rs
+new file mode 100644
+index 000000000..3f7aa2dff
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/power/linux.rs
+@@ -0,0 +1,443 @@
++use super::super::bus;
++use super::{Battery, deliver, level, update};
++use futures::{
++    StreamExt,
++    future::{AbortHandle, Abortable},
++};
++use std::{
++    collections::HashMap,
++    fs,
++    num::NonZeroU32,
++    path::Path,
++    sync::mpsc,
++    thread,
++    time::{Duration, Instant},
++};
++use zbus::{Connection, Message, MessageStream, connection::Builder, fdo::DBusProxy, message::Type, zvariant::Value};
++
++const SERVICE: &str = "org.freedesktop.UPower";
++const PATH: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
++const DEVICE: &str = "org.freedesktop.UPower.Device";
++const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
++const BODY_LIMIT: usize = 64 << 10;
++
++const FIRST_RETRY: Duration = Duration::from_millis(250);
++const MAX_RETRY: Duration = Duration::from_secs(30);
++const POLL: Duration = Duration::from_secs(30);
++const SUPPLIES: &str = "/sys/class/power_supply";
++
++pub(super) struct Watch {
++    abort: AbortHandle,
++    _stop: [mpsc::Sender<()>; 2],
++}
++
++impl Watch {
++    pub(super) fn stop(self) {
++        self.abort.abort();
++    }
++}
++
++fn number(pack: &HashMap<String, String>, key: &str) -> Option<f64> {
++    pack.get(key)?.parse().ok()
++}
++
++fn charge(pack: &HashMap<String, String>) -> Option<(&'static str, f64, f64, f64)> {
++    let minimum = |unit: &str| number(pack, &format!("{unit}_EMPTY")).or_else(|| number(pack, &format!("{unit}_EMPTY_DESIGN"))).unwrap_or(0.);
++    let mut estimate = None;
++    for threshold in ["FULL", "FULL_DESIGN"] {
++        for unit in ["ENERGY", "CHARGE"] {
++            let Some(full) = number(pack, &format!("{unit}_{threshold}")) else { continue };
++            let current = format!("{unit}_NOW");
++            if let Some(now) = number(pack, &current) {
++                return Some((unit, now, full, minimum(unit)));
++            }
++            if estimate.is_some() || pack.contains_key(&current) {
++                continue;
++            }
++            let Some(percent) = number(pack, "CAPACITY").filter(|percent| (0.0..=100.0).contains(percent)) else { continue };
++            let empty = minimum(unit);
++            estimate = Some((unit, empty + (full - empty) * percent / 100., full, empty));
++        }
++    }
++    estimate
++}
++
++fn system_battery(directory: &Path) -> Option<Battery> {
++    let mut packs = Vec::new();
++    let mut unreadable = false;
++    for supply in fs::read_dir(directory).ok()? {
++        let Ok(data) = supply.and_then(|supply| fs::read(supply.path().join("uevent"))) else {
++            unreadable = true;
++            continue;
++        };
++        let fields: HashMap<String, String> = String::from_utf8_lossy(&data)
++            .lines()
++            .filter_map(|line| line.strip_prefix("POWER_SUPPLY_")?.split_once('='))
++            .filter(|(key, value)| !key.is_empty() && !value.is_empty())
++            .map(|(key, value)| (key.to_owned(), value.to_owned()))
++            .collect();
++        let Some(kind) = fields.get("TYPE") else {
++            unreadable = true;
++            continue;
++        };
++        if kind == "Battery" && fields.get("SCOPE").is_none_or(|scope| scope != "Device") && fields.get("PRESENT").is_none_or(|present| present != "0") {
++            packs.push(fields);
++        }
++    }
++    if packs.is_empty() {
++        return (!unreadable).then_some(Battery::Absent);
++    }
++    if let [pack] = packs.as_slice()
++        && let Some(capacity) = number(pack, "CAPACITY")
++    {
++        return level(capacity);
++    }
++    let (mut remaining, mut total) = (0., 0.);
++    for pack in &packs {
++        let (unit, now, full, empty) = charge(pack)?;
++        if !(now >= 0. && empty >= 0. && full > empty) {
++            return None;
++        }
++        let scale = if unit == "ENERGY" || packs.len() == 1 {
++            1.
++        } else {
++            number(pack, "VOLTAGE_MIN_DESIGN").filter(|voltage| *voltage > 0.)? / 1_000_000.
++        };
++        remaining += (now.max(empty).min(full) - empty) * scale;
++        total += (full - empty) * scale;
++    }
++    level((10_000. * remaining / total).round() / 100.)
++}
++
++fn system_supplies() -> Option<Battery> {
++    system_battery(Path::new(SUPPLIES))
++}
++
++fn reading(message: &Message) -> Option<(bool, f64)> {
++    let body = message.body();
++    if body.data().len() > BODY_LIMIT {
++        return None;
++    }
++    let properties: HashMap<&str, Value> = body.deserialize().ok()?;
++    match (properties.get("IsPresent"), properties.get("Percentage")) {
++        (Some(Value::Bool(false)), _) => Some((false, 0.)),
++        (Some(Value::Bool(true)), Some(Value::F64(level))) if level.is_finite() => Some((true, *level)),
++        _ => None,
++    }
++}
++
++fn device_changed(message: &Message) -> bool {
++    let header = message.header();
++    let body = message.body();
++    header.path().is_some_and(|path| path.as_str() == PATH)
++        && header.interface().is_some_and(|name| name.as_str() == PROPERTIES)
++        && header.member().is_some_and(|name| name.as_str() == "PropertiesChanged")
++        && body.data().len() <= BODY_LIMIT
++        && body.deserialize::<(&str, HashMap<&str, Value>, Vec<&str>)>().is_ok_and(|(interface, changed, invalidated)| {
++            interface == DEVICE && ["IsPresent", "Percentage"].iter().any(|key| changed.contains_key(key) || invalidated.contains(key))
++        })
++}
++
++fn owner_change(message: &Message) -> Option<(String, String)> {
++    let body = bus::owner_signal(message)?;
++    if body.data().len() > BODY_LIMIT {
++        return None;
++    }
++    let (name, old, new): (&str, &str, &str) = body.deserialize().ok()?;
++    (name == SERVICE).then(|| (old.to_owned(), new.to_owned()))
++}
++
++async fn request(connection: &Connection) -> zbus::Result<NonZeroU32> {
++    let call = Message::method_call(PATH, "GetAll")?.destination(SERVICE)?.interface(PROPERTIES)?.build(&DEVICE)?;
++    connection.send(&call).await?;
++    Ok(call.primary_header().serial_num())
++}
++
++async fn observe(id: u64) -> zbus::Result<()> {
++    let connection = Builder::system()?.method_timeout(Duration::from_secs(3)).build().await?;
++    let bus = DBusProxy::new(&connection).await?;
++    let mut messages = MessageStream::from(&connection);
++    let rule = format!("type='signal',sender='{SERVICE}',path='{PATH}',interface='{PROPERTIES}',member='PropertiesChanged',arg0='{DEVICE}'");
++    bus.add_match_rule(rule.as_str().try_into()?).await?;
++    let rule = bus::owner_rule(SERVICE);
++    bus.add_match_rule(rule.as_str().try_into()?).await?;
++    let mut owner = match bus.get_name_owner(SERVICE.try_into()?).await {
++        Ok(name) => name.to_string(),
++        Err(zbus::fdo::Error::NameHasNoOwner(_)) => String::new(),
++        Err(error) => return Err(error.into()),
++    };
++    let mut pending = if owner.is_empty() { None } else { Some(request(&connection).await?) };
++    while let Some(message) = messages.next().await {
++        let message = message?;
++        let header = message.header();
++        if message.message_type() == Type::Signal
++            && let Some((old, new)) = owner_change(&message)
++        {
++            if bus::apply_owner_change(&mut owner, &old, &new) {
++                update(id, None);
++                pending = if owner.is_empty() { None } else { Some(request(&connection).await?) };
++            }
++            continue;
++        }
++        if owner.is_empty() || !header.sender().is_some_and(|name| name.as_str() == owner) {
++            continue;
++        }
++        match message.message_type() {
++            Type::Signal if device_changed(&message) => {
++                update(id, None);
++                pending = Some(request(&connection).await?);
++            }
++            Type::MethodReturn if pending.is_some() && pending == header.reply_serial() => {
++                pending = None;
++                if let Some((present, level)) = reading(&message) {
++                    update(id, Some((present, level)));
++                }
++            }
++            _ => {}
++        }
++    }
++    Ok(())
++}
++
++pub(super) fn watch(generation: u64) -> Watch {
++    let (abort, registration) = AbortHandle::new_pair();
++    let (stop, stopped) = mpsc::channel();
++    let (stop_polling, polling) = mpsc::channel();
++    _ = thread::Builder::new().name("loom-power-poll".into()).spawn(move || {
++        while polling.recv_timeout(POLL) == Err(mpsc::RecvTimeoutError::Timeout) {
++            deliver(None, Some(system_supplies));
++        }
++    });
++    _ = thread::Builder::new().name("loom-power".into()).spawn(move || {
++        let attempts = futures::stream::repeat(()).then(|()| observe(generation));
++        let mut attempts = std::pin::pin!(Abortable::new(attempts, registration));
++        let mut delay = FIRST_RETRY;
++        loop {
++            let start = Instant::now();
++            if zbus::block_on(attempts.next()).is_none() {
++                break;
++            }
++            update(generation, None);
++            if start.elapsed() >= MAX_RETRY {
++                delay = FIRST_RETRY;
++            }
++            if stopped.recv_timeout(delay) != Err(mpsc::RecvTimeoutError::Timeout) {
++                break;
++            }
++            delay = (delay * 2).min(MAX_RETRY);
++        }
++    });
++    Watch { abort, _stop: [stop, stop_polling] }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use super::super::{POWER, Power, loom_power_observe, loom_power_stop, power};
++    use super::bus::BUS;
++    use std::sync::Mutex;
++
++    fn display<const N: usize>(properties: [(&str, Value<'_>); N]) -> Option<(bool, f64)> {
++        let call = Message::method_call(PATH, "GetAll").unwrap().build(&DEVICE).unwrap();
++        let reply = Message::method_return(&call.header()).unwrap().build(&HashMap::from(properties)).unwrap();
++        reading(&reply)
++    }
++
++    #[test]
++    fn a_missing_battery_differs_from_a_bad_reading() {
++        let level = |value| display([("IsPresent", Value::Bool(true)), ("Percentage", value)]);
++        assert_eq!(level(Value::F64(41.25)), Some((true, 41.25)));
++        assert_eq!(display([("IsPresent", Value::Bool(false))]), Some((false, 0.)));
++        assert_eq!(display([("Percentage", Value::F64(33.))]), None);
++        assert_eq!(display([("IsPresent", Value::Bool(true))]), None);
++        assert_eq!(level(Value::from("14")), None);
++        assert_eq!(level(Value::F64(f64::NAN)), None);
++        assert_eq!(level(Value::F64(f64::INFINITY)), None);
++        assert_eq!(display([("IsPresent", Value::Bool(false)), ("other", Value::from("a".repeat(BODY_LIMIT)))]), None);
++    }
++
++    #[test]
++    fn only_changes_to_the_display_battery_trigger_a_read() {
++        let changed = |path: &str, interface: &str, key: &str| {
++            let signal = Message::signal(path, PROPERTIES, "PropertiesChanged").unwrap();
++            let body = (interface, HashMap::<&str, Value>::new(), vec![key]);
++            device_changed(&signal.build(&body).unwrap())
++        };
++        assert!(changed(PATH, DEVICE, "Percentage"));
++        assert!(changed(PATH, DEVICE, "IsPresent"));
++        assert!(!changed(PATH, DEVICE, "UpdateTime"));
++        assert!(!changed(PATH, SERVICE, "Percentage"));
++        assert!(!changed("/other", DEVICE, "Percentage"));
++    }
++
++    fn owner_signal(sender: &str, path: &str, interface: &str, name: &str, old: &str, new: &str) -> Message {
++        Message::signal(path, interface, "NameOwnerChanged")
++            .unwrap()
++            .sender(sender)
++            .unwrap()
++            .build(&(name, old, new))
++            .unwrap()
++    }
++
++    fn apply_owner_change(current: &mut String, message: &Message) -> bool {
++        let Some((old, new)) = owner_change(message) else {
++            return false;
++        };
++        bus::apply_owner_change(current, &old, &new)
++    }
++
++    #[test]
++    fn only_the_bus_can_announce_a_new_owner() {
++        let check = |sender: &str, path: &str, interface: &str, name: &str| {
++            let mut owner = ":1.1".to_owned();
++            let applied = apply_owner_change(&mut owner, &owner_signal(sender, path, interface, name, ":1.1", ":1.2"));
++            (applied, owner)
++        };
++        assert_eq!(check(BUS, "/org/freedesktop/DBus", BUS, SERVICE), (true, ":1.2".to_owned()));
++        assert_eq!(check(":1.3", "/org/freedesktop/DBus", BUS, SERVICE), (false, ":1.1".to_owned()));
++        assert_eq!(check(BUS, "/other", BUS, SERVICE), (false, ":1.1".to_owned()));
++        assert_eq!(check(BUS, "/org/freedesktop/DBus", "other.interface", SERVICE), (false, ":1.1".to_owned()));
++        assert_eq!(check(BUS, "/org/freedesktop/DBus", BUS, "other.service"), (false, ":1.1".to_owned()));
++    }
++
++    #[test]
++    fn stale_loss_owner_change_is_ignored() {
++        let mut owner = ":1.9".to_owned();
++        let message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", "");
++        assert!(!apply_owner_change(&mut owner, &message));
++        assert_eq!(owner, ":1.9");
++    }
++
++    #[test]
++    fn stale_replace_owner_change_is_ignored() {
++        let mut owner = ":1.9".to_owned();
++        let other = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", ":1.7");
++        assert!(!apply_owner_change(&mut owner, &other));
++        assert_eq!(owner, ":1.9");
++        let same_new = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", ":1.9");
++        assert!(!apply_owner_change(&mut owner, &same_new));
++        assert_eq!(owner, ":1.9");
++    }
++
++    #[test]
++    fn stale_activation_owner_change_is_ignored() {
++        let mut owner = ":1.9".to_owned();
++        let other = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.5");
++        assert!(!apply_owner_change(&mut owner, &other));
++        assert_eq!(owner, ":1.9");
++        let same_new = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.9");
++        assert!(!apply_owner_change(&mut owner, &same_new));
++        assert_eq!(owner, ":1.9");
++    }
++
++    #[test]
++    fn duplicate_owner_change_is_ignored() {
++        let mut owner = ":1.2".to_owned();
++        let message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.2", ":1.2");
++        assert!(!apply_owner_change(&mut owner, &message));
++        assert_eq!(owner, ":1.2");
++        let mut empty = String::new();
++        let empty_message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", "");
++        assert!(!apply_owner_change(&mut empty, &empty_message));
++        assert_eq!(empty, "");
++    }
++
++    #[test]
++    fn genuine_activation_replace_and_loss_update_owner() {
++        let mut owner = String::new();
++        let activation = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.2");
++        assert!(apply_owner_change(&mut owner, &activation));
++        assert_eq!(owner, ":1.2");
++        let replace = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.2", ":1.3");
++        assert!(apply_owner_change(&mut owner, &replace));
++        assert_eq!(owner, ":1.3");
++        let loss = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.3", "");
++        assert!(apply_owner_change(&mut owner, &loss));
++        assert_eq!(owner, "");
++    }
++
++    #[test]
++    fn a_callback_finds_no_lock_and_may_observe_and_stop() {
++        static HEARD: Mutex<Vec<(u64, bool, f64)>> = Mutex::new(Vec::new());
++        extern "C" fn quiet(_: u64, _: bool, _: f64) {
++            panic!("a stopped subscription was told");
++        }
++        extern "C" fn probe(id: u64, present: bool, percent: f64) {
++            assert!(POWER.try_lock().is_ok());
++            loom_power_observe(8, quiet);
++            loom_power_stop(8);
++            HEARD.lock().unwrap().push((id, present, percent));
++        }
++        let (stops, _stopped): (Vec<_>, Vec<_>) = (0..2).map(|_| mpsc::channel()).unzip();
++        let mut state = Power { generation: 2, watch: Some(Watch { abort: AbortHandle::new_pair().0, _stop: stops.try_into().unwrap() }), ..Power::default() };
++        state.readings.unknown_since.insert(7, None);
++        state.subscribers.insert(7, probe);
++        *power() = Some(state);
++        update(1, Some((true, 90.)));
++        let (done, finished) = mpsc::channel();
++        thread::spawn(move || {
++            update(2, Some((true, 41.)));
++            done.send(()).unwrap();
++        });
++        finished.recv_timeout(Duration::from_secs(10)).expect("the callback's own calls returned");
++        loom_power_stop(7);
++        update(2, Some((true, 40.)));
++        assert_eq!(*HEARD.lock().unwrap(), [(7, true, 41.)]);
++    }
++
++    fn supply(root: &Path, name: &str, fields: &[&str]) {
++        fs::create_dir_all(root.join(name)).unwrap();
++        fs::write(root.join(name).join("uevent"), fields.iter().map(|field| format!("POWER_SUPPLY_{field}\n")).collect::<String>()).unwrap();
++    }
++
++    fn folder(name: &str) -> std::path::PathBuf {
++        let root = std::env::temp_dir().join(format!("loom-power-{name}-{}", std::process::id()));
++        fs::create_dir(&root).unwrap();
++        root
++    }
++
++    #[test]
++    fn system_batteries_without_upower() {
++        let root = folder("system");
++        assert_eq!(system_battery(&root.join("missing")), None);
++        let read = |root: &Path| system_battery(root);
++        supply(&root, "AC", &["TYPE=Mains"]);
++        supply(&root, "mouse", &["TYPE=Battery", "SCOPE=Device", "CAPACITY=10"]);
++        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=0"]);
++        assert_eq!(read(&root), Some(Battery::Absent));
++        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80", "ENERGY_NOW=32000000", "ENERGY_FULL=40000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(80.)));
++        supply(&root, "BAT1", &["TYPE=Battery", "ENERGY_FULL=10000000", "CAPACITY=95", "CHARGE_NOW=200000", "CHARGE_FULL=1000000", "VOLTAGE_MIN_DESIGN=10000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(68.)));
++        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80", "ENERGY_FULL=40000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(68.)));
++        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=101", "ENERGY_FULL=40000000"]);
++        assert_eq!(read(&root), None);
++        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=80"]);
++        assert_eq!(read(&root), None);
++        supply(&root, "BAT0", &["TYPE=Battery", "ENERGY_NOW=30000000", "ENERGY_FULL=40000000", "ENERGY_EMPTY=10000000", "ENERGY_FULL_DESIGN=50000000", "ENERGY_EMPTY_DESIGN=5000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(55.)));
++        supply(&root, "BAT1", &["TYPE=Battery", "CHARGE_NOW=100000", "CHARGE_FULL_DESIGN=1200000", "CHARGE_EMPTY_DESIGN=200000", "VOLTAGE_MIN_DESIGN=10000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(50.)));
++        supply(&root, "BAT1", &["TYPE=Battery", "CAPACITY=40", "CHARGE_FULL_DESIGN=1200000", "CHARGE_EMPTY_DESIGN=200000", "VOLTAGE_MIN_DESIGN=10000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(60.)));
++        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=0"]);
++        supply(&root, "BAT0", &["TYPE=Battery", "ENERGY_NOW=30000000", "ENERGY_FULL_DESIGN=50000000"]);
++        assert_eq!(read(&root), Some(Battery::Level(60.)));
++        supply(&root, "BAT1", &["TYPE=Battery", "PRESENT=1"]);
++        assert_eq!(read(&root), None);
++        fs::remove_dir_all(&root).unwrap();
++    }
++
++    #[test]
++    fn an_unreadable_or_untyped_sibling_does_not_hide_a_battery() {
++        let root = folder("sibling");
++        fs::create_dir_all(root.join("unreadable")).unwrap();
++        assert_eq!(system_battery(&root), None);
++        supply(&root, "untyped", &["NAME=ucsi"]);
++        assert_eq!(system_battery(&root), None);
++        supply(&root, "BAT0", &["TYPE=Battery", "CAPACITY=73"]);
++        assert_eq!(system_battery(&root), Some(Battery::Level(73.)));
++        fs::remove_dir_all(&root).unwrap();
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/power/windows.rs b/Devkit/gpui/src/desktop/power/windows.rs
+new file mode 100644
+index 000000000..14cda10f6
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/power/windows.rs
+@@ -0,0 +1,123 @@
++use super::super::audio::lock;
++use super::update;
++use loom_win32_shell::resources::{PowerWatch, battery};
++use std::{
++    sync::{
++        Mutex,
++        mpsc::{Sender, channel},
++    },
++    thread,
++};
++
++const UNKNOWN: u8 = 255;
++const NO_BATTERY: u8 = 128;
++
++static CHANGES: Mutex<Option<Sender<()>>> = Mutex::new(None);
++
++pub(super) struct Watch;
++
++impl Watch {
++    pub(super) fn stop(self) {
++        *lock(&CHANGES) = None;
++    }
++}
++
++extern "C" fn changed() {
++    if let Some(changes) = lock(&CHANGES).as_ref() {
++        _ = changes.send(());
++    }
++}
++
++fn reading((flag, percent): (u8, u8)) -> Option<(bool, f64)> {
++    match flag {
++        UNKNOWN => None,
++        flag if flag & NO_BATTERY != 0 => Some((false, 0.)),
++        _ => (percent <= 100).then_some((true, percent.into())),
++    }
++}
++
++pub(super) fn watch(generation: u64) -> Watch {
++    let (changes, changed_again) = channel();
++    _ = changes.send(());
++    *lock(&CHANGES) = Some(changes);
++    _ = thread::Builder::new().name("loom-power".into()).spawn(move || {
++        let _watch = PowerWatch::new(changed);
++        while changed_again.recv().is_ok() {
++            while changed_again.try_recv().is_ok() {}
++            if let Some(reading) = battery().and_then(reading) {
++                update(generation, Some(reading));
++            }
++        }
++    });
++    Watch
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::{loom_power_observe, loom_power_stop, power};
++    use super::*;
++    use std::{
++        sync::atomic::{AtomicU32, Ordering::SeqCst},
++        thread::sleep,
++        time::{Duration, Instant},
++    };
++
++    #[test]
++    fn a_battery_has_a_level_whatever_its_charge_flags_say() {
++        for (flag, percent) in [(0, 50), (1, 100), (2, 20), (6, 4), (6, 0), (8, 40), (9, 90), (10, 15)] {
++            assert_eq!(reading((flag, percent)), Some((true, percent.into())), "{flag} {percent}");
++        }
++    }
++
++    #[test]
++    fn a_computer_without_a_battery_reports_that() {
++        for percent in [0, 15, 100, 255] {
++            assert_eq!(reading((NO_BATTERY, percent)), Some((false, 0.)), "{percent}");
++        }
++    }
++
++    #[test]
++    fn an_unknown_status_is_no_reading() {
++        for (flag, percent) in [(255, 255), (255, 0), (255, 50), (0, 255), (8, 255), (1, 101)] {
++            assert_eq!(reading((flag, percent)), None, "{flag} {percent}");
++        }
++    }
++
++    #[test]
++    fn the_battery_of_windows_reaches_each_subscription_until_it_stops() {
++        static CALLS: AtomicU32 = AtomicU32::new(0);
++        extern "C" fn told(_: u64, present: bool, percent: f64) {
++            let status = battery().and_then(reading).unwrap();
++            assert_eq!(present, status.0);
++            assert!((0.0..=100.0).contains(&percent));
++            CALLS.fetch_add(1, SeqCst);
++        }
++        let known = battery().and_then(reading).is_some();
++        let wait = || {
++            let start = Instant::now();
++            while known && CALLS.load(SeqCst) == 0 {
++                assert!(start.elapsed() < Duration::from_secs(5), "Windows reported nothing");
++                sleep(Duration::from_millis(10));
++            }
++        };
++        loom_power_observe(1, told);
++        wait();
++        for _ in 0..50 {
++            loom_power_observe(2, told);
++            loom_power_stop(2);
++        }
++        loom_power_stop(1);
++        assert!(power().as_ref().unwrap().watch.is_none() && lock(&CHANGES).is_none());
++        for _ in 0..50 {
++            loom_power_observe(1, told);
++            loom_power_stop(1);
++        }
++        sleep(Duration::from_millis(100));
++        CALLS.store(0, SeqCst);
++        sleep(Duration::from_millis(300));
++        assert_eq!(CALLS.load(SeqCst), 0);
++        loom_power_observe(1, told);
++        wait();
++        loom_power_stop(1);
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/resources.rs b/Devkit/gpui/src/desktop/resources.rs
+index 332cf4f4a..a0b1bd60f 100644
+--- a/Devkit/gpui/src/desktop/resources.rs
++++ b/Devkit/gpui/src/desktop/resources.rs
+@@ -1,29 +1,35 @@
+ use super::audio::lock;
+-use loom_win32_shell::resources::{MemoryWatch, PowerWatch, memory_is};
++use loom_win32_shell::resources::MemoryWatch;
+ use safer_ffi::prelude::*;
+ use std::sync::Mutex;
++use winsafe::GlobalMemoryStatusEx;
+ 
+-static POWER: Mutex<Option<PowerWatch>> = Mutex::new(None);
+-static MEMORY: Mutex<Option<MemoryWatch>> = Mutex::new(None);
+-
+-#[ffi_export]
+-pub fn loom_power_observe(changed: extern "C" fn()) {
+-    *lock(&POWER) = Some(PowerWatch::new(changed));
+-}
++const CALM: u32 = 0;
++const WARNING: u32 = 1;
++const CRITICAL: u32 = 2;
+ 
+-#[ffi_export]
+-pub fn loom_power_stop() {
+-    *lock(&POWER) = None;
+-}
++static MEMORY: Mutex<Option<MemoryWatch>> = Mutex::new(None);
+ 
+-#[ffi_export]
+-pub fn loom_memory_low() -> bool {
+-    memory_is(true)
++fn level(low: bool, available: u64, limit: u64) -> Option<u32> {
++    let known = low || (limit > 0 && available <= limit);
++    known.then_some(if available < limit / 20 {
++        CRITICAL
++    } else if low || available < limit / 10 {
++        WARNING
++    } else {
++        CALM
++    })
+ }
+ 
+ #[ffi_export]
+-pub fn loom_memory_observe(low: extern "C" fn()) {
+-    *lock(&MEMORY) = MemoryWatch::new(true, low).ok();
++pub fn loom_memory_observe(changed: extern "C" fn(u32)) {
++    let read = move |low| {
++        let status = GlobalMemoryStatusEx().ok();
++        if let Some(level) = status.and_then(|status| level(low, status.ullAvailPageFile, status.ullTotalPageFile)) {
++            changed(level);
++        }
++    };
++    *lock(&MEMORY) = MemoryWatch::new(true, read).ok();
+ }
+ 
+ #[ffi_export]
+@@ -35,63 +41,56 @@ pub fn loom_memory_stop() {
+ mod tests {
+     use super::*;
+     use std::{
+-        sync::atomic::{AtomicU32, Ordering::SeqCst},
++        sync::{
++            atomic::{AtomicU32, Ordering::SeqCst},
++            mpsc::{RecvTimeoutError, channel},
++        },
+         thread::sleep,
+-        time::{Duration, Instant},
++        time::Duration,
+     };
+ 
+-    #[track_caller]
+-    fn wait(calls: &AtomicU32) {
+-        let start = Instant::now();
+-        while calls.load(SeqCst) == 0 {
+-            assert!(
+-                start.elapsed() < Duration::from_secs(5),
+-                "Windows reported nothing"
+-            );
+-            sleep(Duration::from_millis(10));
+-        }
+-    }
+-
+     #[test]
+-    fn power_settings_are_reported_until_the_watch_stops() {
+-        static CALLS: AtomicU32 = AtomicU32::new(0);
+-        extern "C" fn changed() {
+-            CALLS.fetch_add(1, SeqCst);
+-        }
+-        loom_power_observe(changed);
+-        wait(&CALLS);
+-        for _ in 0..50 {
+-            loom_power_observe(changed);
+-            loom_power_stop();
++    fn little_memory_has_a_level_and_an_impossible_limit_is_ignored() {
++        for (low, available, limit, expected) in [
++            (false, 1000, 1000, Some(CALM)),
++            (false, 100, 1000, Some(CALM)),
++            (false, 99, 1000, Some(WARNING)),
++            (false, 50, 1000, Some(WARNING)),
++            (false, 49, 1000, Some(CRITICAL)),
++            (false, 0, 1000, Some(CRITICAL)),
++            (true, 1000, 1000, Some(WARNING)),
++            (true, 10, 1000, Some(CRITICAL)),
++            (true, 0, 0, Some(WARNING)),
++            (false, 0, 0, None),
++            (false, 11, 10, None),
++            (false, u64::MAX / 11, u64::MAX, Some(WARNING)),
++            (false, u64::MAX, u64::MAX, Some(CALM)),
++        ] {
++            assert_eq!(level(low, available, limit), expected, "{low} {available} {limit}");
+         }
+-        let calls = CALLS.load(SeqCst);
+-        sleep(Duration::from_millis(300));
+-        assert_eq!(CALLS.load(SeqCst), calls);
+-        CALLS.store(0, SeqCst);
+-        loom_power_observe(changed);
+-        wait(&CALLS);
+-        loom_power_stop();
+     }
+ 
+     #[test]
+-    fn a_memory_level_is_reported_once_while_it_lasts_and_the_watch_stops_at_once() {
++    fn the_memory_of_windows_is_read_at_once_and_not_after_the_watch_stops() {
+         static CALLS: AtomicU32 = AtomicU32::new(0);
+-        extern "C" fn reached() {
++        extern "C" fn read(level: u32) {
++            assert!(level <= CRITICAL);
+             CALLS.fetch_add(1, SeqCst);
+         }
+-        assert!(memory_is(false) && !loom_memory_low());
+-        loom_memory_observe(reached);
+-        assert!(lock(&MEMORY).is_some());
+-        sleep(Duration::from_millis(100));
+-        assert_eq!(CALLS.load(SeqCst), 0);
+-        let start = Instant::now();
++        loom_memory_observe(read);
++        sleep(Duration::from_secs(1));
++        assert_eq!(CALLS.load(SeqCst), 1);
+         loom_memory_stop();
+         assert!(lock(&MEMORY).is_none());
+-        let watch = MemoryWatch::new(false, reached).unwrap();
+-        wait(&CALLS);
+-        sleep(Duration::from_millis(300));
++    }
++
++    #[test]
++    fn a_lasting_level_is_read_once_in_a_pause_and_a_stopped_watch_ends_its_thread() {
++        let (tell, told) = channel();
++        let watch = MemoryWatch::new(false, move |reached| tell.send(reached).unwrap()).unwrap();
++        assert!(told.recv_timeout(Duration::from_secs(5)).unwrap());
++        assert_eq!(told.recv_timeout(Duration::from_millis(300)), Err(RecvTimeoutError::Timeout));
+         drop(watch);
+-        assert_eq!(CALLS.load(SeqCst), 1);
+-        assert!(start.elapsed() < Duration::from_secs(8));
++        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Err(RecvTimeoutError::Disconnected));
+     }
+ }
+diff --git a/Devkit/gpui/windows_shell/src/resources.rs b/Devkit/gpui/windows_shell/src/resources.rs
+index 39dc77275..70eff59f5 100644
+--- a/Devkit/gpui/windows_shell/src/resources.rs
++++ b/Devkit/gpui/windows_shell/src/resources.rs
+@@ -3,7 +3,7 @@ use std::{
+     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+     ptr::{null_mut, with_exposed_provenance_mut},
+     sync::{Arc, OnceLock},
+-    thread::{Builder, JoinHandle},
++    thread::Builder,
+ };
+ use windows::{
+     Win32::{
+@@ -14,13 +14,12 @@ use windows::{
+                 LowMemoryResourceNotification,
+             },
+             Power::{
+-                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerSettingRegisterNotification,
+-                PowerSettingUnregisterNotification,
++                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, GetSystemPowerStatus, HPOWERNOTIFY,
++                PowerSettingRegisterNotification, PowerSettingUnregisterNotification,
++                SYSTEM_POWER_STATUS,
+             },
+             SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING},
+-            Threading::{
+-                CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+-            },
++            Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
+         },
+         UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK,
+     },
+@@ -79,6 +78,12 @@ impl Drop for PowerWatch {
+     }
+ }
+ 
++pub fn battery() -> Option<(u8, u8)> {
++    let mut status = SYSTEM_POWER_STATUS::default();
++    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
++    Some((status.BatteryFlag, status.BatteryLifePercent))
++}
++
+ fn raw(handle: &OwnedHandle) -> HANDLE {
+     HANDLE(handle.as_raw_handle())
+ }
+@@ -96,43 +101,38 @@ fn memory(low: bool) -> Result<OwnedHandle> {
+     }
+ }
+ 
+-pub fn memory_is(low: bool) -> bool {
+-    memory(low).is_ok_and(|level| unsafe { WaitForSingleObject(raw(&level), 0) } == WAIT_OBJECT_0)
++fn reached(level: &OwnedHandle) -> bool {
++    unsafe { WaitForSingleObject(raw(level), 0) == WAIT_OBJECT_0 }
+ }
+ 
+-pub struct MemoryWatch {
+-    stop: Arc<OwnedHandle>,
+-    thread: Option<JoinHandle<()>>,
+-}
++pub struct MemoryWatch(Arc<OwnedHandle>);
+ 
+ impl MemoryWatch {
+-    pub fn new(low: bool, changed: Changed) -> Result<Self> {
++    pub fn new(low: bool, mut read: impl FnMut(bool) + Send + 'static) -> Result<Self> {
+         let level = memory(low)?;
+         let stop = Arc::new(unsafe {
+             OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None)?.0)
+         });
+         let stopped = stop.clone();
+         let watch = move || {
+-            while unsafe { WaitForMultipleObjects(&[raw(&stopped), raw(&level)], false, INFINITE) }
+-                == WAIT_EVENT(WAIT_OBJECT_0.0 + 1)
+-            {
+-                changed();
+-                if unsafe { WaitForSingleObject(raw(&stopped), PAUSE) } != WAIT_TIMEOUT {
++            loop {
++                let lasts = reached(&level);
++                read(lasts);
++                let handles = [raw(&stopped), raw(&level)];
++                let awaited = if lasts { &handles[..1] } else { &handles[..] };
++                let woken = unsafe { WaitForMultipleObjects(awaited, false, PAUSE) };
++                if woken != WAIT_TIMEOUT && woken != WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
+                     break;
+                 }
+             }
+         };
+-        Ok(Self {
+-            stop,
+-            thread: Some(Builder::new().name("loom-memory".into()).spawn(watch)?),
+-        })
++        Builder::new().name("loom-memory".into()).spawn(watch)?;
++        Ok(Self(stop))
+     }
+ }
+ 
+ impl Drop for MemoryWatch {
+     fn drop(&mut self) {
+-        if unsafe { SetEvent(raw(&self.stop)) }.is_ok() {
+-            let _ = self.thread.take().map(JoinHandle::join);
+-        }
++        let _ = unsafe { SetEvent(raw(&self.0)) };
+     }
+ }
