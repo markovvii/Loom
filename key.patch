@@ -1,0 +1,52 @@
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostKeyboard.swift b/Devkit/desktop/Sources/WindowsClipboard/HostKeyboard.swift
+index ab5452c06380cb4176d4b2d11ca0cf2dd7d350f2..eb648fe11a4ca3e933947b74ec524059749efbe6 100644
+--- a/Devkit/desktop/Sources/WindowsClipboard/HostKeyboard.swift
++++ b/Devkit/desktop/Sources/WindowsClipboard/HostKeyboard.swift
+@@ -3,12 +3,11 @@ import CLoomHost
+ import Foundation
+ 
+ enum HostKeyboard {
+-    static let selectionDidChange = Notification.Name("WindowsClipboard.keyboardSelectionDidChange")
+     private static let lock = NSLock()
+     private static var found: (all: [String], selected: String?) = ([], nil)
+ 
+     static func connect() -> () -> (all: [String], selected: String?)? {
+-        loom_keyboard_observe { WindowsPlatform.onMain { NotificationCenter.default.post(name: HostKeyboard.selectionDidChange, object: nil) } }
++        loom_keyboard_observe { WindowsPlatform.onMain { NotificationCenter.default.post(name: WindowsPlatform.keyboardSelectionDidChange, object: nil) } }
+         return languages
+     }
+ 
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift b/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift
+index c670150b71b026f56cb13e11cb5974d17ae926e7..4228672f61d26da7b61321ee7d55bcd29b5b4980 100644
+--- a/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift
++++ b/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift
+@@ -74,6 +74,7 @@ public final class WindowsPlatform: HostServices {
+     #else
+     public var biometricsAvailable: Bool { base.biometricsAvailable }
+     #endif
++    static let keyboardSelectionDidChange = Notification.Name("WindowsClipboard.keyboardSelectionDidChange")
+ 
+     init(_ pasteboard: PlatformPasteboard, notifications: PlatformNotifications? = nil, idle: (() -> TimeInterval)? = nil, tray: TrayOwner? = nil, appearance: WindowsAppearanceCenter? = nil, window: HostWindowControl? = nil,
+          secrets: PlatformSecrets? = nil, webViews: PlatformWebViews? = nil, keyboard: (() -> (all: [String], selected: String?)?)? = nil, shortcuts: DesktopShortcutMonitor? = nil, assistive: WindowsAssistiveSource? = nil,
+@@ -86,7 +87,7 @@ public final class WindowsPlatform: HostServices {
+         self.notifications = notifications ?? base.notifications
+         input = idle.map { [base] in
+             HostInput(base: base.input, idle: $0, languages: keyboard ?? { nil },
+-                      selectionDidChange: keyboard.map { _ in HostKeyboard.selectionDidChange }, shortcuts: shortcuts)
++                      selectionDidChange: keyboard.map { _ in Self.keyboardSelectionDidChange }, shortcuts: shortcuts)
+         } ?? base.input
+         let items = tray.map { StatusItems(owner: $0, title: ProcessInfo.processInfo.processName) }
+         let appHost = items == nil && appearance == nil && window == nil ? nil
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/KeyboardTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/KeyboardTests.swift
+index 26037e678745fbf4d54730d64ac74f07fb6fde04..a581d32d19183ffea3dc5848ab68da7228cb99fd 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/KeyboardTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/KeyboardTests.swift
+@@ -14,7 +14,7 @@ final class KeyboardTests: XCTestCase {
+         let input = Platform.current.input
+         let language = try XCTUnwrap(input.keyboardLanguage)
+         XCTAssertTrue(input.keyboardLanguages.contains(language))
+-        XCTAssertEqual(input.keyboardSelectionDidChange, HostKeyboard.selectionDidChange)
++        XCTAssertEqual(input.keyboardSelectionDidChange, WindowsPlatform.keyboardSelectionDidChange)
+     }
+ 
+     func testTheWindowReportsAnotherLayout() throws {
