@@ -1,0 +1,1956 @@
+ervice_that_restarts_is_lost_and_found() {
++        let mut state = connected();
++        assert_eq!(change_owner(&mut state, BUS, LOGIND, ""), [Outcome::Running(Service::Login, false)]);
++        assert!(state.begin(1, Request::DelaySleep).is_none());
++        assert_eq!(change_owner(&mut state, BUS, LOGIND, STRANGER), [Outcome::Running(Service::Login, true)]);
++        assert_eq!(change_owner(&mut state, BUS, LOGIND, OWNER), [Outcome::Running(Service::Login, false), Outcome::Running(Service::Login, true)]);
++        assert_eq!(change_owner(&mut state, BUS, "org.example", STRANGER), []);
++    }
++
++    #[test]
++    fn the_screen_saver_of_gnome_comes_first() {
++        let mut state = connected();
++        let switched = [Outcome::Running(Service::ScreenSaver, false), Outcome::Running(Service::ScreenSaver, true)];
++        assert_eq!(change_owner(&mut state, BUS, GNOME_SAVER, STRANGER), switched);
++        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &false), []);
++        assert_eq!(signal(&mut state, STRANGER, GNOME_SAVER, "ActiveChanged", &true), [Outcome::ScreenSaver(true)]);
++        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, ""), []);
++        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, OWNER), []);
++        assert_eq!(change_owner(&mut state, BUS, GNOME_SAVER, ""), switched);
++        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &true), [Outcome::ScreenSaver(true)]);
++    }
++
++    #[test]
++    fn a_lost_bus_stops_the_services_and_answers_the_open_calls() {
++        let mut state = connected();
++        state.owners.remove(MUTTER);
++        state.begin(5, Request::Read(Service::Login)).unwrap();
++        assert_eq!(
++            state.lost(),
++            [Outcome::Running(Service::Login, false), Outcome::Running(Service::ScreenSaver, false), Outcome::Answered(5, UNKNOWN, UNKNOWN)]
++        );
++    }
++
++    #[test]
++    fn a_failed_send_removes_the_pending_call() {
++        let mut state = connected();
++        let mut kept = None;
++        assert!(state.ask(1, Request::Read(Service::ScreenSaver), |message| {
++            kept = Some(message.clone());
++            Ok(())
++        }));
++        let kept = kept.unwrap();
++        let mut failed = None;
++        assert!(!state.ask(2, Request::Read(Service::Login), |message| {
++            failed = Some(message.clone());
++            Err(zbus::Error::Failure("disconnected".into()))
++        }));
++        let failed = failed.unwrap();
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [kept.primary_header().serial_num()]);
++        assert_eq!(reply(&mut state, OWNER, &failed, &HashMap::<&str, Value>::new()), []);
++        assert_eq!(reply(&mut state, OWNER, &kept, &true), [Outcome::Answered(1, 1, UNKNOWN)]);
++        assert!(state.pending.is_empty());
++
++        let mut disconnected = connected();
++        assert!(!disconnected.ask(3, Request::DelaySleep, |_| Err(zbus::Error::Failure("disconnected".into()))));
++        assert!(disconnected.pending.is_empty());
++        assert_eq!(
++            disconnected.lost(),
++            [Outcome::Running(Service::Login, false), Outcome::Running(Service::ScreenSaver, false), Outcome::Running(Service::Display, false)]
++        );
++    }
++
++    #[test]
++    fn a_missing_service_does_not_send_or_record_a_call() {
++        let mut state = State::default();
++        let mut sent = false;
++        assert!(!state.ask(1, Request::Read(Service::Login), |_| {
++            sent = true;
++            Ok(())
++        }));
++        assert!(!sent);
++        assert!(state.pending.is_empty());
++    }
++
++    #[test]
++    fn a_service_change_answers_only_its_pending_calls() {
++        let mut state = connected();
++        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
++        let delay_sleep = state.begin(2, Request::DelaySleep).unwrap();
++        let saver_read = state.begin(3, Request::Read(Service::ScreenSaver)).unwrap();
++        let display_read = state.begin(4, Request::Read(Service::Display)).unwrap();
++
++        let stopped = change_owner(&mut state, BUS, LOGIND, "");
++        assert_eq!(stopped.first(), Some(&Outcome::Running(Service::Login, false)));
++        let mut answered = stopped[1..]
++            .iter()
++            .map(|outcome| match outcome {
++                Outcome::Answered(id, first, second) => (*id, *first, *second),
++                other => panic!("unexpected outcome: {other:?}"),
++            })
++            .collect::<Vec<_>>();
++        answered.sort_unstable();
++        assert_eq!(answered, [(1, UNKNOWN, UNKNOWN), (2, UNKNOWN, UNKNOWN)]);
++        assert_eq!(reply(&mut state, OWNER, &login_read, &HashMap::<&str, Value>::new()), []);
++        assert_eq!(refuse(&mut state, BUS, &delay_sleep), []);
++        assert_eq!(state.pending.len(), 2);
++
++        let restarted = change_owner(&mut state, BUS, MUTTER, STRANGER);
++        assert_eq!(
++            restarted,
++            [Outcome::Running(Service::Display, false), Outcome::Answered(4, UNKNOWN, UNKNOWN), Outcome::Running(Service::Display, true)]
++        );
++        assert_eq!(reply(&mut state, OWNER, &display_read, &Value::I32(1)), []);
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [saver_read.primary_header().serial_num()]);
++
++        let next_display = state.begin(5, Request::Read(Service::Display)).unwrap();
++        assert_eq!(next_display.header().destination().unwrap().to_string(), STRANGER);
++        assert_eq!(reply(&mut state, OWNER, &saver_read, &true), [Outcome::Answered(3, 1, UNKNOWN)]);
++        assert_eq!(reply(&mut state, STRANGER, &next_display, &Value::I32(2)), [Outcome::Answered(5, 2, UNKNOWN)]);
++        assert!(state.pending.is_empty());
++    }
++
++    #[test]
++    fn a_screen_saver_switch_answers_only_its_old_owner_calls() {
++        let mut state = connected();
++        let common = state.begin(1, Request::Read(Service::ScreenSaver)).unwrap();
++        assert_eq!(
++            change_owner(&mut state, BUS, GNOME_SAVER, STRANGER),
++            [
++                Outcome::Running(Service::ScreenSaver, false),
++                Outcome::Answered(1, UNKNOWN, UNKNOWN),
++                Outcome::Running(Service::ScreenSaver, true),
++            ]
++        );
++        assert_eq!(reply(&mut state, OWNER, &common, &true), []);
++        assert!(state.pending.is_empty());
++
++        let gnome = state.begin(2, Request::Read(Service::ScreenSaver)).unwrap();
++        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, ""), []);
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [gnome.primary_header().serial_num()]);
++        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, OWNER), []);
++        assert_eq!(
++            change_owner(&mut state, BUS, GNOME_SAVER, ""),
++            [
++                Outcome::Running(Service::ScreenSaver, false),
++                Outcome::Answered(2, UNKNOWN, UNKNOWN),
++                Outcome::Running(Service::ScreenSaver, true),
++            ]
++        );
++        assert_eq!(reply(&mut state, STRANGER, &gnome, &true), []);
++        assert!(state.pending.is_empty());
++    }
++
++    #[test]
++    fn stale_loss_owner_change_is_ignored() {
++        let mut state = connected();
++        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
++        let delay_sleep = state.begin(2, Request::DelaySleep).unwrap();
++        let saver_read = state.begin(3, Request::Read(Service::ScreenSaver)).unwrap();
++
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, STRANGER, ""), []);
++        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.len(), 3);
++        assert_eq!(reply(&mut state, OWNER, &login_read, &HashMap::<&str, Value>::new()), [Outcome::Answered(1, UNKNOWN, UNKNOWN)]);
++        assert!(state.pending.contains_key(&delay_sleep.primary_header().serial_num()));
++        assert!(state.pending.contains_key(&saver_read.primary_header().serial_num()));
++    }
++
++    #[test]
++    fn stale_replace_owner_change_is_ignored() {
++        let mut state = connected();
++        let display_read = state.begin(1, Request::Read(Service::Display)).unwrap();
++        let nothing = HashMap::<&str, Value>::new();
++
++        assert_eq!(change_owner_from(&mut state, BUS, MUTTER, STRANGER, ":1.9"), []);
++        assert_eq!(change_owner_from(&mut state, BUS, MUTTER, STRANGER, OWNER), []);
++        assert_eq!(state.owners.get(MUTTER).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [display_read.primary_header().serial_num()]);
++        assert_eq!(
++            signal(&mut state, OWNER, PROPERTIES, "PropertiesChanged", &(MUTTER, &nothing, vec!["PowerSaveMode"])),
++            [Outcome::Changed(Service::Display)]
++        );
++        assert_eq!(reply(&mut state, OWNER, &display_read, &Value::I32(2)), [Outcome::Answered(1, 2, UNKNOWN)]);
++    }
++
++    #[test]
++    fn stale_activation_owner_change_is_ignored() {
++        let mut state = connected();
++        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
++
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", STRANGER), []);
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", OWNER), []);
++        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [login_read.primary_header().serial_num()]);
++        assert_eq!(reply(&mut state, OWNER, &login_read, &HashMap::<&str, Value>::new()), [Outcome::Answered(1, UNKNOWN, UNKNOWN)]);
++    }
++
++    #[test]
++    fn duplicate_owner_change_is_ignored() {
++        let mut state = connected();
++        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
++
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, OWNER, OWNER), []);
++        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [login_read.primary_header().serial_num()]);
++
++        let mut empty = State::default();
++        assert_eq!(change_owner_from(&mut empty, BUS, LOGIND, "", ""), []);
++        assert!(!empty.owners.contains_key(LOGIND));
++        empty.owners.insert(LOGIND.into(), String::new());
++        assert_eq!(change_owner_from(&mut empty, BUS, LOGIND, "", ""), []);
++        assert_eq!(empty.owners.get(LOGIND).map(String::as_str), Some(""));
++    }
++
++    #[test]
++    fn name_owner_changed_requires_dbus_path() {
++        let mut state = connected();
++        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
++        let other = Message::signal("/other", BUS, "NameOwnerChanged").unwrap().sender(BUS).unwrap();
++
++        assert_eq!(state.receive(&other.build(&(LOGIND, OWNER, "")).unwrap()), []);
++        let other = Message::signal("/other", BUS, "NameOwnerChanged").unwrap().sender(BUS).unwrap();
++        assert_eq!(state.receive(&other.build(&(LOGIND, OWNER, STRANGER)).unwrap()), []);
++        assert_eq!(signal(&mut state, BUS, BUS, "NameOwnerChanged", &(LOGIND, OWNER, "")), []);
++        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [login_read.primary_header().serial_num()]);
++
++        let mut empty = State::default();
++        let other = Message::signal("/other", BUS, "NameOwnerChanged").unwrap().sender(BUS).unwrap();
++        assert_eq!(empty.receive(&other.build(&(LOGIND, "", OWNER)).unwrap()), []);
++        assert!(empty.owners.is_empty());
++
++        assert_eq!(
++            change_owner_from(&mut state, BUS, LOGIND, OWNER, ""),
++            [Outcome::Running(Service::Login, false), Outcome::Answered(1, UNKNOWN, UNKNOWN)]
++        );
++    }
++
++    #[test]
++    fn screen_saver_tracks_stale_signals_per_name() {
++        let mut state = connected();
++        let common_call = state.begin(1, Request::Read(Service::ScreenSaver)).unwrap();
++        let switched = [Outcome::Running(Service::ScreenSaver, false), Outcome::Running(Service::ScreenSaver, true)];
++
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ""), []);
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ":1.9"), []);
++        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, "", STRANGER), []);
++        assert_eq!(state.owners.get(GNOME_SAVER), None);
++        assert_eq!(state.owners.get(COMMON_SAVER).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [common_call.primary_header().serial_num()]);
++        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &true), [Outcome::ScreenSaver(true)]);
++
++        assert_eq!(
++            change_owner_from(&mut state, BUS, GNOME_SAVER, "", STRANGER),
++            [
++                Outcome::Running(Service::ScreenSaver, false),
++                Outcome::Answered(1, UNKNOWN, UNKNOWN),
++                Outcome::Running(Service::ScreenSaver, true),
++            ]
++        );
++        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, ":1.9", ""), []);
++        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, ":1.9", ":1.10"), []);
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, "", ":1.10"), []);
++        assert_eq!(state.owners.get(COMMON_SAVER).map(String::as_str), Some(OWNER));
++        assert_eq!(state.owners.get(GNOME_SAVER).map(String::as_str), Some(STRANGER));
++
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ""), switched);
++        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &false), [Outcome::ScreenSaver(false)]);
++
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, "", STRANGER), switched);
++        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, OWNER, ""), []);
++        assert_eq!(state.owners.get(COMMON_SAVER).map(String::as_str), Some(""));
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ""), [Outcome::Running(Service::ScreenSaver, false)]);
++    }
++
++    #[test]
++    fn genuine_owner_transitions_after_init_and_pending_isolation() {
++        let mut state = State::default();
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, STRANGER, ""), []);
++        assert!(!state.owners.contains_key(LOGIND));
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", OWNER), [Outcome::Running(Service::Login, true)]);
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", OWNER), []);
++        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, "", OWNER), [Outcome::Running(Service::ScreenSaver, true)]);
++        assert_eq!(change_owner_from(&mut state, BUS, MUTTER, "", OWNER), [Outcome::Running(Service::Display, true)]);
++
++        let login_call = state.begin(1, Request::Read(Service::Login)).unwrap();
++        let saver_call = state.begin(2, Request::Read(Service::ScreenSaver)).unwrap();
++        let display_call = state.begin(3, Request::Read(Service::Display)).unwrap();
++
++        assert_eq!(
++            change_owner_from(&mut state, BUS, LOGIND, OWNER, STRANGER),
++            [Outcome::Running(Service::Login, false), Outcome::Answered(1, UNKNOWN, UNKNOWN), Outcome::Running(Service::Login, true)]
++        );
++        assert_eq!(reply(&mut state, OWNER, &login_call, &HashMap::<&str, Value>::new()), []);
++        assert_eq!(
++            change_owner_from(&mut state, BUS, MUTTER, OWNER, ""),
++            [Outcome::Running(Service::Display, false), Outcome::Answered(3, UNKNOWN, UNKNOWN)]
++        );
++        assert_eq!(reply(&mut state, OWNER, &display_call, &Value::I32(1)), []);
++        assert_eq!(reply(&mut state, OWNER, &saver_call, &true), [Outcome::Answered(2, 1, UNKNOWN)]);
++        assert!(state.pending.is_empty());
++
++        let mut initialized = State::default();
++        initialized.owners.insert(LOGIND.into(), ":1.10".into());
++        assert_eq!(change_owner_from(&mut initialized, BUS, LOGIND, "", ":1.10"), []);
++        assert_eq!(change_owner_from(&mut initialized, BUS, LOGIND, "", ":1.5"), []);
++        assert_eq!(change_owner_from(&mut initialized, BUS, LOGIND, ":1.5", ":1.10"), []);
++        assert_eq!(
++            change_owner_from(&mut initialized, BUS, LOGIND, ":1.10", ":1.11"),
++            [Outcome::Running(Service::Login, false), Outcome::Running(Service::Login, true)]
++        );
++    }
++
++    extern "C" fn unheard(_: u32, _: u64, _: i32, _: u64) {}
++
++    struct Host {
++        watchers: Watchers,
++        session: (i32, i32),
++        saver: i32,
++        mode: i32,
++        grants: bool,
++        later: bool,
++        held: Vec<u64>,
++        answers: Vec<(u64, i32, i32)>,
++        told: Vec<(u32, bool, u64)>,
++        by: Vec<(u64, u32, bool)>,
++        reads: u32,
++    }
++
++    impl Host {
++        fn new() -> Self {
++            Self { watchers: Watchers::default(), session: (1, 0), saver: 0, mode: 0, grants: true, later: false, held: Vec::new(), answers: Vec::new(), told: Vec::new(), by: Vec::new(), reads: 0 }
++        }
++
++        fn act(&mut self, steps: Vec<Step>) {
++            for step in steps {
++                match step {
++                    Step::Ask(id, request) => {
++                        let (first, second) = match request {
++                            Request::Read(Service::Login) => self.session,
++                            Request::Read(Service::ScreenSaver) => (self.saver, UNKNOWN),
++                            Request::Read(Service::Display) => (self.mode, UNKNOWN),
++                            Request::DelaySleep => (if self.grants { 1 } else { UNKNOWN }, UNKNOWN),
++                        };
++                        self.reads += u32::from(matches!(request, Request::Read(_)));
++                        self.answers.push((id, first, second));
++                        if !self.later {
++                            self.answer(false);
++                        }
++                    }
++                    Step::Release(delay) => self.held.retain(|held| *held != delay),
++                    Step::Tell(_, signal, id, on, delay) => {
++                        self.told.push((signal, on, delay));
++                        self.by.push((id, signal, on));
++                    }
++                }
++            }
++        }
++
++        fn answer(&mut self, newest_first: bool) {
++            let mut answers = std::mem::take(&mut self.answers);
++            if newest_first {
++                answers.reverse();
++            }
++            for (id, first, second) in answers {
++                if first == 1 && !self.watchers.asked.contains_key(&id) {
++                    self.held.push(id);
++                }
++                let steps = self.watchers.answered(id, first, second);
++                self.act(steps);
++            }
++        }
++
++        fn start(&mut self, id: u64) {
++            let steps = self.watchers.watch(id, unheard);
++            self.act(steps);
++        }
++
++        fn send(&mut self, outcome: Outcome) -> Vec<(u32, bool)> {
++            let steps = self.watchers.outcome(&outcome);
++            self.act(steps);
++            self.heard()
++        }
++
++        fn heard(&mut self) -> Vec<(u32, bool)> {
++            std::mem::take(&mut self.told).into_iter().map(|(signal, on, _)| (signal, on)).collect()
++        }
++
++        fn delay_of_sleep(&mut self) -> u64 {
++            self.told.clear();
++            let steps = self.watchers.outcome(&Outcome::Sleep(true));
++            self.act(steps);
++            std::mem::take(&mut self.told)[0].2
++        }
++
++        fn allow(&mut self, delay: u64) {
++            let steps = self.watchers.allow_sleep(delay);
++            self.act(steps);
++        }
++    }
++
++    #[test]
++    fn a_start_takes_a_delay_and_reads_the_three_services() {
++        let mut host = Host::new();
++        (host.session, host.mode) = ((1, 1), 3);
++        host.start(1);
++        assert_eq!((host.held.len(), host.reads), (1, 3));
++        assert_eq!(host.heard(), [(LOCKED, true), (ACTIVE, true), (SCREEN_SAVER, false), (DISPLAYS_ASLEEP, true)]);
++    }
++
++    #[test]
++    fn a_watcher_that_joins_while_locked_hears_each_change_once_and_in_order() {
++        let mut host = Host::new();
++        host.start(1);
++        (host.session, host.saver) = ((1, 1), 1);
++        host.send(Outcome::Changed(Service::Login));
++        host.send(Outcome::ScreenSaver(true));
++        host.by.clear();
++        host.start(2);
++        assert_eq!(std::mem::take(&mut host.by), [(2, LOCKED, true), (2, ACTIVE, true), (2, SCREEN_SAVER, true), (2, DISPLAYS_ASLEEP, false)]);
++        host.send(Outcome::ScreenSaver(false));
++        host.session = (1, 0);
++        host.send(Outcome::Changed(Service::Login));
++        assert_eq!(host.by, [(1, SCREEN_SAVER, false), (2, SCREEN_SAVER, false), (1, LOCKED, false), (1, ACTIVE, true), (2, LOCKED, false), (2, ACTIVE, true)]);
++    }
++
++    #[test]
++    fn a_session_that_is_switched_away_is_said_so_before_the_lock() {
++        let mut host = Host::new();
++        host.start(1);
++        host.heard();
++        host.session = (0, 0);
++        assert_eq!(host.send(Outcome::Changed(Service::Login)), [(ACTIVE, false), (LOCKED, false)]);
++        host.session = (UNKNOWN, 1);
++        assert_eq!(host.send(Outcome::Changed(Service::Login)), [(LOCKED, true)]);
++    }
++
++    #[test]
++    fn displays_ignore_unknown_modes() {
++        let mut host = Host::new();
++        host.start(1);
++        host.heard();
++        for (mode, told) in [(UNKNOWN, None), (4, None), (1, Some(true)), (2, Some(true)), (3, Some(true)), (0, Some(false))] {
++            host.mode = mode;
++            let expected: Vec<_> = told.map(|on| (DISPLAYS_ASLEEP, on)).into_iter().collect();
++            assert_eq!(host.send(Outcome::Changed(Service::Display)), expected, "{mode}");
++        }
++    }
++
++    #[test]
++    fn sleep_waits_for_the_observer_and_the_next_one_is_delayed_again() {
++        let mut host = Host::new();
++        host.start(1);
++        for _ in 0..2 {
++            assert_eq!(host.held.len(), 1);
++            let delay = host.delay_of_sleep();
++            assert_eq!(host.delay_of_sleep(), 0);
++            assert_eq!(host.held, [delay]);
++            host.allow(delay);
++            assert!(host.held.is_empty());
++            host.heard();
++            assert_eq!(host.send(Outcome::Sleep(false)), [(SLEEPING, false)]);
++        }
++        assert_eq!(host.held.len(), 1);
++    }
++
++    #[test]
++    fn a_late_release_of_an_old_delay_leaves_the_new_one() {
++        let mut host = Host::new();
++        host.start(1);
++        let old = host.delay_of_sleep();
++        host.send(Outcome::Sleep(false));
++        let new = host.held.clone();
++        host.allow(old);
++        assert_eq!(host.held, new);
++        assert_eq!(new.len(), 1);
++    }
++
++    #[test]
++    fn a_delay_granted_after_its_release_is_dropped() {
++        let mut host = Host::new();
++        host.later = true;
++        host.start(1);
++        let delay = host.delay_of_sleep();
++        host.allow(delay);
++        host.answer(false);
++        assert!(host.held.is_empty());
++    }
++
++    #[test]
++    fn a_refused_delay_still_reports_sleep() {
++        let mut host = Host::new();
++        host.grants = false;
++        host.start(1);
++        host.heard();
++        assert_eq!(host.send(Outcome::Sleep(true)), [(SLEEPING, true)]);
++        assert_eq!(host.send(Outcome::Sleep(false)), [(SLEEPING, false)]);
++        assert!(host.held.is_empty());
++    }
++
++    #[test]
++    fn a_restart_of_the_login_service_takes_a_new_delay_and_reads_again() {
++        let mut host = Host::new();
++        host.start(1);
++        let delay = host.delay_of_sleep();
++        host.allow(delay);
++        host.heard();
++        assert_eq!(host.send(Outcome::Running(Service::Login, false)), [(SERVICE_LOST[0], false)]);
++        assert_eq!(host.send(Outcome::Running(Service::Login, true)), [(LOCKED, false), (ACTIVE, true)]);
++        assert_eq!(host.held.len(), 1);
++    }
++
++    #[test]
++    fn restarts_of_the_screen_saver_and_the_display_service() {
++        let mut host = Host::new();
++        host.start(1);
++        host.heard();
++        (host.saver, host.mode) = (1, 3);
++        assert_eq!(host.send(Outcome::Running(Service::ScreenSaver, true)), [(SCREEN_SAVER, true)]);
++        assert_eq!(host.send(Outcome::Running(Service::ScreenSaver, false)), [(SERVICE_LOST[1], false)]);
++        assert_eq!(host.send(Outcome::Running(Service::Display, true)), [(DISPLAYS_ASLEEP, true)]);
++        assert_eq!(host.send(Outcome::Running(Service::Display, false)), [(SERVICE_LOST[2], false)]);
++        assert_eq!(host.held.len(), 1);
++    }
++
++    #[test]
++    fn a_late_reply_never_replaces_a_newer_signal_and_only_the_newest_read_counts() {
++        let mut host = Host::new();
++        (host.mode, host.later) = (3, true);
++        host.start(1);
++        assert_eq!(host.send(Outcome::ScreenSaver(true)), [(SCREEN_SAVER, true)]);
++        host.send(Outcome::Running(Service::Display, false));
++        host.session = (1, 1);
++        host.send(Outcome::Changed(Service::Login));
++        host.answer(true);
++        assert_eq!(host.heard(), [(LOCKED, true), (ACTIVE, true)]);
++    }
++
++    #[test]
++    fn a_stop_drops_the_delay_and_hears_nothing_more() {
++        let mut host = Host::new();
++        host.start(1);
++        assert_eq!(host.held.len(), 1);
++        let steps = host.watchers.stop(1);
++        host.act(steps);
++        assert!(host.held.is_empty());
++        host.heard();
++        host.later = true;
++        host.start(2);
++        let steps = host.watchers.stop(2);
++        host.act(steps);
++        host.answer(false);
++        assert_eq!((host.held.len(), host.heard().len()), (0, 0));
++        assert!(host.send(Outcome::Sleep(true)).is_empty());
++    }
++
++    #[test]
++    fn no_state_is_locked_while_swift_is_called() {
++        static HEARD: Mutex<Vec<(u32, u64, i32)>> = Mutex::new(Vec::new());
++        const DELAY: u64 = i32::MAX as u64 + 1;
++        extern "C" fn probe(signal: u32, id: u64, on: i32, delay: u64) {
++            assert!(WATCHERS.try_lock().is_ok() && LINKS.try_lock().is_ok());
++            assert_eq!(delay, DELAY);
++            loom_session_allow_sleep(delay);
++            HEARD.lock().unwrap().push((signal, id, on));
++        }
++        watchers(|watchers| {
++            watchers.last = DELAY - 1;
++            watchers.watch(9, probe)
++        });
++        deliver(vec![Outcome::Sleep(true)]);
++        loom_session_stop(9);
++        deliver(vec![Outcome::Sleep(true)]);
++        assert_eq!(*HEARD.lock().unwrap(), [(SLEEPING, 9, 1)]);
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/session/windows.rs b/Devkit/gpui/src/desktop/session/windows.rs
+new file mode 100644
+index 000000000..92da59901
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/session/windows.rs
+@@ -0,0 +1,193 @@
++use super::{ACTIVE, DISPLAYS_ASLEEP, Event, LOCKED, NOTIFICATION_LOST, SLEEPING};
++use gpui::App;
++use loom_win32_shell::session::{Event as Change, SessionWatch};
++use safer_ffi::prelude::*;
++use std::{
++    collections::BTreeMap,
++    sync::{
++        LazyLock,
++        mpsc::{Sender, channel},
++    },
++    thread,
++};
++
++enum Order {
++    Observe(u64, Event),
++    Stop(u64),
++    Heard(u64, Change),
++    Sleep(bool),
++}
++
++struct Watchers<Watch> {
++    watching: BTreeMap<u64, Event>,
++    watch: Option<(u64, Watch)>,
++    last: u64,
++}
++
++static ORDERS: LazyLock<Sender<Order>> = LazyLock::new(|| {
++    let (send, orders) = channel();
++    let follow = move || {
++        let mut watchers = Watchers { watching: BTreeMap::new(), watch: None, last: 0 };
++        for order in orders {
++            watchers.follow(order, start);
++        }
++    };
++    _ = thread::Builder::new().name("loom-session-events".into()).spawn(follow);
++    send
++});
++
++fn order(order: Order) {
++    _ = ORDERS.send(order);
++}
++
++fn start(number: u64) -> Option<SessionWatch> {
++    let watch = SessionWatch::start(move |change| order(Order::Heard(number, change)));
++    if watch.is_none() {
++        order(Order::Heard(number, Change::Lost));
++    }
++    watch
++}
++
++fn signal(change: Change) -> Option<(u32, bool)> {
++    match change {
++        Change::Session(1 | 3) => Some((ACTIVE, true)),
++        Change::Session(2 | 4) => Some((ACTIVE, false)),
++        Change::Session(7) => Some((LOCKED, true)),
++        Change::Session(8) => Some((LOCKED, false)),
++        Change::Display(0) => Some((DISPLAYS_ASLEEP, true)),
++        Change::Display(1 | 2) => Some((DISPLAYS_ASLEEP, false)),
++        Change::Lost => Some((NOTIFICATION_LOST, false)),
++        Change::Session(_) | Change::Display(_) => None,
++    }
++}
++
++impl<Watch> Watchers<Watch> {
++    fn follow(&mut self, order: Order, start: impl FnOnce(u64) -> Watch) {
++        match order {
++            Order::Observe(id, event) => {
++                self.watching.insert(id, event);
++                if self.watch.is_none() {
++                    self.last += 1;
++                    self.watch = Some((self.last, start(self.last)));
++                }
++            }
++            Order::Stop(id) => {
++                self.watching.remove(&id);
++                if self.watching.is_empty() {
++                    self.watch = None;
++                }
++            }
++            Order::Heard(number, change) => {
++                if let Some(signal) = signal(change).filter(|_| self.watch.as_ref().is_some_and(|(current, _)| *current == number)) {
++                    self.tell(signal);
++                }
++            }
++            Order::Sleep(asleep) => self.tell((SLEEPING, asleep)),
++        }
++    }
++
++    fn tell(&self, (signal, on): (u32, bool)) {
++        for (&id, event) in &self.watching {
++            event(signal, id, on.into(), 0);
++        }
++    }
++}
++
++pub fn watch_sleep(cx: &mut App) {
++    cx.on_system_sleep(|_| order(Order::Sleep(true))).detach();
++    cx.on_system_wake(|_| order(Order::Sleep(false))).detach();
++}
++
++#[ffi_export]
++pub fn loom_session_observe(id: u64, event: extern "C" fn(u32, u64, i32, u64)) {
++    order(Order::Observe(id, event));
++}
++
++#[ffi_export]
++pub fn loom_session_stop(id: u64) {
++    order(Order::Stop(id));
++}
++
++#[ffi_export]
++pub fn loom_session_allow_sleep(_delay: u64) {}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{cell::RefCell, rc::Rc};
++
++    thread_local! {
++        static HEARD: RefCell<Vec<(u64, u32, bool)>> = const { RefCell::new(Vec::new()) };
++    }
++
++    extern "C" fn hear(signal: u32, id: u64, on: i32, _: u64) {
++        HEARD.with_borrow_mut(|heard| heard.push((id, signal, on == 1)));
++    }
++
++    struct Watch(u64, Rc<RefCell<Vec<String>>>);
++
++    impl Drop for Watch {
++        fn drop(&mut self) {
++            self.1.borrow_mut().push(format!("stop {}", self.0));
++        }
++    }
++
++    fn follow(orders: Vec<Order>) -> (Vec<String>, Vec<(u64, u32, bool)>) {
++        let calls = Rc::new(RefCell::new(Vec::new()));
++        let mut watchers = Watchers { watching: BTreeMap::new(), watch: None, last: 0 };
++        for order in orders {
++            watchers.follow(order, |number| {
++                calls.borrow_mut().push(format!("start {number}"));
++                Watch(number, calls.clone())
++            });
++        }
++        let made = calls.borrow().clone();
++        (made, HEARD.take())
++    }
++
++    #[test]
++    fn windows_codes_become_the_signals_that_linux_has_too() {
++        let session = |code| signal(Change::Session(code));
++        assert_eq!([1, 2, 3, 4].map(session), [true, false, true, false].map(|on| Some((ACTIVE, on))));
++        assert_eq!([7, 8].map(session), [true, false].map(|on| Some((LOCKED, on))));
++        assert_eq!([0, 5, 6, 9].map(session), [None; 4]);
++        assert_eq!([0, 1, 2, 3].map(|state| signal(Change::Display(state))), [Some((DISPLAYS_ASLEEP, true)), Some((DISPLAYS_ASLEEP, false)), Some((DISPLAYS_ASLEEP, false)), None]);
++        assert_eq!(signal(Change::Lost), Some((NOTIFICATION_LOST, false)));
++    }
++
++    #[test]
++    fn observers_share_one_watch_and_get_nothing_from_an_earlier_one() {
++        let lock = |number, locked: bool| Order::Heard(number, Change::Session(if locked { 7 } else { 8 }));
++        let (calls, heard) = follow(vec![
++            Order::Observe(1, hear),
++            Order::Observe(2, hear),
++            lock(1, true),
++            Order::Stop(1),
++            lock(1, false),
++            Order::Stop(2),
++            lock(1, true),
++            Order::Observe(3, hear),
++            lock(1, true),
++            lock(2, false),
++            Order::Stop(3),
++            lock(2, true),
++        ]);
++        assert_eq!(calls, ["start 1", "stop 1", "start 2", "stop 2"]);
++        assert_eq!(heard, [(1, LOCKED, true), (2, LOCKED, true), (2, LOCKED, false), (3, LOCKED, false)]);
++    }
++
++    #[test]
++    fn sleep_keeps_its_place_between_the_other_signals() {
++        let (_, heard) = follow(vec![
++            Order::Sleep(true),
++            Order::Observe(1, hear),
++            Order::Heard(1, Change::Lost),
++            Order::Sleep(true),
++            Order::Heard(1, Change::Display(1)),
++            Order::Sleep(false),
++            Order::Stop(1),
++            Order::Sleep(true),
++        ]);
++        assert_eq!(heard, [(1, NOTIFICATION_LOST, false), (1, SLEEPING, true), (1, DISPLAYS_ASLEEP, false), (1, SLEEPING, false)]);
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/window.rs b/Devkit/gpui/src/desktop/window.rs
+index 12071485d..b20e6f8d3 100644
+--- a/Devkit/gpui/src/desktop/window.rs
++++ b/Devkit/gpui/src/desktop/window.rs
+@@ -2908,7 +2908,7 @@ pub fn loom_host_run(
+         #[cfg(target_os = "windows")]
+         super::window_handle::watch(cx);
+         #[cfg(target_os = "windows")]
+-        super::workspace::watch(cx);
++        super::session::watch_sleep(cx);
+         #[cfg(target_os = "linux")]
+         super::monitors::watch(cx);
+         #[cfg(target_os = "linux")]
+diff --git a/Devkit/gpui/src/desktop/workspace.rs b/Devkit/gpui/src/desktop/workspace.rs
+index 71361fd75..703a8fdd4 100644
+--- a/Devkit/gpui/src/desktop/workspace.rs
++++ b/Devkit/gpui/src/desktop/workspace.rs
+@@ -1,10 +1,8 @@
+-use super::{audio::lock, dialogs::emit};
+-use gpui::App;
+-use loom_win32_shell::session::{Event, SessionWatch};
++use super::dialogs::emit;
+ use safer_ffi::prelude::*;
+ use std::{
+     collections::HashMap,
+-    sync::{Mutex, mpsc::{self, RecvTimeoutError}},
++    sync::mpsc::{self, RecvTimeoutError},
+     thread,
+     time::Duration,
+ };
+@@ -12,9 +10,6 @@ use winsafe::{CoInitializeEx, SHELLEXECUTEINFO, ShellExecuteEx, co};
+ 
+ pub(super) const PATIENCE: Duration = Duration::from_secs(1);
+ 
+-static SLEEPING: Mutex<Option<extern "C" fn(bool)>> = Mutex::new(None);
+-static SESSION: Mutex<Option<SessionWatch>> = Mutex::new(None);
+-
+ pub(super) fn lines(paths: &str) -> Vec<String> {
+     paths.split('\n').filter(|path| !path.is_empty()).map(str::to_owned).collect()
+ }
+@@ -44,43 +39,6 @@ fn recycle(paths: &[String]) -> (Vec<String>, bool) {
+     (moved, all)
+ }
+ 
+-pub fn watch(cx: &mut App) {
+-    let report = |sleeping| move |_: &mut App| {
+-        let changed = *lock(&SLEEPING);
+-        if let Some(changed) = changed {
+-            changed(sleeping);
+-        }
+-    };
+-    cx.on_system_sleep(report(true)).detach();
+-    cx.on_system_wake(report(false)).detach();
+-}
+-
+-#[ffi_export]
+-pub fn loom_workspace_observe(sleeping: extern "C" fn(bool)) {
+-    *lock(&SLEEPING) = Some(sleeping);
+-}
+-
+-#[ffi_export]
+-pub fn loom_session_observe(id: u32, event: extern "C" fn(u32, u32, u32)) {
+-    loom_session_stop();
+-    let report = move |change| match change {
+-        Event::Session(code) => event(id, 0, code),
+-        Event::Display(state) => event(id, 1, state),
+-        Event::Lost => event(id, 2, 0),
+-    };
+-    let watch = SessionWatch::start(report);
+-    if watch.is_none() {
+-        report(Event::Lost);
+-    }
+-    *lock(&SESSION) = watch;
+-}
+-
+-#[ffi_export]
+-pub fn loom_session_stop() {
+-    let previous = lock(&SESSION).take();
+-    drop(previous);
+-}
+-
+ #[ffi_export]
+ pub fn loom_workspace_reveal(folder: char_p::Ref<'_>, paths: char_p::Ref<'_>) -> bool {
+     let (folder, paths) = (folder.to_str().to_owned(), lines(paths.to_str()));
+diff --git a/Devkit/gpui/windows_shell/Cargo.toml b/Devkit/gpui/windows_shell/Cargo.toml
+index a260e530a..968002b9b 100644
+--- a/Devkit/gpui/windows_shell/Cargo.toml
++++ b/Devkit/gpui/windows_shell/Cargo.toml
+@@ -6,7 +6,7 @@ publish = false
+ 
+ [dependencies]
+ webview2-com = "0.39.1"
+-windows = { version = "0.62", features = ["ApplicationModel_DataTransfer", "Foundation_Collections", "Security_Credentials_UI", "Storage_Streams", "UI_Notifications", "Win32_Devices_BiometricFramework", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio_Endpoints", "Win32_Media_DirectShow", "Win32_Media_MediaFoundation", "Win32_Media_Speech", "Win32_Networking_WindowsWebServices", "Win32_Security", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
++windows = { version = "0.62", features = ["ApplicationModel_DataTransfer", "Foundation_Collections", "Security_Credentials_UI", "Storage_Streams", "UI_Notifications", "Win32_Devices_BiometricFramework", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio_Endpoints", "Win32_Media_DirectShow", "Win32_Media_MediaFoundation", "Win32_Media_Speech", "Win32_Networking_WinHttp", "Win32_Networking_WindowsWebServices", "Win32_Security", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
+ windows-core = "0.62"
+ 
+ [features]
+diff --git a/Devkit/gpui/windows_shell/src/lib.rs b/Devkit/gpui/windows_shell/src/lib.rs
+index 34e582431..153025b05 100644
+--- a/Devkit/gpui/windows_shell/src/lib.rs
++++ b/Devkit/gpui/windows_shell/src/lib.rs
+@@ -11,8 +11,10 @@ pub mod hello;
+ pub mod menus;
+ pub mod passkey_creation;
+ pub mod preview;
++pub mod proxy;
+ mod quiet_hours;
+ pub mod raw_input;
++pub mod registry;
+ pub mod resources;
+ pub mod screen_share;
+ pub mod session;
+diff --git a/Devkit/gpui/windows_shell/src/proxy.rs b/Devkit/gpui/windows_shell/src/proxy.rs
+new file mode 100644
+index 000000000..967c2f7c5
+--- /dev/null
++++ b/Devkit/gpui/windows_shell/src/proxy.rs
+@@ -0,0 +1,273 @@
++use std::{
++    collections::HashMap,
++    ffi::c_void,
++    ptr::null_mut,
++    slice::from_raw_parts,
++    sync::{
++        LazyLock, Mutex, MutexGuard, PoisonError,
++        atomic::{AtomicUsize, Ordering},
++        mpsc::{self, Sender},
++    },
++    time::Duration,
++};
++use windows::{
++    Win32::{
++        Foundation::{ERROR_IO_PENDING, ERROR_SUCCESS, GlobalFree, HGLOBAL},
++        Networking::WinHttp::{
++            WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTO_DETECT_TYPE_DHCP,
++            WINHTTP_AUTO_DETECT_TYPE_DNS_A, WINHTTP_AUTOPROXY_AUTO_DETECT,
++            WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS,
++            WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
++            WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
++            WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_FLAG_ASYNC,
++            WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_INTERNET_SCHEME_SOCKS, WINHTTP_PROXY_INFO,
++            WINHTTP_PROXY_RESULT, WINHTTP_PROXY_RESULT_ENTRY, WinHttpCloseHandle,
++            WinHttpCreateProxyResolver, WinHttpFreeProxyResult,
++            WinHttpGetDefaultProxyConfiguration, WinHttpGetIEProxyConfigForCurrentUser,
++            WinHttpGetProxyForUrlEx, WinHttpGetProxyResult, WinHttpOpen, WinHttpSetStatusCallback,
++        },
++    },
++    core::{HSTRING, PCWSTR, PWSTR, w},
++};
++
++const PATIENCE: Duration = Duration::from_secs(30);
++
++static NEXT: AtomicUsize = AtomicUsize::new(1);
++static WAITING: LazyLock<Mutex<HashMap<usize, Sender<bool>>>> = LazyLock::new(Mutex::default);
++
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Settings {
++    pub detects: bool,
++    pub script: String,
++    pub proxy: String,
++    pub bypass: String,
++}
++
++struct Handle(*mut c_void);
++
++impl Drop for Handle {
++    fn drop(&mut self) {
++        let _ = unsafe { WinHttpCloseHandle(self.0) };
++    }
++}
++
++fn waiting() -> MutexGuard<'static, HashMap<usize, Sender<bool>>> {
++    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++fn text(value: PWSTR) -> String {
++    if value.is_null() {
++        String::new()
++    } else {
++        String::from_utf16_lossy(unsafe { value.as_wide() })
++    }
++}
++
++fn taken(value: PWSTR) -> String {
++    let taken = text(value);
++    if !value.is_null() {
++        let _ = unsafe { GlobalFree(Some(HGLOBAL(value.0.cast()))) };
++    }
++    taken
++}
++
++fn of_the_user() -> Option<Settings> {
++    let mut found = WINHTTP_CURRENT_USER_IE_PROXY_CONFIG::default();
++    unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut found) }.ok()?;
++    Some(Settings {
++        detects: found.fAutoDetect.as_bool(),
++        script: taken(found.lpszAutoConfigUrl),
++        proxy: taken(found.lpszProxy),
++        bypass: taken(found.lpszProxyBypass),
++    })
++}
++
++fn of_the_machine() -> Option<Settings> {
++    let mut found = WINHTTP_PROXY_INFO::default();
++    unsafe { WinHttpGetDefaultProxyConfiguration(&mut found) }.ok()?;
++    let (proxy, bypass) = (taken(found.lpszProxy), taken(found.lpszProxyBypass));
++    if found.dwAccessType == WINHTTP_ACCESS_TYPE_NO_PROXY {
++        return Some(Settings::default());
++    }
++    Some(Settings {
++        proxy,
++        bypass,
++        ..Settings::default()
++    })
++}
++
++pub fn settings() -> Settings {
++    of_the_user().or_else(of_the_machine).unwrap_or_default()
++}
++
++unsafe extern "system" fn answered(
++    _: *mut c_void,
++    id: usize,
++    status: u32,
++    _: *mut c_void,
++    _: u32,
++) {
++    let found = status == WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE;
++    if (found || status == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR)
++        && let Some(waiting) = waiting().remove(&id)
++    {
++        let _ = waiting.send(found);
++    }
++}
++
++fn described(entry: &WINHTTP_PROXY_RESULT_ENTRY) -> String {
++    if entry.fBypass.as_bool() || !entry.fProxy.as_bool() {
++        return "DIRECT".into();
++    }
++    let host = text(entry.pwszProxy);
++    if host.is_empty() || entry.ProxyPort == 0 {
++        return "PROXY".into();
++    }
++    let kind = match entry.ProxyScheme {
++        WINHTTP_INTERNET_SCHEME_SOCKS => "SOCKS",
++        WINHTTP_INTERNET_SCHEME_HTTPS => "HTTPS",
++        _ => "PROXY",
++    };
++    if host.contains(':') && !host.starts_with('[') {
++        format!("{kind} [{host}]:{}", entry.ProxyPort)
++    } else {
++        format!("{kind} {host}:{}", entry.ProxyPort)
++    }
++}
++
++fn result(resolver: &Handle) -> Option<String> {
++    let mut found = WINHTTP_PROXY_RESULT::default();
++    if unsafe { WinHttpGetProxyResult(resolver.0, &mut found) } != ERROR_SUCCESS.0 {
++        return None;
++    }
++    let entries = if found.cEntries == 0 || found.pEntries.is_null() {
++        &[]
++    } else {
++        unsafe { from_raw_parts(found.pEntries, found.cEntries as usize) }
++    };
++    let described: Vec<_> = entries.iter().map(described).collect();
++    unsafe { WinHttpFreeProxyResult(&mut found) };
++    (!described.is_empty()).then(|| described.join("; "))
++}
++
++fn ask(session: &Handle, url: &HSTRING, detects: bool, script: &HSTRING) -> Option<String> {
++    let mut resolver = null_mut();
++    if unsafe { WinHttpCreateProxyResolver(session.0, &mut resolver) } != ERROR_SUCCESS.0 {
++        return None;
++    }
++    let resolver = Handle(resolver);
++    let wanted =
++        WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR;
++    unsafe { WinHttpSetStatusCallback(resolver.0, Some(answered), wanted, 0) };
++    let mut options = WINHTTP_AUTOPROXY_OPTIONS::default();
++    if detects {
++        options.dwFlags |= WINHTTP_AUTOPROXY_AUTO_DETECT;
++        options.dwAutoDetectFlags = WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A;
++    }
++    if !script.is_empty() {
++        options.dwFlags |= WINHTTP_AUTOPROXY_CONFIG_URL;
++        options.lpszAutoConfigUrl = PCWSTR(script.as_ptr());
++    }
++    let id = NEXT.fetch_add(1, Ordering::Relaxed);
++    let (send, answer) = mpsc::channel();
++    waiting().insert(id, send);
++    let status = unsafe { WinHttpGetProxyForUrlEx(resolver.0, url, &options, Some(id)) };
++    let found = status == ERROR_SUCCESS.0
++        || status == ERROR_IO_PENDING.0 && answer.recv_timeout(PATIENCE) == Ok(true);
++    waiting().remove(&id);
++    let proxy = if found { result(&resolver) } else { None };
++    unsafe {
++        WinHttpSetStatusCallback(resolver.0, None, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS, 0)
++    };
++    proxy
++}
++
++pub fn automatic(url: &str, detects: bool, script: &str) -> Option<String> {
++    let session = unsafe {
++        WinHttpOpen(
++            w!("Telegram"),
++            WINHTTP_ACCESS_TYPE_NO_PROXY,
++            None,
++            None,
++            WINHTTP_FLAG_ASYNC,
++        )
++    };
++    if session.is_null() {
++        return None;
++    }
++    let session = Handle(session);
++    let (url, script) = (HSTRING::from(url), HSTRING::from(script));
++    let detected = if detects {
++        ask(&session, &url, true, &script)
++    } else {
++        None
++    };
++    detected.or_else(|| {
++        if script.is_empty() {
++            None
++        } else {
++            ask(&session, &url, false, &script)
++        }
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use windows::Win32::Networking::WinHttp::{
++        WINHTTP_INTERNET_SCHEME, WINHTTP_INTERNET_SCHEME_HTTP,
++    };
++
++    fn entry(
++        host: &HSTRING,
++        port: u16,
++        scheme: WINHTTP_INTERNET_SCHEME,
++    ) -> WINHTTP_PROXY_RESULT_ENTRY {
++        WINHTTP_PROXY_RESULT_ENTRY {
++            fProxy: true.into(),
++            fBypass: false.into(),
++            ProxyScheme: scheme,
++            pwszProxy: PWSTR(host.as_ptr().cast_mut()),
++            ProxyPort: port,
++        }
++    }
++
++    #[test]
++    fn an_answer_of_a_script_names_its_proxies() {
++        let (name, address, bracketed, nothing) = (
++            HSTRING::from("proxy.example"),
++            HSTRING::from("::1"),
++            HSTRING::from("[::1]"),
++            HSTRING::new(),
++        );
++        let given = [
++            (&name, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "SOCKS proxy.example:1080"),
++            (&name, 443, WINHTTP_INTERNET_SCHEME_HTTPS, "HTTPS proxy.example:443"),
++            (&name, 3128, WINHTTP_INTERNET_SCHEME_HTTP, "PROXY proxy.example:3128"),
++            (&address, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "SOCKS [::1]:1080"),
++            (&bracketed, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "SOCKS [::1]:1080"),
++            (&name, 0, WINHTTP_INTERNET_SCHEME_SOCKS, "PROXY"),
++            (&nothing, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "PROXY"),
++        ];
++        for (host, port, scheme, expected) in given {
++            assert_eq!(described(&entry(host, port, scheme)), expected);
++        }
++        let mut direct = entry(&name, 1080, WINHTTP_INTERNET_SCHEME_SOCKS);
++        direct.fBypass = true.into();
++        assert_eq!(described(&direct), "DIRECT");
++        direct.fBypass = false.into();
++        direct.fProxy = false.into();
++        assert_eq!(described(&direct), "DIRECT");
++    }
++
++    #[test]
++    fn windows_tells_the_settings_of_this_user() {
++        assert_eq!(settings(), settings());
++        assert!(of_the_user().is_some() && of_the_machine().is_some());
++    }
++
++    #[test]
++    fn a_search_without_detection_or_a_script_asks_nothing() {
++        assert_eq!(automatic("https://example.org/", false, ""), None);
++    }
++}
+diff --git a/Devkit/gpui/windows_shell/src/registry.rs b/Devkit/gpui/windows_shell/src/registry.rs
+new file mode 100644
+index 000000000..8b4c4ab55
+--- /dev/null
++++ b/Devkit/gpui/windows_shell/src/registry.rs
+@@ -0,0 +1,138 @@
++use std::{sync::Arc, thread::Builder};
++use windows::{
++    Win32::{
++        Foundation::{HANDLE, WAIT_EVENT, WAIT_OBJECT_0},
++        System::{
++            Registry::{
++                HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET,
++                RegNotifyChangeKeyValue, RegOpenKeyExW,
++            },
++            Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
++        },
++    },
++    core::{HSTRING, Owned, Result},
++};
++
++struct Key {
++    key: Owned<HKEY>,
++    changes: Owned<HANDLE>,
++}
++
++unsafe impl Send for Key {}
++
++struct Stop(Owned<HANDLE>);
++
++unsafe impl Send for Stop {}
++unsafe impl Sync for Stop {}
++
++pub struct RegistryWatch(Arc<Stop>);
++
++impl RegistryWatch {
++    pub fn new(path: &str, mut changed: impl FnMut() + Send + 'static) -> Result<Self> {
++        let mut key = HKEY::default();
++        let (watched, stop) = unsafe {
++            RegOpenKeyExW(
++                HKEY_CURRENT_USER,
++                &HSTRING::from(path),
++                None,
++                KEY_NOTIFY,
++                &mut key,
++            )
++            .ok()?;
++            let key = Owned::new(key);
++            let changes = Owned::new(CreateEventW(None, false, false, None)?);
++            let stop = Owned::new(CreateEventW(None, true, false, None)?);
++            (Key { key, changes }, Arc::new(Stop(stop)))
++        };
++        let stopped = stop.clone();
++        let watch = move || {
++            let watched = watched;
++            let armed = || unsafe {
++                RegNotifyChangeKeyValue(
++                    *watched.key,
++                    true,
++                    REG_NOTIFY_CHANGE_LAST_SET,
++                    Some(*watched.changes),
++                    true,
++                )
++            };
++            while armed().is_ok() {
++                changed();
++                let events = [*stopped.0, *watched.changes];
++                if unsafe { WaitForMultipleObjects(&events, false, INFINITE) }
++                    != WAIT_EVENT(WAIT_OBJECT_0.0 + 1)
++                {
++                    break;
++                }
++            }
++        };
++        Builder::new().name("loom-registry".into()).spawn(watch)?;
++        Ok(Self(stop))
++    }
++}
++
++impl Drop for RegistryWatch {
++    fn drop(&mut self) {
++        let _ = unsafe { SetEvent(*self.0.0) };
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{
++        process,
++        sync::mpsc::{self, Receiver},
++        time::Duration,
++    };
++    use windows::{
++        Win32::System::Registry::{REG_SZ, RegDeleteTreeW, RegSetKeyValueW},
++        core::w,
++    };
++
++    const LONG: Duration = Duration::from_secs(10);
++    const SHORT: Duration = Duration::from_millis(300);
++
++    fn write(path: &str, value: &str) {
++        let units: Vec<u16> = value.encode_utf16().chain([0]).collect();
++        let size = (units.len() * 2) as u32;
++        let written = unsafe {
++            RegSetKeyValueW(
++                HKEY_CURRENT_USER,
++                &HSTRING::from(path),
++                w!("Value"),
++                REG_SZ.0,
++                Some(units.as_ptr().cast()),
++                size,
++            )
++        };
++        assert!(written.is_ok());
++    }
++
++    fn watch(path: &str) -> (Result<RegistryWatch>, Receiver<()>) {
++        let (send, notices) = mpsc::channel();
++        (RegistryWatch::new(path, move || _ = send.send(())), notices)
++    }
++
++    #[test]
++    fn a_key_and_the_keys_inside_are_followed_until_the_watch_ends() {
++        let path = format!(r"Software\LoomRegistryWatch-{}", process::id());
++        write(&path, "first");
++        let (watching, notices) = watch(&path);
++        assert!(watching.is_ok() && notices.recv_timeout(LONG).is_ok());
++        for (place, value) in [(path.clone(), "second"), (format!(r"{path}\Inside"), "third")] {
++            write(&place, value);
++            assert!(notices.recv_timeout(LONG).is_ok());
++        }
++        while notices.recv_timeout(SHORT).is_ok() {}
++        drop(watching);
++        write(&path, "fourth");
++        assert!(notices.recv_timeout(LONG).is_err());
++        let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&path)) };
++    }
++
++    #[test]
++    fn a_missing_key_is_not_followed() {
++        assert!(watch(r"Software\LoomRegistryWatch-missing").0.is_err());
++    }
++}
+diff --git a/Devkit/gpui/windows_shell/src/resources.rs b/Devkit/gpui/windows_shell/src/resources.rs
+index 39dc77275..70eff59f5 100644
+--- a/Devkit/gpui/windows_shell/src/resources.rs
++++ b/Devkit/gpui/windows_shell/src/resources.rs
+@@ -3,7 +3,7 @@ use std::{
+     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+     ptr::{null_mut, with_exposed_provenance_mut},
+     sync::{Arc, OnceLock},
+-    thread::{Builder, JoinHandle},
++    thread::Builder,
+ };
+ use windows::{
+     Win32::{
+@@ -14,13 +14,12 @@ use windows::{
+                 LowMemoryResourceNotification,
+             },
+             Power::{
+-                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerSettingRegisterNotification,
+-                PowerSettingUnregisterNotification,
++                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, GetSystemPowerStatus, HPOWERNOTIFY,
++                PowerSettingRegisterNotification, PowerSettingUnregisterNotification,
++                SYSTEM_POWER_STATUS,
+             },
+             SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING},
+-            Threading::{
+-                CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+-            },
++            Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
+         },
+         UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK,
+     },
+@@ -79,6 +78,12 @@ impl Drop for PowerWatch {
+     }
+ }
+ 
++pub fn battery() -> Option<(u8, u8)> {
++    let mut status = SYSTEM_POWER_STATUS::default();
++    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
++    Some((status.BatteryFlag, status.BatteryLifePercent))
++}
++
+ fn raw(handle: &OwnedHandle) -> HANDLE {
+     HANDLE(handle.as_raw_handle())
+ }
+@@ -96,43 +101,38 @@ fn memory(low: bool) -> Result<OwnedHandle> {
+     }
+ }
+ 
+-pub fn memory_is(low: bool) -> bool {
+-    memory(low).is_ok_and(|level| unsafe { WaitForSingleObject(raw(&level), 0) } == WAIT_OBJECT_0)
++fn reached(level: &OwnedHandle) -> bool {
++    unsafe { WaitForSingleObject(raw(level), 0) == WAIT_OBJECT_0 }
+ }
+ 
+-pub struct MemoryWatch {
+-    stop: Arc<OwnedHandle>,
+-    thread: Option<JoinHandle<()>>,
+-}
++pub struct MemoryWatch(Arc<OwnedHandle>);
+ 
+ impl MemoryWatch {
+-    pub fn new(low: bool, changed: Changed) -> Result<Self> {
++    pub fn new(low: bool, mut read: impl FnMut(bool) + Send + 'static) -> Result<Self> {
+         let level = memory(low)?;
+         let stop = Arc::new(unsafe {
+             OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None)?.0)
+         });
+         let stopped = stop.clone();
+         let watch = move || {
+-            while unsafe { WaitForMultipleObjects(&[raw(&stopped), raw(&level)], false, INFINITE) }
+-                == WAIT_EVENT(WAIT_OBJECT_0.0 + 1)
+-            {
+-                changed();
+-                if unsafe { WaitForSingleObject(raw(&stopped), PAUSE) } != WAIT_TIMEOUT {
++            loop {
++                let lasts = reached(&level);
++                read(lasts);
++                let handles = [raw(&stopped), raw(&level)];
++                let awaited = if lasts { &handles[..1] } else { &handles[..] };
++                let woken = unsafe { WaitForMultipleObjects(awaited, false, PAUSE) };
++                if woken != WAIT_TIMEOUT && woken != WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
+                     break;
+                 }
+             }
+         };
+-        Ok(Self {
+-            stop,
+-            thread: Some(Builder::new().name("loom-memory".into()).spawn(watch)?),
+-        })
++        Builder::new().name("loom-memory".into()).spawn(watch)?;
++        Ok(Self(stop))
+     }
+ }
+ 
+ impl Drop for MemoryWatch {
+     fn drop(&mut self) {
+-        if unsafe { SetEvent(raw(&self.stop)) }.is_ok() {
+-            let _ = self.thread.take().map(JoinHandle::join);
+-        }
++        let _ = unsafe { SetEvent(raw(&self.0)) };
+     }
+ }
+diff --git a/rust/bridge/src/page/interaction.rs b/rust/bridge/src/page/interaction.rs
+index 65585d633..469f4dd4a 100644
+--- a/rust/bridge/src/page/interaction.rs
++++ b/rust/bridge/src/page/interaction.rs
+@@ -21,7 +21,7 @@ use loom_runtime::{
+ use loom_motion::{Phase as GesturePhase, ScrollEvent};
+ use std::sync::OnceLock;
+ 
+-const SYSTEM: System = if cfg!(windows) { System::Windows } else if cfg!(target_os = "macos") { System::Mac } else { System::Linux };
++const SYSTEM: System = if cfg!(windows) { System::Windows } else { System::Linux };
+ 
+ pub(super) fn scalar(value: Input<'_>) -> Option<f64> {
+     let n = number(value)?;
+diff --git a/rust/raster-3d/src/material.rs b/rust/raster-3d/src/material.rs
+index 00c9d6f79..897a945c1 100644
+--- a/rust/raster-3d/src/material.rs
++++ b/rust/raster-3d/src/material.rs
+@@ -2,10 +2,7 @@ use crate::{Coverage, Frame, Projected, ShadowMap, Surface, Triangle, Wrap, math
+ 
+ pub(crate) fn opacity(v: [&Projected; 3], surface: &Surface, weight: [f32; 3]) -> f32 {
+     let w = shares(weight);
+-    let [a, b, c] = v.map(|p| p.color[3]);
+-    // Rounded weights can move a constant alpha to either side of an exact mask cutoff.
+-    let constant_mask = matches!(surface.coverage, Coverage::Mask(_)) && a == b && b == c;
+-    let own = if constant_mask { a } else { dot([a, b, c], w) }.min(1.);
++    let own = dot(v.map(|p| p.color[3]), w).min(1.);
+     if let Some(texture) = &surface.texture {
+         own * texture.sample(interpolate(v.map(|p| p.uv), w), surface.wrap)[3]
+     } else {
+diff --git a/rust/raster-3d/tests/shading.rs b/rust/raster-3d/tests/shading.rs
+index 5aaf144c4..dee5cbf36 100644
+--- a/rust/raster-3d/tests/shading.rs
++++ b/rust/raster-3d/tests/shading.rs
+@@ -314,25 +314,3 @@ fn cutouts_keep_the_exact_alpha_threshold() {
+     assert_eq!(draw(128, 128. / 255.), 255);
+     assert_eq!(draw(128, 128. / 255. + 0.0005), 0);
+ }
+-
+-#[test]
+-fn a_constant_alpha_stays_on_the_same_side_of_the_cutoff_under_perspective() {
+-    let corners = [[-0.8, -0.9, 0.3], [0.7, -0.6, 0.4], [0.9, 0.8, 0.3], [-0.9, 0.7, 0.2]];
+-    let draw = |coverage, alpha: u32, texture| {
+-        let surface = Surface { coverage, texture, ..Surface::default() };
+-        let mut scene = Scene::default();
+-        scene.view.view_proj[0][3] = 0.3;
+-        scene.instances.push(card(corners, alpha << 24 | 0x00ff_ffff, surface));
+-        let mut renderer = Renderer::default();
+-        let frame = renderer.draw(&scene, WIDTH, HEIGHT).unwrap();
+-        frame.pixels.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>()
+-    };
+-    let opaque = draw(Coverage::Opaque, 255, None);
+-    assert!(opaque.contains(&255));
+-    let cutoff = 128. / 255_f32;
+-    let texture = Texture::new(1, 1, vec![254; 4]).unwrap();
+-    assert!(draw(Coverage::Mask(1.), 255, None) == opaque);
+-    assert!(draw(Coverage::Mask(1.), 255, Some(texture)).iter().all(|&a| a == 0));
+-    assert!(draw(Coverage::Mask(cutoff), 128, None) == opaque);
+-    assert!(draw(Coverage::Mask(cutoff.next_up()), 128, None).iter().all(|&a| a == 0));
+-}
+diff --git a/rust/render/tests/charts/card.rs b/rust/render/tests/charts/card.rs
+index 408be3489..289f20eb6 100644
+--- a/rust/render/tests/charts/card.rs
++++ b/rust/render/tests/charts/card.rs
+@@ -1066,19 +1066,3 @@ fn options_and_a_range_keep_the_pie_and_a_new_type_closes_it() {
+     assert_eq!(pies(&charts), [None; 2]);
+     assert_eq!([shown(&charts), range(&charts, 1)], [[0.3, 0.6]; 2]);
+ }
+-
+-#[test]
+-fn a_hidden_and_restored_preview_does_not_continue_the_old_drag() {
+-    let mut charts = card("line", "", r#", range: [0.2, 0.6]).hidden(flag).onChange { emit("range", newValue) }.padding(0"#, "");
+-    charts.down(on(&charts, 1, 96.));
+-    assert_eq!(range(&charts, 1), [0.2, 0.6]);
+-    charts.set(FLAG, Input::Bool(true));
+-    charts.set(FLAG, Input::Bool(false));
+-    charts.drag(on(&charts, 1, 116.));
+-    charts.up(on(&charts, 1, 116.));
+-    assert_eq!(range(&charts, 1), [0.2, 0.6]);
+-    assert!(charts.calls().is_empty());
+-    pull(&mut charts, 96., 116.);
+-    let moved = range(&charts, 1);
+-    assert!(near(moved[0], 0.3) && near(moved[1], 0.7), "{moved:?}");
+-}
+diff --git a/rust/render/tests/charts/legend.rs b/rust/render/tests/charts/legend.rs
+index 4984f1830..f4cbabce6 100644
+--- a/rust/render/tests/charts/legend.rs
++++ b/rust/render/tests/charts/legend.rs
+@@ -759,41 +759,3 @@ fn a_series_that_disappears_and_returns_cannot_take_an_old_click() {
+ fn a_series_that_disappears_and_returns_cannot_take_an_old_hold() {
+     restored_series(true);
+ }
+-
+-#[test]
+-fn a_hidden_and_restored_legend_cannot_take_the_old_hold() {
+-    for parent in [false, true] {
+-        for long in [false, true] {
+-            let hidden = ".hidden(off)";
+-            let (own, outer) = if parent { ("", hidden) } else { (hidden, "") };
+-            let mut charts = Charts::open(400., 30., &format!(r#"state series = {SERIES}
+-state shown = null
+-state off = false
+-VStack {{ ChartLegend(series: series, visible: $shown).onChange {{ emit("shown", newValue) }}.frame(width: 400, height: 30){own} }}{outer}"#));
+-            let point = middle(chip(&charts, 1));
+-            charts.down(point);
+-            charts.set(2, Input::Bool(true));
+-            charts.set(2, Input::Bool(false));
+-            if long { charts.wait(0.4); }
+-            charts.up(point);
+-            let calls = charts.calls();
+-            assert!(calls.is_empty(), "parent {parent}, long {long}: {calls:?}");
+-            charts.click(point);
+-            assert_eq!(charts.calls(), ["shown [b, c]"]);
+-        }
+-    }
+-}
+-
+-#[test]
+-fn an_explicitly_transparent_legend_keeps_its_click() {
+-    let mut charts = Charts::open(400., 30., &format!(r#"state series = {SERIES}
+-state shown = null
+-state off = false
+-ChartLegend(series: series, visible: $shown).onChange {{ emit("shown", newValue) }}.frame(width: 400, height: 30).opacity(off ? 0 : 1)"#));
+-    let point = middle(chip(&charts, 1));
+-    charts.down(point);
+-    charts.set(2, Input::Bool(true));
+-    charts.set(2, Input::Bool(false));
+-    charts.up(point);
+-    assert_eq!(charts.calls(), ["shown [b, c]"]);
+-}
+diff --git a/rust/runtime/src/controls/charts.rs b/rust/runtime/src/controls/charts.rs
+index e662bc241..4143764ad 100644
+--- a/rust/runtime/src/controls/charts.rs
++++ b/rust/runtime/src/controls/charts.rs
+@@ -15,8 +15,7 @@ use crate::{
+         legend::{self, Shown},
+         page::{PageLayout, TextHost},
+         shapes,
+-        style::flag,
+-        tree::{Kind as Element, Tree, NIL},
++        tree::{Kind as Element, Tree},
+     },
+     model::{Frame, Value},
+     operations::character_count,
+@@ -255,20 +254,6 @@ impl Charts {
+         }
+     }
+ 
+-    pub(crate) fn cancel_hidden(&mut self, tree: &Tree) {
+-        let Some(held) = &self.held else { return };
+-        let mut element = match held.grip {
+-            Grip::Strip { element, .. } | Grip::Chip { element, .. } | Grip::Gap(element) => element,
+-        };
+-        while element != NIL {
+-            if !tree.is_live(element) || tree.style(element).has(flag::HIDDEN) {
+-                self.held = None;
+-                return;
+-            }
+-            element = tree.n(element).parent;
+-        }
+-    }
+-
+     pub(crate) fn forget(&mut self, element: u32) {
+         self.chosen.remove(&element);
+         self.chips.remove(&element);
+diff --git a/rust/runtime/src/controls/input_keys.rs b/rust/runtime/src/controls/input_keys.rs
+index d9c6302db..029fa8c9b 100644
+--- a/rust/runtime/src/controls/input_keys.rs
++++ b/rust/runtime/src/controls/input_keys.rs
+@@ -210,8 +210,7 @@ pub fn editor_selector(
+     let alt = flags & OPTION != 0;
+     let shift = flags & SHIFT != 0;
+     let mac = platform == System::Mac;
+-    // The Mac's Command comes without Control; the two together are the word key of the desktop, as elsewhere.
+-    let word = alt || main && (!mac || flags & CONTROL != 0);
++    let word = alt || main && !mac;
+     if main
+         && (mac || !alt)
+         && let Some(letter) = letter
+@@ -404,19 +403,6 @@ mod tests {
+     fn command(name: &str, flags: u32, system: System) -> Option<&'static str> {
+         editor_command(system, code(name).unwrap_or(0), Some(name), flags)
+     }
+-    #[test]
+-    fn the_mac_tells_command_from_the_word_key_of_the_desktop() {
+-        for (name, line, word) in [
+-            ("left", "moveToLeftEndOfLine:", "moveWordLeft:"),
+-            ("right", "moveToRightEndOfLine:", "moveWordRight:"),
+-            ("backspace", "deleteToBeginningOfLine:", "deleteWordBackward:"),
+-        ] {
+-            assert_eq!(command(name, COMMAND, System::Mac), Some(line));
+-            assert_eq!(command(name, OPTION, System::Mac), Some(word));
+-            assert_eq!(command(name, COMMAND | CONTROL, System::Mac), Some(word));
+-        }
+-    }
+-
+     #[test]
+     fn keys_name_their_commands() {
+         for platform in [System::Mac, System::Linux, System::Windows] {
+diff --git a/rust/runtime/src/controls/typing.rs b/rust/runtime/src/controls/typing.rs
+index 1c0bc7d50..8ef12871d 100644
+--- a/rust/runtime/src/controls/typing.rs
++++ b/rust/runtime/src/controls/typing.rs
+@@ -846,37 +846,6 @@ mod tests {
+         }
+     }
+ 
+-    #[test]
+-    fn on_a_mac_command_arrows_stop_at_the_ends_of_the_shown_line() {
+-        let system = System::Mac;
+-        let rows = Rows { rows: (0..4).map(|i| row(i * 5..i * 5 + 5, i as f64 * 15.)).collect(), ..Rows::default() };
+-        let mut field = Typing::new(InstanceId(1), &"abcd ".repeat(4), true, 0, system);
+-        field.apply(&AsciiCharacters, &rows, system, Typed::Caret { offset: 7, clicks: 1 }).unwrap();
+-        let key = |code| Typed::Key { code, letter: None, flags: COMMAND };
+-        for (code, caret) in [(124, 10), (124, 10), (123, 5)] {
+-            field.apply(&AsciiCharacters, &rows, system, key(code)).unwrap();
+-            assert_eq!(field.editor.edit.caret(), caret);
+-        }
+-        field.apply(&AsciiCharacters, &rows, system, Typed::Caret { offset: 8, clicks: 1 }).unwrap();
+-        field.apply(&AsciiCharacters, &rows, system, key(51)).unwrap();
+-        // Line 5..10 is erased from its start to the caret at 8.
+-        assert_eq!(field.editor.edit.text(), "abcd d abcd abcd ");
+-    }
+-
+-    #[test]
+-    fn the_word_key_of_the_desktop_erases_across_a_line_break_only_on_a_mac() {
+-        use crate::controls::keyboard::CONTROL;
+-        for (system, erased, removed) in [(System::Mac, "two", "one"), (System::Linux, "onetwo", "onetwo"), (System::Windows, "onetwo", "onetwo")] {
+-            for (code, offset, expected) in [(51, 5, erased), (117, 3, removed)] {
+-                let mut field = Typing::new(InstanceId(1), "one\r\ntwo", true, 0, system);
+-                let rows = Rows::default();
+-                field.apply(&AsciiCharacters, &rows, system, Typed::Caret { offset, clicks: 1 }).unwrap();
+-                field.apply(&AsciiCharacters, &rows, system, Typed::Key { code, letter: None, flags: COMMAND | CONTROL }).unwrap();
+-                assert_eq!(field.editor.edit.text(), expected, "{system:?} {code}");
+-            }
+-        }
+-    }
+-
+     #[test]
+     fn caret_at_uses_the_nearest_prepared_place() {
+         let letters = [Letter { start: 0, end: 1, leading: 0., trailing: 10., rtl: false }];
+diff --git a/rust/runtime/src/layout/page.rs b/rust/runtime/src/layout/page.rs
+index f8d1ed01e..95aa833be 100644
+--- a/rust/runtime/src/layout/page.rs
++++ b/rust/runtime/src/layout/page.rs
+@@ -2304,7 +2304,6 @@ impl PageLayout {
+             self.release();
+             self.find_targets(session, kept)?;
+         }
+-        self.charts.cancel_hidden(&self.layout.tree);
+         self.layout.tree.end_marks();
+         self.dirty.some.clear();
+         self.dirty.elements.clear();
+diff --git a/rust/scene-3d/src/game.rs b/rust/scene-3d/src/game.rs
+index 859d77ed3..c628bfd62 100644
+--- a/rust/scene-3d/src/game.rs
++++ b/rust/scene-3d/src/game.rs
+@@ -278,7 +278,7 @@ impl Agent {
+             let [x, _, z] = sub(q, p);
+             let flat = [x, 0., z];
+             let l = length(flat);
+-            if l <= 0.05 || self.index + 1 < self.path.len() && l <= self.speed * h {
++            if l <= (self.speed * h).max(0.05) {
+                 self.index += 1;
+                 continue;
+             }
+diff --git a/rust/scene-3d/tests/driver.rs b/rust/scene-3d/tests/driver.rs
+index b1fee2733..bd0e9ce0e 100644
+--- a/rust/scene-3d/tests/driver.rs
++++ b/rust/scene-3d/tests/driver.rs
+@@ -180,32 +180,6 @@ fn batch_and_preview() {
+     assert!(p.hover(Some(HERO), false, false));
+     assert!(!p.hover(Some(HERO), false, false))
+ }
+-#[test]
+-fn a_final_stride_moves_the_character_before_reporting_arrival() {
+-    let mut nav = Navigation::default();
+-    nav.mesh = Some(loom_game::NavMesh::new(
+-        &[[[-3., 0., -3.], [-3., 0., 3.], [3., 0., 3.], [3., 0., -3.]]],
+-        0.35,
+-        0.05,
+-    ));
+-    let mut out = Vec::new();
+-    let dt = 1. / 60.;
+-    for (speed, remaining) in [(4., 0.06), (50., 0.75)] {
+-        let goal = [0., 0., 1.];
+-        let here = [-remaining, 0., 1.];
+-        assert_eq!(nav.navigate(1, here, goal, speed), Some(Walk::Wake(1)));
+-        nav.step(dt, &[(1, here)], &mut out);
+-        let [Walk::Move(1, [vx, 0., 0.])] = out[..] else {
+-            panic!("expected a final move, got {out:?}");
+-        };
+-        assert!((vx * dt - remaining).abs() < 1e-6);
+-        out.clear();
+-        nav.step(dt, &[(1, goal)], &mut out);
+-        assert_eq!(out, [Walk::Arrive(1)]);
+-        out.clear();
+-    }
+-}
+-
+ #[test]
+ fn nav_agents_arrive_in_body_order() {
+     let mut nav = Navigation::default();
+diff --git a/rust/tiled-import/src/lib.rs b/rust/tiled-import/src/lib.rs
+index 05059f7ef..1ef1a326d 100644
+--- a/rust/tiled-import/src/lib.rs
++++ b/rust/tiled-import/src/lib.rs
+@@ -262,10 +262,9 @@ impl Parser {
+         let kind = o.kind()?.unwrap_or("").into();
+         let mut x = o.float("x", 0.0)?;
+         let mut y = o.float("y", 0.0)?;
+-        let width = o.float("width", 0.0)?;
+-        let height = o.float("height", 0.0)?;
+-        let mut anchor = [0.0, 0.0];
+-        let mut defaults = [0, 0];
++        let size = |v: f32| if v >= 0.0 { v } else { 0.0 };
++        let width = size(o.float("width", 0.0)?);
++        let height = size(o.float("height", 0.0)?);
+         if let Some(v) = o.get("gid") {
+             let n = v.number().ok_or("object gid must be a number")?;
+             let tile = if n.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&n) {
+@@ -273,22 +272,14 @@ impl Parser {
+             } else {
+                 0
+             };
+-            let alignment = self.anchors.range(..=tile).next_back();
+-            anchor = alignment.map_or([0.0, 1.0], |(_, p)| *p);
+-            let sets = &self.map.tilesets;
+-            if (width == 0.0 || height == 0.0)
+-                && let Some((&first, _)) = alignment
+-                && let Some(set) = sets.iter().find(|s| s.first_gid as usize == first)
+-                && (set.tile_count == 0 || tile - first < set.tile_count)
+-            {
+-                defaults = [set.tile_width, set.tile_height];
+-            }
++            let anchor = self
++                .anchors
++                .range(..=tile)
++                .next_back()
++                .map_or([0.0, 1.0], |(_, p)| *p);
++            x -= anchor[0] * width;
++            y -= anchor[1] * height;
+         }
+-        let size = |v: f32, default: usize| if v == 0.0 { default as f32 } else { v.max(0.0) };
+-        let width = size(width, defaults[0]);
+-        let height = size(height, defaults[1]);
+-        x -= anchor[0] * width;
+-        y -= anchor[1] * height;
+         let properties = properties(o)?
+             .into_iter()
+             .filter_map(|(k, v)| Some((k.to_string(), property_text(&v)?)))
+diff --git a/rust/tiled-import/tests/maps.rs b/rust/tiled-import/tests/maps.rs
+index a54eab9ae..d27edcee9 100644
+--- a/rust/tiled-import/tests/maps.rs
++++ b/rust/tiled-import/tests/maps.rs
+@@ -12,37 +12,6 @@ fn grouped_layers_keep_unsigned_gids_and_inherited_properties() {
+     assert_eq!(layer.gids, [u32::MAX, 0]);
+ }
+ 
+-#[test]
+-fn tile_objects_fill_missing_dimensions_before_alignment() {
+-    let map = parse(
+-        br#"{"width":1,"height":1,"tilewidth":8,"tileheight":8,
+-        "tilesets":[{"firstgid":1,"tilecount":1},{"firstgid":5,"tilecount":2,
+-            "tilewidth":20,"tileheight":12,"objectalignment":"center"}],
+-        "layers":[{"type":"objectgroup","objects":[
+-            {"gid":2147483654,"x":40,"y":30},
+-            {"gid":5,"x":40,"y":30,"width":30,"height":0},
+-            {"gid":1,"x":40,"y":30,"height":6},
+-            {"x":40,"y":30,"point":true},
+-            {"gid":4,"x":40,"y":30}]}]}"#,
+-    )
+-    .unwrap();
+-    let rects: Vec<_> = map
+-        .objects
+-        .iter()
+-        .map(|o| [o.x, o.y, o.width, o.height])
+-        .collect();
+-    assert_eq!(
+-        rects,
+-        [
+-            [30., 24., 20., 12.],
+-            [25., 24., 30., 12.],
+-            [40., 24., 8., 6.],
+-            [40., 30., 0., 0.],
+-            [40., 30., 0., 0.],
+-        ]
+-    );
+-}
+-
+ #[test]
+ fn resources_stay_inside_the_supplied_tree() {
+     let bytes=br#"{"width":2,"height":1,"tilewidth":8,"tileheight":8,"tilesets":[{"firstgid":1,"source":"../tiles/a.tsj"}]}"#;
+diff --git a/rust/tools/src/runner/locale/numbers.rs b/rust/tools/src/runner/locale/numbers.rs
+index bc674b966..e4903da17 100644
+--- a/rust/tools/src/runner/locale/numbers.rs
++++ b/rust/tools/src/runner/locale/numbers.rs
+@@ -43,8 +43,6 @@ pub(super) struct NumberSeparators {
+     pub(super) grouping: &'static str,
+     min_grouped_digits: i32,
+     percent_suffix: &'static str,
+-    minus: &'static str,
+-    digits: &'static [char; 10],
+ }
+ 
+ impl NumberSeparators {
+@@ -53,14 +51,12 @@ impl NumberSeparators {
+         grouping: ",",
+         min_grouped_digits: 4,
+         percent_suffix: "%",
+-        minus: "-",
+-        digits: &['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
+     };
+     const DOT_GROUPING: Self = Self {
+         decimal: ",",
+         grouping: ".",
+         min_grouped_digits: 4,
+-        ..Self::ENGLISH
++        percent_suffix: "%",
+     };
+     const DOT_GROUPING_FROM_FIVE: Self = Self {
+         min_grouped_digits: 5,
+@@ -70,7 +66,7 @@ impl NumberSeparators {
+         decimal: ",",
+         grouping: "\u{a0}",
+         min_grouped_digits: 4,
+-        ..Self::ENGLISH
++        percent_suffix: "%",
+     };
+     const NONBREAKING_SPACE_GROUPING_FROM_FIVE: Self = Self {
+         min_grouped_digits: 5,
+@@ -80,7 +76,7 @@ impl NumberSeparators {
+         decimal: ",",
+         grouping: "\u{202f}",
+         min_grouped_digits: 4,
+-        ..Self::ENGLISH
++        percent_suffix: "%",
+     };
+ 
+     const fn with_percent_suffix(self, percent_suffix: &'static str) -> Self {
+@@ -96,31 +92,6 @@ impl NumberSeparators {
+             .or_else(|| name.strip_suffix(".utf8"))
+             .unwrap_or(name);
+         match identifier {
+-            "ar" => Some(Self {
+-                minus: "\u{200e}-",
+-                percent_suffix: "\u{200e}%\u{200e}",
+-                ..Self::ENGLISH
+-            }),
+-            "ar_EG" | "ar-EG" => Some(Self {
+-                decimal: "٫",
+-                grouping: "٬",
+-                minus: "\u{61c}-",
+-                percent_suffix: "٪\u{61c}",
+-                digits: &['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'],
+-                ..Self::ENGLISH
+-            }),
+-            "fa" | "fa_IR" | "fa-IR" => Some(Self {
+-                decimal: "٫",
+-                grouping: "٬",
+-                minus: "\u{200e}−",
+-                percent_suffix: "٪",
+-                digits: &['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'],
+-                ..Self::ENGLISH
+-            }),
+-            "he" | "he_IL" | "he-IL" => Some(Self {
+-                minus: "\u{200e}-",
+-                ..Self::ENGLISH
+-            }),
+             "de" | "de_DE" | "de-DE" => Some(Self::DOT_GROUPING.with_percent_suffix("\u{a0}%")),
+             "nl" | "nl_NL" | "nl-NL" | "pt" | "pt_BR" | "pt-BR" => Some(Self::DOT_GROUPING),
+             "es" | "es_ES" | "es-ES" => {
+@@ -206,11 +177,11 @@ impl Decimal {
+         self.point += 1;
+     }
+ 
+-    fn at(&self, index: i32) -> usize {
++    fn at(&self, index: i32) -> char {
+         usize::try_from(index)
+             .ok()
+             .and_then(|index| self.digits.get(index))
+-            .map_or(0, |&digit| usize::from(digit - b'0'))
++            .map_or('0', |&digit| char::from(digit))
+     }
+ 
+     pub(super) fn write(self, least: i32, most: i32, before: &str, after: &str) -> String {
+@@ -233,21 +204,21 @@ impl Decimal {
+         } else {
+             ""
+         };
+-        let mut text = String::from(if self.negative { separators.minus } else { "" });
++        let mut text = String::from(if self.negative { "-" } else { "" });
+         text.push_str(before);
+         for left in (0..whole).rev() {
+-            text.push(separators.digits[self.at(self.point - 1 - left)]);
++            text.push(self.at(self.point - 1 - left));
+             if left > 0 && left % 3 == 0 {
+                 text.push_str(grouping);
+             }
+         }
+         let mut shown = most;
+-        while shown > least && self.at(self.point + shown - 1) == 0 {
++        while shown > least && self.at(self.point + shown - 1) == '0' {
+             shown -= 1;
+         }
+         if shown > 0 {
+             text.push_str(separators.decimal);
+-            text.extend((0..shown).map(|i| separators.digits[self.at(self.point + i)]));
++            text.extend((0..shown).map(|i| self.at(self.point + i)));
+         }
+         text.push_str(after);
+         text
+diff --git a/rust/tools/tests/formats.rs b/rust/tools/tests/formats.rs
+index 675e6214e..48b8a6ed3 100644
+--- a/rust/tools/tests/formats.rs
++++ b/rust/tools/tests/formats.rs
+@@ -462,38 +462,3 @@ test "no color" {
+     fs::remove_dir_all(folder).unwrap();
+     assert!(output.contains("2 passed, 0 failed"), "{output}");
+ }
+-
+-#[test]
+-fn right_to_left_numbers_keep_their_digits_and_direction_marks() {
+-    let folder = folder("locale-rtl-numbers");
+-    let page = r#"import format
+-VStack {
+-    Text(formatNumber(-1234.5)).id("number")
+-    Text(formatPercent(-0.12)).id("percent")
+-    Text(formatUnits(12345, 1)).id("units")
+-}
+-"#;
+-    for (locale, number, percent, units) in [
+-        ("ar_EG", "\u{61c}-١٬٢٣٤٫٥", "\u{61c}-١٢٪\u{61c}", "1٬234٫5"),
+-        ("fa-IR", "\u{200e}−۱٬۲۳۴٫۵", "\u{200e}−۱۲٪", "1٬234٫5"),
+-        ("he_IL.UTF-8", "\u{200e}-1,234.5", "\u{200e}-12%", "1,234.5"),
+-        (
+-            "ar",
+-            "\u{200e}-1,234.5",
+-            "\u{200e}-12\u{200e}%\u{200e}",
+-            "1,234.5",
+-        ),
+-    ] {
+-        let test = format!(
+-            r#"test "numbers" {{
+-    expect(element("number").text == "{number}")
+-    expect(element("percent").text == "{percent}")
+-    expect(element("units").text == "{units}")
+-}}
+-"#
+-        );
+-        let output = shown(&folder, page, &test, &[("LOOM_LOCALE", locale)]);
+-        assert_eq!(output.trim(), "1 passed, 0 failed", "{locale}: {output}");
+-    }
+-    fs::remove_dir_all(folder).unwrap();
+-}
