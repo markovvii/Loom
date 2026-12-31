@@ -1,0 +1,49 @@
+name: Windows proxy
+on:
+  push:
+    branches: [codex/qa28-windows-proxy-1]
+permissions:
+  contents: read
+env:
+  BASE: 22fd3f643763845b7711421817a2b9a2ba0f772a
+  CARGO_TERM_COLOR: never
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - name: Loom with the change
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          cat ../check/one.patch ../check/two.patch | tr -d '\r' > ../change.patch
+          git apply --index ../change.patch
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+      - name: Lints of the bridge
+        if: runner.os == 'Linux'
+        working-directory: loom
+        run: python3 -B tools/lint-bridges --ci
+      - name: Tests
+        working-directory: loom/Devkit/gpui
+        run: |
+          cargo test --locked -p loom_win32_shell --lib -- proxy registry --nocapture
+          cargo test --locked --lib --features capture -- desktop::proxy desktop::location desktop::capabilities desktop::resources desktop::network desktop::idle --nocapture
+          rustfmt --check --edition 2024 windows_shell/src/proxy.rs windows_shell/src/registry.rs || true
