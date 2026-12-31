@@ -1,0 +1,150 @@
+name: Windows host tests in parts
+on:
+  push:
+    branches: [codex/qa28-windows-rows-11]
+permissions:
+  contents: read
+env:
+  BASE: 9b023d796c48e844c77737f75ecc6122759688d2
+  APP: b6694cb06f06eed8be34055cb7fbe9d9aa90f7b2
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  bridge:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Rust library of the app
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          cd app
+          git fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git checkout --quiet "$APP"
+          pin=$(git rev-parse HEAD:packages/Loom)
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/TelegramMessenger/Loom.git packages/Loom
+          git -C packages/Loom checkout --quiet "$BASE"
+          cd rust/app
+          sed -i 's/ --locked --offline//' build.sh
+          if ! bash build.sh; then
+            echo "THE APP DOES NOT BUILD WITH $BASE, USING $pin"
+            git -C ../../packages/Loom checkout --quiet "$pin"
+            bash build.sh
+          fi
+      - uses: actions/upload-artifact@v4
+        with: {name: bridge, path: app/rust/app/build/loom_bridge.lib, retention-days: 2}
+  window:
+    name: window (${{ matrix.rows }})
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        rows: [el1, el4]
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - name: Desktop host library
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          cat ../check/${{ matrix.rows }}-*.patch | tr -d '\r' > ../change.patch
+          git apply --index ../change.patch
+          cd Devkit/gpui
+          cargo rustc --release --locked --lib --crate-type cdylib --features desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: window-${{ matrix.rows }}
+          path: |
+            loom/Devkit/gpui/target/release/loom_gpui.dll
+            loom/Devkit/gpui/target/release/loom_gpui.dll.lib
+          retention-days: 2
+  tests:
+    name: tests (${{ matrix.rows }})
+    needs: [bridge, window]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        rows: [el1, el4]
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - name: Sources
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          git -C loom checkout --quiet "$BASE"
+          cat check/${{ matrix.rows }}-*.patch | tr -d '\r' > change.patch
+          git -C loom apply --index ../change.patch
+          cp loom/Devkit/desktop/Package.swift Package.full
+          python3 check/host_tests_only.py loom/Devkit/desktop/Package.swift
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          git -C app fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git -C app checkout --quiet "$APP"
+      - uses: actions/download-artifact@v4
+        with: {name: bridge, path: bridge}
+      - uses: actions/download-artifact@v4
+        with: {name: 'window-${{ matrix.rows }}', path: window}
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Swift tests
+        env:
+          LOOM_IDLE_SMOKE: '1'
+          LOOM_KEYBOARD_SMOKE: '1'
+        run: |
+          python check/window_imports.py bridge/loom_bridge.lib window
+          root=$(cygpath -m "$PWD")
+          export LOOM_PLATFORM_SERVICES="$root/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$root/bridge" LOOM_HOST_LIBRARY="$root/window" LOOM_HOST_CAPTURE=0
+          bash loom/Devkit/desktop/windows/test.sh --filter 'CapabilityTests|ResourceTests|NetworkTests|IdleTests|PlatformTests|HostInputTests|WorkspaceTests|WindowsClipboardTests.ShortcutTests|WindowsClipboardTests.KeyboardTests'
+      - name: Desktop program
+        if: always() && !cancelled() && matrix.rows == 'el4'
+        run: |
+          root=$(cygpath -m "$PWD")
+          export LOOM_PLATFORM_SERVICES="$root/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$root/bridge" LOOM_HOST_LIBRARY="$root/window" LOOM_HOST_CAPTURE=0
+          cp Package.full loom/Devkit/desktop/Package.swift
+          cd loom/Devkit/desktop
+          swift build --target LoomDesktop
+  rust:
+    name: rust (${{ matrix.rows }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        rows: [el1, el4]
+        os: [windows-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - name: Rust tests
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y dbus dbus-x11 xvfb libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+          fi
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          cat ../check/${{ matrix.rows }}-*.patch | tr -d '\r' > ../change.patch
+          git apply --index ../change.patch
+          cd Devkit/gpui
+          if [ "$RUNNER_OS" = Windows ]; then cargo test --locked -p loom_win32_shell --lib -- awake proxy registry resources session raw_input time_zone; fi
+          cargo test --locked --lib --features capture -- desktop::awake desktop::session desktop::proxy desktop::location desktop::capabilities desktop::resources desktop::network desktop::idle desktop::power desktop::workspace desktop::shortcuts desktop::layouts desktop::time_zone desktop::window::contact desktop::window::touch_tests keystrokes typed_input idle
