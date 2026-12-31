@@ -1,0 +1,2722 @@
+d>,
++}
++
++struct Link {
++    connection: Connection,
++    state: State,
++}
++
++static LINKS: Mutex<[Option<Link>; 2]> = Mutex::new([None, None]);
++
++fn lock() -> MutexGuard<'static, [Option<Link>; 2]> {
++    LINKS.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++impl Service {
++    const ALL: [Self; 3] = [Self::Login, Self::ScreenSaver, Self::Display];
++
++    fn names(self) -> &'static [&'static str] {
++        match self {
++            Self::Login => &[LOGIND],
++            Self::ScreenSaver => &[GNOME_SAVER, COMMON_SAVER],
++            Self::Display => &[MUTTER],
++        }
++    }
++
++    fn signals(self, name: &str) -> Vec<String> {
++        let changes = |interface| format!("interface='{PROPERTIES}',member='PropertiesChanged',arg0='{interface}'");
++        match self {
++            Self::Login => vec![format!("interface='{MANAGER}',member='PrepareForSleep'"), changes(SESSION)],
++            Self::ScreenSaver => vec![format!("interface='{name}',member='ActiveChanged'")],
++            Self::Display => vec![changes(name)],
++        }
++    }
++
++    fn link(self) -> usize {
++        usize::from(self != Self::Login)
++    }
++}
++
++impl Request {
++    fn service(self) -> Service {
++        if let Self::Read(service) = self { service } else { Service::Login }
++    }
++}
++
++fn flag(message: &Message) -> Option<bool> {
++    message.body().deserialize().ok()
++}
++
++fn session(reply: &Message) -> Option<(i32, i32)> {
++    let body = reply.body();
++    let properties: HashMap<&str, Value> = body.deserialize().ok()?;
++    let read = |name| match properties.get(name) {
++        Some(Value::Bool(on)) => i32::from(*on),
++        _ => UNKNOWN,
++    };
++    Some((read("Active"), read("LockedHint")))
++}
++
++fn power_save_mode(reply: &Message) -> Option<i32> {
++    match reply.body().deserialize().ok()? {
++        Value::I32(mode) => Some(mode),
++        _ => None,
++    }
++}
++
++fn changed(signal: &Message) -> Option<Service> {
++    let body = signal.body();
++    let (interface, changed, invalidated): (&str, HashMap<&str, Value>, Vec<&str>) = body.deserialize().ok()?;
++    let (service, watched): (_, &[&str]) = match interface {
++        SESSION => (Service::Login, &["Active", "LockedHint"]),
++        MUTTER => (Service::Display, &["PowerSaveMode"]),
++        _ => return None,
++    };
++    watched.iter().any(|name| changed.contains_key(name) || invalidated.contains(name)).then_some(service)
++}
++
++impl State {
++    fn provider(&self, service: Service) -> Option<(&'static str, &str)> {
++        let owner = |name: &str| self.owners.get(name).filter(|owner| !owner.is_empty());
++        service.names().iter().find_map(|name| owner(name).map(|owner| (*name, owner.as_str())))
++    }
++
++    fn running(&self) -> impl Iterator<Item = Service> {
++        Service::ALL.into_iter().filter(|service| self.provider(*service).is_some())
++    }
++
++    fn begin(&mut self, id: u64, request: Request) -> Option<Message> {
++        let (name, owner) = self.provider(request.service())?;
++        let owner = owner.to_owned();
++        let path = format!("/{}", name.replace('.', "/"));
++        let call = |path: &str, interface: &'static str, member: &'static str| {
++            Message::method_call(path.to_owned(), member)?.destination(owner.clone())?.interface(interface)
++        };
++        let message = match request {
++            Request::Read(Service::Login) => call(OWN_SESSION, PROPERTIES, "GetAll").ok()?.build(&SESSION),
++            Request::Read(Service::ScreenSaver) => call(&path, name, "GetActive").ok()?.build(&()),
++            Request::Read(Service::Display) => call(&path, PROPERTIES, "Get").ok()?.build(&(name, "PowerSaveMode")),
++            Request::DelaySleep => call(&path, MANAGER, "Inhibit").ok()?.build(&("sleep", "Telegram", "Hide private content", "delay")),
++        }
++        .ok()?;
++        self.pending.insert(message.primary_header().serial_num(), Call { id, request, owner });
++        Some(message)
++    }
++
++    fn ask(&mut self, id: u64, request: Request, send: impl FnOnce(&Message) -> zbus::Result<()>) -> bool {
++        let Some(message) = self.begin(id, request) else { return false };
++        let serial = message.primary_header().serial_num();
++        if send(&message).is_err() {
++            self.pending.remove(&serial);
++            return false;
++        }
++        true
++    }
++
++    fn receive(&mut self, message: &Message) -> Vec<Outcome> {
++        let header = message.header();
++        let Some(sender) = header.sender().map(|name| name.as_str()) else { return Vec::new() };
++        let fits = message.body().data().len() <= BODY_LIMIT;
++        if message.message_type() != Type::Signal {
++            return header.reply_serial().and_then(|serial| self.answered(serial, sender, message, fits)).into_iter().collect();
++        }
++        let sent_by = |service| self.provider(service).is_some_and(|(_, owner)| owner == sender);
++        let outcome = match (header.interface().map(|name| name.as_str()), header.member().map(|name| name.as_str())) {
++            _ if !fits => None,
++            (Some(BUS), Some("NameOwnerChanged")) => {
++                return self.owner_changed(message);
++            }
++            (Some(MANAGER), Some("PrepareForSleep")) if sent_by(Service::Login) => flag(message).map(Outcome::Sleep),
++            (Some(name), Some("ActiveChanged")) if self.provider(Service::ScreenSaver) == Some((name, sender)) => {
++                flag(message).map(Outcome::ScreenSaver)
++            }
++            (Some(PROPERTIES), Some("PropertiesChanged")) => changed(message).filter(|service| sent_by(*service)).map(Outcome::Changed),
++            _ => None,
++        };
++        outcome.into_iter().collect()
++    }
++
++    fn answered(&mut self, serial: NonZeroU32, sender: &str, reply: &Message, fits: bool) -> Option<Outcome> {
++        let refused = reply.message_type() == Type::Error;
++        self.pending.get(&serial).filter(|call| call.owner == sender || refused && sender == BUS)?;
++        let Call { id, request, .. } = self.pending.remove(&serial)?;
++        let answer = match request {
++            _ if refused || !fits => None,
++            Request::Read(Service::Login) => session(reply),
++            Request::Read(Service::ScreenSaver) => flag(reply).map(|on| (on.into(), UNKNOWN)),
++            Request::Read(Service::Display) => power_save_mode(reply).map(|mode| (mode, UNKNOWN)),
++            Request::DelaySleep => reply.body().deserialize().ok().map(|delay| {
++                self.sleep_delays.insert(id, delay);
++                (1, UNKNOWN)
++            }),
++        };
++        let (first, second) = answer.unwrap_or((UNKNOWN, UNKNOWN));
++        Some(Outcome::Answered(id, first, second))
++    }
++
++    fn owner_changed(&mut self, signal: &Message) -> Vec<Outcome> {
++        let Some((name, old, owner)) = bus::owner_event(signal) else { return Vec::new() };
++        let Some(service) = Service::ALL.into_iter().find(|service| service.names().contains(&name.as_str())) else { return Vec::new() };
++        let current = self.owners.get(&name).map_or("", String::as_str);
++        if !bus::is_current_change(current, &old, &owner) {
++            return Vec::new();
++        }
++        let provider = |state: &Self| state.provider(service).map(|(name, owner)| (name, owner.to_owned()));
++        let before = provider(self);
++        self.owners.insert(name, owner);
++        let after = provider(self);
++        if before == after {
++            return Vec::new();
++        }
++        let mut outcomes = Vec::new();
++        if before.is_some() {
++            outcomes.push(Outcome::Running(service, false));
++            self.pending.retain(|_, call| {
++                if call.request.service() == service {
++                    outcomes.push(Outcome::Answered(call.id, UNKNOWN, UNKNOWN));
++                    false
++                } else {
++                    true
++                }
++            });
++        }
++        if after.is_some() {
++            outcomes.push(Outcome::Running(service, true));
++        }
++        outcomes
++    }
++
++    fn lost(self) -> Vec<Outcome> {
++        let stopped = self.running().map(|service| Outcome::Running(service, false));
++        stopped.chain(self.pending.values().map(|call| Outcome::Answered(call.id, UNKNOWN, UNKNOWN))).collect()
++    }
++}
++
++#[derive(Clone, Copy)]
++struct Watcher {
++    event: Event,
++    reads: [u64; 3],
++    delay: u64,
++    sleeping: bool,
++}
++
++#[derive(Clone, Copy)]
++enum Step {
++    Ask(u64, Request),
++    Release(u64),
++    Tell(Event, u32, u64, bool, u64),
++}
++
++#[derive(Default)]
++struct Watchers {
++    watching: BTreeMap<u64, Watcher>,
++    asked: HashMap<u64, (u64, Service, u64)>,
++    wanted: HashSet<u64>,
++    last: u64,
++}
++
++impl Watchers {
++    fn next(&mut self) -> u64 {
++        self.last += 1;
++        self.last
++    }
++
++    fn watch(&mut self, id: u64, event: Event) -> Vec<Step> {
++        self.watching.insert(id, Watcher { event, reads: [0; 3], delay: 0, sleeping: false });
++        let mut steps = self.delay_sleep(id);
++        for service in Service::ALL {
++            steps.extend(self.read(id, service));
++        }
++        steps
++    }
++
++    fn stop(&mut self, id: u64) -> Vec<Step> {
++        self.asked.retain(|_, (watcher, _, _)| *watcher != id);
++        self.watching.remove(&id).map(|watcher| self.allow_sleep(watcher.delay)).unwrap_or_default()
++    }
++
++    fn allow_sleep(&mut self, delay: u64) -> Vec<Step> {
++        if self.wanted.remove(&delay) { vec![Step::Release(delay)] } else { Vec::new() }
++    }
++
++    fn delay_sleep(&mut self, id: u64) -> Vec<Step> {
++        let delay = self.next();
++        let Some(watcher) = self.watching.get_mut(&id) else { return Vec::new() };
++        let previous = std::mem::replace(&mut watcher.delay, delay);
++        watcher.sleeping = false;
++        self.wanted.insert(delay);
++        let mut steps = self.allow_sleep(previous);
++        steps.push(Step::Ask(delay, Request::DelaySleep));
++        steps
++    }
++
++    fn read(&mut self, id: u64, service: Service) -> Vec<Step> {
++        let call = self.next();
++        let Some(watcher) = self.watching.get_mut(&id) else { return Vec::new() };
++        watcher.reads[service as usize] += 1;
++        self.asked.insert(call, (id, service, watcher.reads[service as usize]));
++        vec![Step::Ask(call, Request::Read(service))]
++    }
++
++    fn answered(&mut self, call: u64, first: i32, second: i32) -> Vec<Step> {
++        let Some((id, service, number)) = self.asked.remove(&call) else {
++            return if first == 1 && !self.wanted.contains(&call) { vec![Step::Release(call)] } else { Vec::new() };
++        };
++        let Some(watcher) = self.watching.get(&id).filter(|watcher| watcher.reads[service as usize] == number) else { return Vec::new() };
++        let tell = |signal, on: bool| Step::Tell(watcher.event, signal, id, on, 0);
++        let known = |signal, value: i32| (value >= 0).then(|| tell(signal, value == 1));
++        match service {
++            Service::Login => {
++                let (active, locked) = (known(ACTIVE, first), known(LOCKED, second));
++                if first == 0 { [active, locked] } else { [locked, active] }.into_iter().flatten().collect()
++            }
++            Service::ScreenSaver => known(SCREEN_SAVER, first).into_iter().collect(),
++            Service::Display => (0..=3).contains(&first).then(|| tell(DISPLAYS_ASLEEP, first > 0)).into_iter().collect(),
++        }
++    }
++
++    fn outcome(&mut self, outcome: &Outcome) -> Vec<Step> {
++        if let Outcome::Answered(call, first, second) = *outcome {
++            return self.answered(call, first, second);
++        }
++        let ids: Vec<u64> = self.watching.keys().copied().collect();
++        ids.into_iter().flat_map(|id| self.follow_change(id, outcome)).collect()
++    }
++
++    fn follow_change(&mut self, id: u64, outcome: &Outcome) -> Vec<Step> {
++        let Some(watcher) = self.watching.get_mut(&id) else { return Vec::new() };
++        let event = watcher.event;
++        let tell = |signal, on, delay| Step::Tell(event, signal, id, on, delay);
++        match *outcome {
++            Outcome::Sleep(true) => {
++                let delay = if watcher.sleeping { 0 } else { watcher.delay };
++                watcher.sleeping = true;
++                vec![tell(SLEEPING, true, delay)]
++            }
++            Outcome::Sleep(false) => {
++                let mut steps = vec![tell(SLEEPING, false, 0)];
++                steps.extend(self.delay_sleep(id));
++                steps
++            }
++            Outcome::ScreenSaver(on) => {
++                watcher.reads[Service::ScreenSaver as usize] += 1;
++                vec![tell(SCREEN_SAVER, on, 0)]
++            }
++            Outcome::Changed(service) => self.read(id, service),
++            Outcome::Running(service, true) => {
++                let mut steps = if service == Service::Login { self.delay_sleep(id) } else { Vec::new() };
++                steps.extend(self.read(id, service));
++                steps
++            }
++            Outcome::Running(service, false) => {
++                watcher.reads[service as usize] += 1;
++                vec![tell(SERVICE_LOST[service as usize], false, 0)]
++            }
++            Outcome::Answered(..) => Vec::new(),
++        }
++    }
++}
++
++static WATCHERS: Mutex<Option<Watchers>> = Mutex::new(None);
++static DELIVERY: Mutex<()> = Mutex::new(());
++
++fn watchers<T>(work: impl FnOnce(&mut Watchers) -> T) -> T {
++    work(WATCHERS.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default())
++}
++
++fn perform(steps: Vec<Step>) {
++    for step in steps {
++        match step {
++            Step::Ask(id, request) => {
++                if !ask(id, request) {
++                    watchers(|watchers| watchers.asked.remove(&id));
++                }
++            }
++            Step::Release(delay) => {
++                if let Some(link) = &mut lock()[Service::Login.link()] {
++                    link.state.sleep_delays.remove(&delay);
++                }
++            }
++            Step::Tell(event, signal, id, on, delay) => event(signal, id, on.into(), delay),
++        }
++    }
++}
++
++fn deliver(outcomes: Vec<Outcome>) {
++    let _order = DELIVERY.lock().unwrap_or_else(PoisonError::into_inner);
++    for outcome in outcomes {
++        perform(watchers(|watchers| watchers.outcome(&outcome)));
++    }
++}
++
++fn connect(link: usize) -> zbus::Result<(Link, MessageIterator)> {
++    let builder = if link == Service::Login.link() { Builder::system() } else { Builder::session() };
++    let connection = builder?.method_timeout(CONNECT_TIMEOUT).build()?;
++    let messages = MessageIterator::from(&connection);
++    let bus = DBusProxy::new(&connection)?;
++    let mut state = State::default();
++    for service in Service::ALL.into_iter().filter(|service| service.link() == link) {
++        for name in service.names() {
++            let owner = bus::owner_rule(name);
++            bus.add_match_rule(owner.as_str().try_into()?)?;
++            for signal in service.signals(name) {
++                bus.add_match_rule(format!("type='signal',sender='{name}',{signal}").as_str().try_into()?)?;
++            }
++            match bus.get_name_owner((*name).try_into()?) {
++                Ok(owner) => _ = state.owners.insert(name.to_string(), owner.to_string()),
++                Err(fdo::Error::NameHasNoOwner(_)) => {}
++                Err(error) => return Err(error.into()),
++            }
++        }
++    }
++    Ok((Link { connection, state }, messages))
++}
++
++fn follow(link: usize) {
++    let Ok((connected, messages)) = connect(link) else { return };
++    let running = connected.state.running().map(|service| Outcome::Running(service, true)).collect();
++    lock()[link] = Some(connected);
++    deliver(running);
++    for message in messages {
++        let Ok(message) = message else { break };
++        let outcomes = lock()[link].as_mut().map(|link| link.state.receive(&message));
++        deliver(outcomes.unwrap_or_default());
++    }
++    let ended = lock()[link].take();
++    deliver(ended.map(|link| link.state.lost()).unwrap_or_default());
++}
++
++fn ask(id: u64, request: Request) -> bool {
++    let mut links = lock();
++    let Some(link) = &mut links[request.service().link()] else { return false };
++    link.state.ask(id, request, |message| link.connection.send(message))
++}
++
++#[ffi_export]
++pub fn loom_session_observe(id: u64, event: extern "C" fn(u32, u64, i32, u64)) {
++    static START: Once = Once::new();
++    START.call_once(|| {
++        for link in [Service::Login.link(), Service::Display.link()] {
++            _ = thread::Builder::new().name("loom-session".into()).spawn(move || {
++                let mut delay = FIRST_RETRY;
++                loop {
++                    let start = Instant::now();
++                    follow(link);
++                    if start.elapsed() >= MAX_RETRY {
++                        delay = FIRST_RETRY;
++                    }
++                    thread::sleep(delay);
++                    delay = (delay * 2).min(MAX_RETRY);
++                }
++            });
++        }
++    });
++    perform(watchers(|watchers| watchers.watch(id, event)));
++}
++
++#[ffi_export]
++pub fn loom_session_stop(id: u64) {
++    perform(watchers(|watchers| watchers.stop(id)));
++}
++
++#[ffi_export]
++pub fn loom_session_allow_sleep(delay: u64) {
++    perform(watchers(|watchers| watchers.allow_sleep(delay)));
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::{PipeReader, Read, pipe};
++    use zbus::zvariant::DynamicType;
++
++    const OWNER: &str = ":1.7";
++    const STRANGER: &str = ":1.8";
++    const ANSWERED: (i32, i32) = (UNKNOWN, UNKNOWN);
++
++    fn connected() -> State {
++        State { owners: [LOGIND, COMMON_SAVER, MUTTER].map(|name| (name.into(), OWNER.into())).into(), ..State::default() }
++    }
++
++    fn signal<B: serde::Serialize + DynamicType>(state: &mut State, sender: &str, interface: &str, member: &str, body: &B) -> Vec<Outcome> {
++        let signal = Message::signal("/any", interface, member).unwrap().sender(sender).unwrap();
++        state.receive(&signal.build(body).unwrap())
++    }
++
++    fn change_owner_from(state: &mut State, sender: &str, name: &str, old: &str, owner: &str) -> Vec<Outcome> {
++        let signal = Message::signal("/org/freedesktop/DBus", BUS, "NameOwnerChanged").unwrap().sender(sender).unwrap();
++        state.receive(&signal.build(&(name, old, owner)).unwrap())
++    }
++
++    fn change_owner(state: &mut State, sender: &str, name: &str, owner: &str) -> Vec<Outcome> {
++        let old = state.owners.get(name).cloned().unwrap_or_default();
++        change_owner_from(state, sender, name, &old, owner)
++    }
++
++    fn reply<B: serde::Serialize + DynamicType>(state: &mut State, sender: &str, call: &Message, body: &B) -> Vec<Outcome> {
++        let reply = Message::method_return(&call.header()).unwrap().sender(sender).unwrap();
++        state.receive(&reply.build(body).unwrap())
++    }
++
++    fn refuse(state: &mut State, sender: &str, call: &Message) -> Vec<Outcome> {
++        let error = Message::error(&call.header(), "org.freedesktop.DBus.Error.NoReply").unwrap().sender(sender).unwrap();
++        state.receive(&error.build(&"").unwrap())
++    }
++
++    fn answer<B: serde::Serialize + DynamicType>(request: Request, body: &B) -> (i32, i32) {
++        let mut state = connected();
++        let call = state.begin(4, request).unwrap();
++        match reply(&mut state, OWNER, &call, body)[..] {
++            [Outcome::Answered(4, first, second)] => (first, second),
++            ref outcomes => panic!("{outcomes:?}"),
++        }
++    }
++
++    fn sleep_delay(state: &mut State, id: u64) -> PipeReader {
++        let (reader, writer) = pipe().unwrap();
++        let call = state.begin(id, Request::DelaySleep).unwrap();
++        let delay = OwnedFd::from(std::os::fd::OwnedFd::from(writer));
++        assert_eq!(reply(state, OWNER, &call, &delay), [Outcome::Answered(id, 1, UNKNOWN)]);
++        reader
++    }
++
++    #[test]
++    fn calls_go_to_the_running_service_and_never_start_one() {
++        let shape = |request| {
++            let message = connected().begin(1, request).unwrap();
++            let (header, body) = (message.header(), message.body());
++            let arguments = match body.signature().to_string().as_str() {
++                "s" => body.deserialize::<String>().unwrap(),
++                "(ss)" => format!("{:?}", body.deserialize::<(String, String)>().unwrap()),
++                "(ssss)" => format!("{:?}", body.deserialize::<(String, String, String, String)>().unwrap()),
++                other => other.into(),
++            };
++            let (path, interface, member) = (header.path().unwrap(), header.interface().unwrap(), header.member().unwrap());
++            format!("{} {path} {interface} {member} {arguments}", header.destination().unwrap())
++        };
++        assert_eq!(
++            shape(Request::Read(Service::Login)),
++            ":1.7 /org/freedesktop/login1/session/auto org.freedesktop.DBus.Properties GetAll org.freedesktop.login1.Session"
++        );
++        assert_eq!(shape(Request::Read(Service::ScreenSaver)).trim(), ":1.7 /org/freedesktop/ScreenSaver org.freedesktop.ScreenSaver GetActive");
++        assert_eq!(
++            shape(Request::Read(Service::Display)),
++            r#":1.7 /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Get ("org.gnome.Mutter.DisplayConfig", "PowerSaveMode")"#
++        );
++        assert_eq!(
++            shape(Request::DelaySleep),
++            r#":1.7 /org/freedesktop/login1 org.freedesktop.login1.Manager Inhibit ("sleep", "Telegram", "Hide private content", "delay")"#
++        );
++        for request in [Request::DelaySleep].into_iter().chain(Service::ALL.map(Request::Read)) {
++            assert!(State::default().begin(1, request).is_none());
++        }
++    }
++
++    #[test]
++    fn signals_count_only_from_the_owner_of_the_service() {
++        let mut state = connected();
++        let nothing = HashMap::<&str, Value>::new();
++        for (sender, expected) in [(OWNER, true), (STRANGER, false), (BUS, false)] {
++            let outcomes = [
++                signal(&mut state, sender, MANAGER, "PrepareForSleep", &true),
++                signal(&mut state, sender, COMMON_SAVER, "ActiveChanged", &true),
++                signal(&mut state, sender, PROPERTIES, "PropertiesChanged", &(SESSION, &nothing, vec!["LockedHint"])),
++                signal(&mut state, sender, PROPERTIES, "PropertiesChanged", &(MUTTER, &nothing, vec!["PowerSaveMode"])),
++            ];
++            let all = [Outcome::Sleep(true), Outcome::ScreenSaver(true), Outcome::Changed(Service::Login), Outcome::Changed(Service::Display)];
++            assert_eq!(outcomes.into_iter().flatten().collect::<Vec<_>>(), if expected { all.into() } else { vec![] }, "{sender}");
++        }
++        let anonymous = Message::signal("/any", MANAGER, "PrepareForSleep").unwrap().build(&true).unwrap();
++        assert_eq!(state.receive(&anonymous), []);
++        assert_eq!(signal(&mut State::default(), OWNER, MANAGER, "PrepareForSleep", &true), []);
++        assert_eq!(change_owner(&mut state, STRANGER, LOGIND, STRANGER), []);
++        assert_eq!(signal(&mut state, OWNER, MANAGER, "PrepareForSleep", &false), [Outcome::Sleep(false)]);
++    }
++
++    #[test]
++    fn only_the_watched_properties_ask_for_a_read() {
++        let mut state = connected();
++        let mut changed = |interface: &str, name: &str, value: bool| {
++            let values = HashMap::from([(name, Value::Bool(true))]);
++            let body = if value { (interface, values, vec![]) } else { (interface, HashMap::new(), vec![name]) };
++            signal(&mut state, OWNER, PROPERTIES, "PropertiesChanged", &body)
++        };
++        for value in [true, false] {
++            for (interface, name) in [(SESSION, "IdleHint"), (SESSION, "PowerSaveMode"), (MUTTER, "LockedHint"), (LOGIND, "Active")] {
++                assert_eq!(changed(interface, name, value), [], "{interface} {name}");
++            }
++            for name in ["Active", "LockedHint"] {
++                assert_eq!(changed(SESSION, name, value), [Outcome::Changed(Service::Login)]);
++            }
++            assert_eq!(changed(MUTTER, "PowerSaveMode", value), [Outcome::Changed(Service::Display)]);
++        }
++    }
++
++    #[test]
++    fn broken_or_huge_signals_are_dropped() {
++        let mut state = connected();
++        assert_eq!(signal(&mut state, OWNER, MANAGER, "PrepareForSleep", &1u32), []);
++        assert_eq!(signal(&mut state, OWNER, MANAGER, "PrepareForSleep", &()), []);
++        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &"true"), []);
++        assert_eq!(signal(&mut state, OWNER, PROPERTIES, "PropertiesChanged", &SESSION), []);
++        let huge = (SESSION, HashMap::from([("LockedHint", Value::from("a".repeat(BODY_LIMIT)))]), Vec::<&str>::new());
++        assert_eq!(signal(&mut state, OWNER, PROPERTIES, "PropertiesChanged", &huge), []);
++    }
++
++    #[test]
++    fn answers_carry_the_state_or_nothing() {
++        let session = |properties: &[(&str, Value<'_>)]| {
++            let properties: HashMap<_, _> = properties.iter().map(|(name, value)| (*name, value)).collect();
++            answer(Request::Read(Service::Login), &properties)
++        };
++        assert_eq!(session(&[("Active", true.into()), ("LockedHint", false.into()), ("Id", "2".into())]), (1, 0));
++        assert_eq!(session(&[("Active", false.into())]), (0, UNKNOWN));
++        assert_eq!(session(&[("Active", 1u32.into()), ("LockedHint", true.into())]), (UNKNOWN, 1));
++        assert_eq!(session(&[("LockedHint", true.into()), ("Id", "a".repeat(BODY_LIMIT).into())]), ANSWERED);
++        assert_eq!(answer(Request::Read(Service::ScreenSaver), &true), (1, UNKNOWN));
++        assert_eq!(answer(Request::Read(Service::ScreenSaver), &1u32), ANSWERED);
++        assert_eq!(answer(Request::Read(Service::Display), &Value::I32(3)), (3, UNKNOWN));
++        assert_eq!(answer(Request::Read(Service::Display), &Value::from("3")), ANSWERED);
++        assert_eq!(answer(Request::DelaySleep, &7u32), ANSWERED);
++    }
++
++    #[test]
++    fn a_call_is_answered_once_by_the_asked_service_or_the_bus() {
++        let mut state = connected();
++        let first = state.begin(1, Request::Read(Service::ScreenSaver)).unwrap();
++        assert_eq!(reply(&mut state, STRANGER, &first, &true), []);
++        assert_eq!(reply(&mut state, BUS, &first, &true), []);
++        assert_eq!(refuse(&mut state, STRANGER, &first), []);
++        assert_eq!(reply(&mut state, OWNER, &first, &true), [Outcome::Answered(1, 1, UNKNOWN)]);
++        assert_eq!(reply(&mut state, OWNER, &first, &true), []);
++        for sender in [OWNER, BUS] {
++            let next = state.begin(2, Request::Read(Service::Login)).unwrap();
++            assert_eq!(refuse(&mut state, sender, &next), [Outcome::Answered(2, UNKNOWN, UNKNOWN)]);
++        }
++    }
++
++    #[test]
++    fn the_sleep_delay_lasts_until_it_is_given_back() {
++        let mut state = connected();
++        let (mut first, mut second) = (sleep_delay(&mut state, 1), sleep_delay(&mut state, 2));
++        assert_eq!(state.sleep_delays.len(), 2);
++        state.sleep_delays.remove(&1);
++        assert_eq!(first.read(&mut [0]).unwrap(), 0);
++        assert_eq!(state.sleep_delays.keys().collect::<Vec<_>>(), [&2]);
++        assert_eq!(state.lost().len(), 3);
++        assert_eq!(second.read(&mut [0]).unwrap(), 0);
++    }
++
++    #[test]
++    fn a_service_that_restarts_is_lost_and_found() {
++        let mut state = connected();
++        assert_eq!(change_owner(&mut state, BUS, LOGIND, ""), [Outcome::Running(Service::Login, false)]);
++        assert!(state.begin(1, Request::DelaySleep).is_none());
++        assert_eq!(change_owner(&mut state, BUS, LOGIND, STRANGER), [Outcome::Running(Service::Login, true)]);
++        assert_eq!(change_owner(&mut state, BUS, LOGIND, OWNER), [Outcome::Running(Service::Login, false), Outcome::Running(Service::Login, true)]);
++        assert_eq!(change_owner(&mut state, BUS, "org.example", STRANGER), []);
++    }
++
++    #[test]
++    fn the_screen_saver_of_gnome_comes_first() {
++        let mut state = connected();
++        let switched = [Outcome::Running(Service::ScreenSaver, false), Outcome::Running(Service::ScreenSaver, true)];
++        assert_eq!(change_owner(&mut state, BUS, GNOME_SAVER, STRANGER), switched);
++        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &false), []);
++        assert_eq!(signal(&mut state, STRANGER, GNOME_SAVER, "ActiveChanged", &true), [Outcome::ScreenSaver(true)]);
++        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, ""), []);
++        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, OWNER), []);
++        assert_eq!(change_owner(&mut state, BUS, GNOME_SAVER, ""), switched);
++        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &true), [Outcome::ScreenSaver(true)]);
++    }
++
++    #[test]
++    fn a_lost_bus_stops_the_services_and_answers_the_open_calls() {
++        let mut state = connected();
++        state.owners.remove(MUTTER);
++        state.begin(5, Request::Read(Service::Login)).unwrap();
++        assert_eq!(
++            state.lost(),
++            [Outcome::Running(Service::Login, false), Outcome::Running(Service::ScreenSaver, false), Outcome::Answered(5, UNKNOWN, UNKNOWN)]
++        );
++    }
++
++    #[test]
++    fn a_failed_send_removes_the_pending_call() {
++        let mut state = connected();
++        let mut kept = None;
++        assert!(state.ask(1, Request::Read(Service::ScreenSaver), |message| {
++            kept = Some(message.clone());
++            Ok(())
++        }));
++        let kept = kept.unwrap();
++        let mut failed = None;
++        assert!(!state.ask(2, Request::Read(Service::Login), |message| {
++            failed = Some(message.clone());
++            Err(zbus::Error::Failure("disconnected".into()))
++        }));
++        let failed = failed.unwrap();
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [kept.primary_header().serial_num()]);
++        assert_eq!(reply(&mut state, OWNER, &failed, &HashMap::<&str, Value>::new()), []);
++        assert_eq!(reply(&mut state, OWNER, &kept, &true), [Outcome::Answered(1, 1, UNKNOWN)]);
++        assert!(state.pending.is_empty());
++
++        let mut disconnected = connected();
++        assert!(!disconnected.ask(3, Request::DelaySleep, |_| Err(zbus::Error::Failure("disconnected".into()))));
++        assert!(disconnected.pending.is_empty());
++        assert_eq!(
++            disconnected.lost(),
++            [Outcome::Running(Service::Login, false), Outcome::Running(Service::ScreenSaver, false), Outcome::Running(Service::Display, false)]
++        );
++    }
++
++    #[test]
++    fn a_missing_service_does_not_send_or_record_a_call() {
++        let mut state = State::default();
++        let mut sent = false;
++        assert!(!state.ask(1, Request::Read(Service::Login), |_| {
++            sent = true;
++            Ok(())
++        }));
++        assert!(!sent);
++        assert!(state.pending.is_empty());
++    }
++
++    #[test]
++    fn a_service_change_answers_only_its_pending_calls() {
++        let mut state = connected();
++        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
++        let delay_sleep = state.begin(2, Request::DelaySleep).unwrap();
++        let saver_read = state.begin(3, Request::Read(Service::ScreenSaver)).unwrap();
++        let display_read = state.begin(4, Request::Read(Service::Display)).unwrap();
++
++        let stopped = change_owner(&mut state, BUS, LOGIND, "");
++        assert_eq!(stopped.first(), Some(&Outcome::Running(Service::Login, false)));
++        let mut answered = stopped[1..]
++            .iter()
++            .map(|outcome| match outcome {
++                Outcome::Answered(id, first, second) => (*id, *first, *second),
++                other => panic!("unexpected outcome: {other:?}"),
++            })
++            .collect::<Vec<_>>();
++        answered.sort_unstable();
++        assert_eq!(answered, [(1, UNKNOWN, UNKNOWN), (2, UNKNOWN, UNKNOWN)]);
++        assert_eq!(reply(&mut state, OWNER, &login_read, &HashMap::<&str, Value>::new()), []);
++        assert_eq!(refuse(&mut state, BUS, &delay_sleep), []);
++        assert_eq!(state.pending.len(), 2);
++
++        let restarted = change_owner(&mut state, BUS, MUTTER, STRANGER);
++        assert_eq!(
++            restarted,
++            [Outcome::Running(Service::Display, false), Outcome::Answered(4, UNKNOWN, UNKNOWN), Outcome::Running(Service::Display, true)]
++        );
++        assert_eq!(reply(&mut state, OWNER, &display_read, &Value::I32(1)), []);
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [saver_read.primary_header().serial_num()]);
++
++        let next_display = state.begin(5, Request::Read(Service::Display)).unwrap();
++        assert_eq!(next_display.header().destination().unwrap().to_string(), STRANGER);
++        assert_eq!(reply(&mut state, OWNER, &saver_read, &true), [Outcome::Answered(3, 1, UNKNOWN)]);
++        assert_eq!(reply(&mut state, STRANGER, &next_display, &Value::I32(2)), [Outcome::Answered(5, 2, UNKNOWN)]);
++        assert!(state.pending.is_empty());
++    }
++
++    #[test]
++    fn a_screen_saver_switch_answers_only_its_old_owner_calls() {
++        let mut state = connected();
++        let common = state.begin(1, Request::Read(Service::ScreenSaver)).unwrap();
++        assert_eq!(
++            change_owner(&mut state, BUS, GNOME_SAVER, STRANGER),
++            [
++                Outcome::Running(Service::ScreenSaver, false),
++                Outcome::Answered(1, UNKNOWN, UNKNOWN),
++                Outcome::Running(Service::ScreenSaver, true),
++            ]
++        );
++        assert_eq!(reply(&mut state, OWNER, &common, &true), []);
++        assert!(state.pending.is_empty());
++
++        let gnome = state.begin(2, Request::Read(Service::ScreenSaver)).unwrap();
++        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, ""), []);
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [gnome.primary_header().serial_num()]);
++        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, OWNER), []);
++        assert_eq!(
++            change_owner(&mut state, BUS, GNOME_SAVER, ""),
++            [
++                Outcome::Running(Service::ScreenSaver, false),
++                Outcome::Answered(2, UNKNOWN, UNKNOWN),
++                Outcome::Running(Service::ScreenSaver, true),
++            ]
++        );
++        assert_eq!(reply(&mut state, STRANGER, &gnome, &true), []);
++        assert!(state.pending.is_empty());
++    }
++
++    #[test]
++    fn stale_loss_owner_change_is_ignored() {
++        let mut state = connected();
++        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
++        let delay_sleep = state.begin(2, Request::DelaySleep).unwrap();
++        let saver_read = state.begin(3, Request::Read(Service::ScreenSaver)).unwrap();
++
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, STRANGER, ""), []);
++        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.len(), 3);
++        assert_eq!(reply(&mut state, OWNER, &login_read, &HashMap::<&str, Value>::new()), [Outcome::Answered(1, UNKNOWN, UNKNOWN)]);
++        assert!(state.pending.contains_key(&delay_sleep.primary_header().serial_num()));
++        assert!(state.pending.contains_key(&saver_read.primary_header().serial_num()));
++    }
++
++    #[test]
++    fn stale_replace_owner_change_is_ignored() {
++        let mut state = connected();
++        let display_read = state.begin(1, Request::Read(Service::Display)).unwrap();
++        let nothing = HashMap::<&str, Value>::new();
++
++        assert_eq!(change_owner_from(&mut state, BUS, MUTTER, STRANGER, ":1.9"), []);
++        assert_eq!(change_owner_from(&mut state, BUS, MUTTER, STRANGER, OWNER), []);
++        assert_eq!(state.owners.get(MUTTER).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [display_read.primary_header().serial_num()]);
++        assert_eq!(
++            signal(&mut state, OWNER, PROPERTIES, "PropertiesChanged", &(MUTTER, &nothing, vec!["PowerSaveMode"])),
++            [Outcome::Changed(Service::Display)]
++        );
++        assert_eq!(reply(&mut state, OWNER, &display_read, &Value::I32(2)), [Outcome::Answered(1, 2, UNKNOWN)]);
++    }
++
++    #[test]
++    fn stale_activation_owner_change_is_ignored() {
++        let mut state = connected();
++        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
++
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", STRANGER), []);
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", OWNER), []);
++        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [login_read.primary_header().serial_num()]);
++        assert_eq!(reply(&mut state, OWNER, &login_read, &HashMap::<&str, Value>::new()), [Outcome::Answered(1, UNKNOWN, UNKNOWN)]);
++    }
++
++    #[test]
++    fn duplicate_owner_change_is_ignored() {
++        let mut state = connected();
++        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
++
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, OWNER, OWNER), []);
++        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [login_read.primary_header().serial_num()]);
++
++        let mut empty = State::default();
++        assert_eq!(change_owner_from(&mut empty, BUS, LOGIND, "", ""), []);
++        assert!(!empty.owners.contains_key(LOGIND));
++        empty.owners.insert(LOGIND.into(), String::new());
++        assert_eq!(change_owner_from(&mut empty, BUS, LOGIND, "", ""), []);
++        assert_eq!(empty.owners.get(LOGIND).map(String::as_str), Some(""));
++    }
++
++    #[test]
++    fn name_owner_changed_requires_dbus_path() {
++        let mut state = connected();
++        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
++        let other = Message::signal("/other", BUS, "NameOwnerChanged").unwrap().sender(BUS).unwrap();
++
++        assert_eq!(state.receive(&other.build(&(LOGIND, OWNER, "")).unwrap()), []);
++        let other = Message::signal("/other", BUS, "NameOwnerChanged").unwrap().sender(BUS).unwrap();
++        assert_eq!(state.receive(&other.build(&(LOGIND, OWNER, STRANGER)).unwrap()), []);
++        assert_eq!(signal(&mut state, BUS, BUS, "NameOwnerChanged", &(LOGIND, OWNER, "")), []);
++        assert_eq!(state.owners.get(LOGIND).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [login_read.primary_header().serial_num()]);
++
++        let mut empty = State::default();
++        let other = Message::signal("/other", BUS, "NameOwnerChanged").unwrap().sender(BUS).unwrap();
++        assert_eq!(empty.receive(&other.build(&(LOGIND, "", OWNER)).unwrap()), []);
++        assert!(empty.owners.is_empty());
++
++        assert_eq!(
++            change_owner_from(&mut state, BUS, LOGIND, OWNER, ""),
++            [Outcome::Running(Service::Login, false), Outcome::Answered(1, UNKNOWN, UNKNOWN)]
++        );
++    }
++
++    #[test]
++    fn screen_saver_tracks_stale_signals_per_name() {
++        let mut state = connected();
++        let common_call = state.begin(1, Request::Read(Service::ScreenSaver)).unwrap();
++        let switched = [Outcome::Running(Service::ScreenSaver, false), Outcome::Running(Service::ScreenSaver, true)];
++
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ""), []);
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ":1.9"), []);
++        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, "", STRANGER), []);
++        assert_eq!(state.owners.get(GNOME_SAVER), None);
++        assert_eq!(state.owners.get(COMMON_SAVER).map(String::as_str), Some(OWNER));
++        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [common_call.primary_header().serial_num()]);
++        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &true), [Outcome::ScreenSaver(true)]);
++
++        assert_eq!(
++            change_owner_from(&mut state, BUS, GNOME_SAVER, "", STRANGER),
++            [
++                Outcome::Running(Service::ScreenSaver, false),
++                Outcome::Answered(1, UNKNOWN, UNKNOWN),
++                Outcome::Running(Service::ScreenSaver, true),
++            ]
++        );
++        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, ":1.9", ""), []);
++        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, ":1.9", ":1.10"), []);
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, "", ":1.10"), []);
++        assert_eq!(state.owners.get(COMMON_SAVER).map(String::as_str), Some(OWNER));
++        assert_eq!(state.owners.get(GNOME_SAVER).map(String::as_str), Some(STRANGER));
++
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ""), switched);
++        assert_eq!(signal(&mut state, OWNER, COMMON_SAVER, "ActiveChanged", &false), [Outcome::ScreenSaver(false)]);
++
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, "", STRANGER), switched);
++        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, OWNER, ""), []);
++        assert_eq!(state.owners.get(COMMON_SAVER).map(String::as_str), Some(""));
++        assert_eq!(change_owner_from(&mut state, BUS, GNOME_SAVER, STRANGER, ""), [Outcome::Running(Service::ScreenSaver, false)]);
++    }
++
++    #[test]
++    fn genuine_owner_transitions_after_init_and_pending_isolation() {
++        let mut state = State::default();
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, STRANGER, ""), []);
++        assert!(!state.owners.contains_key(LOGIND));
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", OWNER), [Outcome::Running(Service::Login, true)]);
++        assert_eq!(change_owner_from(&mut state, BUS, LOGIND, "", OWNER), []);
++        assert_eq!(change_owner_from(&mut state, BUS, COMMON_SAVER, "", OWNER), [Outcome::Running(Service::ScreenSaver, true)]);
++        assert_eq!(change_owner_from(&mut state, BUS, MUTTER, "", OWNER), [Outcome::Running(Service::Display, true)]);
++
++        let login_call = state.begin(1, Request::Read(Service::Login)).unwrap();
++        let saver_call = state.begin(2, Request::Read(Service::ScreenSaver)).unwrap();
++        let display_call = state.begin(3, Request::Read(Service::Display)).unwrap();
++
++        assert_eq!(
++            change_owner_from(&mut state, BUS, LOGIND, OWNER, STRANGER),
++            [Outcome::Running(Service::Login, false), Outcome::Answered(1, UNKNOWN, UNKNOWN), Outcome::Running(Service::Login, true)]
++        );
++        assert_eq!(reply(&mut state, OWNER, &login_call, &HashMap::<&str, Value>::new()), []);
++        assert_eq!(
++            change_owner_from(&mut state, BUS, MUTTER, OWNER, ""),
++            [Outcome::Running(Service::Display, false), Outcome::Answered(3, UNKNOWN, UNKNOWN)]
++        );
++        assert_eq!(reply(&mut state, OWNER, &display_call, &Value::I32(1)), []);
++        assert_eq!(reply(&mut state, OWNER, &saver_call, &true), [Outcome::Answered(2, 1, UNKNOWN)]);
++        assert!(state.pending.is_empty());
++
++        let mut initialized = State::default();
++        initialized.owners.insert(LOGIND.into(), ":1.10".into());
++        assert_eq!(change_owner_from(&mut initialized, BUS, LOGIND, "", ":1.10"), []);
++        assert_eq!(change_owner_from(&mut initialized, BUS, LOGIND, "", ":1.5"), []);
++        assert_eq!(change_owner_from(&mut initialized, BUS, LOGIND, ":1.5", ":1.10"), []);
++        assert_eq!(
++            change_owner_from(&mut initialized, BUS, LOGIND, ":1.10", ":1.11"),
++            [Outcome::Running(Service::Login, false), Outcome::Running(Service::Login, true)]
++        );
++    }
++
++    extern "C" fn unheard(_: u32, _: u64, _: i32, _: u64) {}
++
++    struct Host {
++        watchers: Watchers,
++        session: (i32, i32),
++        saver: i32,
++        mode: i32,
++        grants: bool,
++        later: bool,
++        held: Vec<u64>,
++        answers: Vec<(u64, i32, i32)>,
++        told: Vec<(u32, bool, u64)>,
++        by: Vec<(u64, u32, bool)>,
++        reads: u32,
++    }
++
++    impl Host {
++        fn new() -> Self {
++            Self { watchers: Watchers::default(), session: (1, 0), saver: 0, mode: 0, grants: true, later: false, held: Vec::new(), answers: Vec::new(), told: Vec::new(), by: Vec::new(), reads: 0 }
++        }
++
++        fn act(&mut self, steps: Vec<Step>) {
++            for step in steps {
++                match step {
++                    Step::Ask(id, request) => {
++                        let (first, second) = match request {
++                            Request::Read(Service::Login) => self.session,
++                            Request::Read(Service::ScreenSaver) => (self.saver, UNKNOWN),
++                            Request::Read(Service::Display) => (self.mode, UNKNOWN),
++                            Request::DelaySleep => (if self.grants { 1 } else { UNKNOWN }, UNKNOWN),
++                        };
++                        self.reads += u32::from(matches!(request, Request::Read(_)));
++                        self.answers.push((id, first, second));
++                        if !self.later {
++                            self.answer(false);
++                        }
++                    }
++                    Step::Release(delay) => self.held.retain(|held| *held != delay),
++                    Step::Tell(_, signal, id, on, delay) => {
++                        self.told.push((signal, on, delay));
++                        self.by.push((id, signal, on));
++                    }
++                }
++            }
++        }
++
++        fn answer(&mut self, newest_first: bool) {
++            let mut answers = std::mem::take(&mut self.answers);
++            if newest_first {
++                answers.reverse();
++            }
++            for (id, first, second) in answers {
++                if first == 1 && !self.watchers.asked.contains_key(&id) {
++                    self.held.push(id);
++                }
++                let steps = self.watchers.answered(id, first, second);
++                self.act(steps);
++            }
++        }
++
++        fn start(&mut self, id: u64) {
++            let steps = self.watchers.watch(id, unheard);
++            self.act(steps);
++        }
++
++        fn send(&mut self, outcome: Outcome) -> Vec<(u32, bool)> {
++            let steps = self.watchers.outcome(&outcome);
++            self.act(steps);
++            self.heard()
++        }
++
++        fn heard(&mut self) -> Vec<(u32, bool)> {
++            std::mem::take(&mut self.told).into_iter().map(|(signal, on, _)| (signal, on)).collect()
++        }
++
++        fn delay_of_sleep(&mut self) -> u64 {
++            self.told.clear();
++            let steps = self.watchers.outcome(&Outcome::Sleep(true));
++            self.act(steps);
++            std::mem::take(&mut self.told)[0].2
++        }
++
++        fn allow(&mut self, delay: u64) {
++            let steps = self.watchers.allow_sleep(delay);
++            self.act(steps);
++        }
++    }
++
++    #[test]
++    fn a_start_takes_a_delay_and_reads_the_three_services() {
++        let mut host = Host::new();
++        (host.session, host.mode) = ((1, 1), 3);
++        host.start(1);
++        assert_eq!((host.held.len(), host.reads), (1, 3));
++        assert_eq!(host.heard(), [(LOCKED, true), (ACTIVE, true), (SCREEN_SAVER, false), (DISPLAYS_ASLEEP, true)]);
++    }
++
++    #[test]
++    fn a_watcher_that_joins_while_locked_hears_each_change_once_and_in_order() {
++        let mut host = Host::new();
++        host.start(1);
++        (host.session, host.saver) = ((1, 1), 1);
++        host.send(Outcome::Changed(Service::Login));
++        host.send(Outcome::ScreenSaver(true));
++        host.by.clear();
++        host.start(2);
++        assert_eq!(std::mem::take(&mut host.by), [(2, LOCKED, true), (2, ACTIVE, true), (2, SCREEN_SAVER, true), (2, DISPLAYS_ASLEEP, false)]);
++        host.send(Outcome::ScreenSaver(false));
++        host.session = (1, 0);
++        host.send(Outcome::Changed(Service::Login));
++        assert_eq!(host.by, [(1, SCREEN_SAVER, false), (2, SCREEN_SAVER, false), (1, LOCKED, false), (1, ACTIVE, true), (2, LOCKED, false), (2, ACTIVE, true)]);
++    }
++
++    #[test]
++    fn a_session_that_is_switched_away_is_said_so_before_the_lock() {
++        let mut host = Host::new();
++        host.start(1);
++        host.heard();
++        host.session = (0, 0);
++        assert_eq!(host.send(Outcome::Changed(Service::Login)), [(ACTIVE, false), (LOCKED, false)]);
++        host.session = (UNKNOWN, 1);
++        assert_eq!(host.send(Outcome::Changed(Service::Login)), [(LOCKED, true)]);
++    }
++
++    #[test]
++    fn displays_ignore_unknown_modes() {
++        let mut host = Host::new();
++        host.start(1);
++        host.heard();
++        for (mode, told) in [(UNKNOWN, None), (4, None), (1, Some(true)), (2, Some(true)), (3, Some(true)), (0, Some(false))] {
++            host.mode = mode;
++            let expected: Vec<_> = told.map(|on| (DISPLAYS_ASLEEP, on)).into_iter().collect();
++            assert_eq!(host.send(Outcome::Changed(Service::Display)), expected, "{mode}");
++        }
++    }
++
++    #[test]
++    fn sleep_waits_for_the_observer_and_the_next_one_is_delayed_again() {
++        let mut host = Host::new();
++        host.start(1);
++        for _ in 0..2 {
++            assert_eq!(host.held.len(), 1);
++            let delay = host.delay_of_sleep();
++            assert_eq!(host.delay_of_sleep(), 0);
++            assert_eq!(host.held, [delay]);
++            host.allow(delay);
++            assert!(host.held.is_empty());
++            host.heard();
++            assert_eq!(host.send(Outcome::Sleep(false)), [(SLEEPING, false)]);
++        }
++        assert_eq!(host.held.len(), 1);
++    }
++
++    #[test]
++    fn a_late_release_of_an_old_delay_leaves_the_new_one() {
++        let mut host = Host::new();
++        host.start(1);
++        let old = host.delay_of_sleep();
++        host.send(Outcome::Sleep(false));
++        let new = host.held.clone();
++        host.allow(old);
++        assert_eq!(host.held, new);
++        assert_eq!(new.len(), 1);
++    }
++
++    #[test]
++    fn a_delay_granted_after_its_release_is_dropped() {
++        let mut host = Host::new();
++        host.later = true;
++        host.start(1);
++        let delay = host.delay_of_sleep();
++        host.allow(delay);
++        host.answer(false);
++        assert!(host.held.is_empty());
++    }
++
++    #[test]
++    fn a_refused_delay_still_reports_sleep() {
++        let mut host = Host::new();
++        host.grants = false;
++        host.start(1);
++        host.heard();
++        assert_eq!(host.send(Outcome::Sleep(true)), [(SLEEPING, true)]);
++        assert_eq!(host.send(Outcome::Sleep(false)), [(SLEEPING, false)]);
++        assert!(host.held.is_empty());
++    }
++
++    #[test]
++    fn a_restart_of_the_login_service_takes_a_new_delay_and_reads_again() {
++        let mut host = Host::new();
++        host.start(1);
++        let delay = host.delay_of_sleep();
++        host.allow(delay);
++        host.heard();
++        assert_eq!(host.send(Outcome::Running(Service::Login, false)), [(SERVICE_LOST[0], false)]);
++        assert_eq!(host.send(Outcome::Running(Service::Login, true)), [(LOCKED, false), (ACTIVE, true)]);
++        assert_eq!(host.held.len(), 1);
++    }
++
++    #[test]
++    fn restarts_of_the_screen_saver_and_the_display_service() {
++        let mut host = Host::new();
++        host.start(1);
++        host.heard();
++        (host.saver, host.mode) = (1, 3);
++        assert_eq!(host.send(Outcome::Running(Service::ScreenSaver, true)), [(SCREEN_SAVER, true)]);
++        assert_eq!(host.send(Outcome::Running(Service::ScreenSaver, false)), [(SERVICE_LOST[1], false)]);
++        assert_eq!(host.send(Outcome::Running(Service::Display, true)), [(DISPLAYS_ASLEEP, true)]);
++        assert_eq!(host.send(Outcome::Running(Service::Display, false)), [(SERVICE_LOST[2], false)]);
++        assert_eq!(host.held.len(), 1);
++    }
++
++    #[test]
++    fn a_late_reply_never_replaces_a_newer_signal_and_only_the_newest_read_counts() {
++        let mut host = Host::new();
++        (host.mode, host.later) = (3, true);
++        host.start(1);
++        assert_eq!(host.send(Outcome::ScreenSaver(true)), [(SCREEN_SAVER, true)]);
++        host.send(Outcome::Running(Service::Display, false));
++        host.session = (1, 1);
++        host.send(Outcome::Changed(Service::Login));
++        host.answer(true);
++        assert_eq!(host.heard(), [(LOCKED, true), (ACTIVE, true)]);
++    }
++
++    #[test]
++    fn a_stop_drops_the_delay_and_hears_nothing_more() {
++        let mut host = Host::new();
++        host.start(1);
++        assert_eq!(host.held.len(), 1);
++        let steps = host.watchers.stop(1);
++        host.act(steps);
++        assert!(host.held.is_empty());
++        host.heard();
++        host.later = true;
++        host.start(2);
++        let steps = host.watchers.stop(2);
++        host.act(steps);
++        host.answer(false);
++        assert_eq!((host.held.len(), host.heard().len()), (0, 0));
++        assert!(host.send(Outcome::Sleep(true)).is_empty());
++    }
++
++    #[test]
++    fn no_state_is_locked_while_swift_is_called() {
++        static HEARD: Mutex<Vec<(u32, u64, i32)>> = Mutex::new(Vec::new());
++        const DELAY: u64 = i32::MAX as u64 + 1;
++        extern "C" fn probe(signal: u32, id: u64, on: i32, delay: u64) {
++            assert!(WATCHERS.try_lock().is_ok() && LINKS.try_lock().is_ok());
++            assert_eq!(delay, DELAY);
++            loom_session_allow_sleep(delay);
++            HEARD.lock().unwrap().push((signal, id, on));
++        }
++        watchers(|watchers| {
++            watchers.last = DELAY - 1;
++            watchers.watch(9, probe)
++        });
++        deliver(vec![Outcome::Sleep(true)]);
++        loom_session_stop(9);
++        deliver(vec![Outcome::Sleep(true)]);
++        assert_eq!(*HEARD.lock().unwrap(), [(SLEEPING, 9, 1)]);
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/session/windows.rs b/Devkit/gpui/src/desktop/session/windows.rs
+new file mode 100644
+index 000000000..92da59901
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/session/windows.rs
+@@ -0,0 +1,193 @@
++use super::{ACTIVE, DISPLAYS_ASLEEP, Event, LOCKED, NOTIFICATION_LOST, SLEEPING};
++use gpui::App;
++use loom_win32_shell::session::{Event as Change, SessionWatch};
++use safer_ffi::prelude::*;
++use std::{
++    collections::BTreeMap,
++    sync::{
++        LazyLock,
++        mpsc::{Sender, channel},
++    },
++    thread,
++};
++
++enum Order {
++    Observe(u64, Event),
++    Stop(u64),
++    Heard(u64, Change),
++    Sleep(bool),
++}
++
++struct Watchers<Watch> {
++    watching: BTreeMap<u64, Event>,
++    watch: Option<(u64, Watch)>,
++    last: u64,
++}
++
++static ORDERS: LazyLock<Sender<Order>> = LazyLock::new(|| {
++    let (send, orders) = channel();
++    let follow = move || {
++        let mut watchers = Watchers { watching: BTreeMap::new(), watch: None, last: 0 };
++        for order in orders {
++            watchers.follow(order, start);
++        }
++    };
++    _ = thread::Builder::new().name("loom-session-events".into()).spawn(follow);
++    send
++});
++
++fn order(order: Order) {
++    _ = ORDERS.send(order);
++}
++
++fn start(number: u64) -> Option<SessionWatch> {
++    let watch = SessionWatch::start(move |change| order(Order::Heard(number, change)));
++    if watch.is_none() {
++        order(Order::Heard(number, Change::Lost));
++    }
++    watch
++}
++
++fn signal(change: Change) -> Option<(u32, bool)> {
++    match change {
++        Change::Session(1 | 3) => Some((ACTIVE, true)),
++        Change::Session(2 | 4) => Some((ACTIVE, false)),
++        Change::Session(7) => Some((LOCKED, true)),
++        Change::Session(8) => Some((LOCKED, false)),
++        Change::Display(0) => Some((DISPLAYS_ASLEEP, true)),
++        Change::Display(1 | 2) => Some((DISPLAYS_ASLEEP, false)),
++        Change::Lost => Some((NOTIFICATION_LOST, false)),
++        Change::Session(_) | Change::Display(_) => None,
++    }
++}
++
++impl<Watch> Watchers<Watch> {
++    fn follow(&mut self, order: Order, start: impl FnOnce(u64) -> Watch) {
++        match order {
++            Order::Observe(id, event) => {
++                self.watching.insert(id, event);
++                if self.watch.is_none() {
++                    self.last += 1;
++                    self.watch = Some((self.last, start(self.last)));
++                }
++            }
++            Order::Stop(id) => {
++                self.watching.remove(&id);
++                if self.watching.is_empty() {
++                    self.watch = None;
++                }
++            }
++            Order::Heard(number, change) => {
++                if let Some(signal) = signal(change).filter(|_| self.watch.as_ref().is_some_and(|(current, _)| *current == number)) {
++                    self.tell(signal);
++                }
++            }
++            Order::Sleep(asleep) => self.tell((SLEEPING, asleep)),
++        }
++    }
++
++    fn tell(&self, (signal, on): (u32, bool)) {
++        for (&id, event) in &self.watching {
++            event(signal, id, on.into(), 0);
++        }
++    }
++}
++
++pub fn watch_sleep(cx: &mut App) {
++    cx.on_system_sleep(|_| order(Order::Sleep(true))).detach();
++    cx.on_system_wake(|_| order(Order::Sleep(false))).detach();
++}
++
++#[ffi_export]
++pub fn loom_session_observe(id: u64, event: extern "C" fn(u32, u64, i32, u64)) {
++    order(Order::Observe(id, event));
++}
++
++#[ffi_export]
++pub fn loom_session_stop(id: u64) {
++    order(Order::Stop(id));
++}
++
++#[ffi_export]
++pub fn loom_session_allow_sleep(_delay: u64) {}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{cell::RefCell, rc::Rc};
++
++    thread_local! {
++        static HEARD: RefCell<Vec<(u64, u32, bool)>> = const { RefCell::new(Vec::new()) };
++    }
++
++    extern "C" fn hear(signal: u32, id: u64, on: i32, _: u64) {
++        HEARD.with_borrow_mut(|heard| heard.push((id, signal, on == 1)));
++    }
++
++    struct Watch(u64, Rc<RefCell<Vec<String>>>);
++
++    impl Drop for Watch {
++        fn drop(&mut self) {
++            self.1.borrow_mut().push(format!("stop {}", self.0));
++        }
++    }
++
++    fn follow(orders: Vec<Order>) -> (Vec<String>, Vec<(u64, u32, bool)>) {
++        let calls = Rc::new(RefCell::new(Vec::new()));
++        let mut watchers = Watchers { watching: BTreeMap::new(), watch: None, last: 0 };
++        for order in orders {
++            watchers.follow(order, |number| {
++                calls.borrow_mut().push(format!("start {number}"));
++                Watch(number, calls.clone())
++            });
++        }
++        let made = calls.borrow().clone();
++        (made, HEARD.take())
++    }
++
++    #[test]
++    fn windows_codes_become_the_signals_that_linux_has_too() {
++        let session = |code| signal(Change::Session(code));
++        assert_eq!([1, 2, 3, 4].map(session), [true, false, true, false].map(|on| Some((ACTIVE, on))));
++        assert_eq!([7, 8].map(session), [true, false].map(|on| Some((LOCKED, on))));
++        assert_eq!([0, 5, 6, 9].map(session), [None; 4]);
++        assert_eq!([0, 1, 2, 3].map(|state| signal(Change::Display(state))), [Some((DISPLAYS_ASLEEP, true)), Some((DISPLAYS_ASLEEP, false)), Some((DISPLAYS_ASLEEP, false)), None]);
++        assert_eq!(signal(Change::Lost), Some((NOTIFICATION_LOST, false)));
++    }
++
++    #[test]
++    fn observers_share_one_watch_and_get_nothing_from_an_earlier_one() {
++        let lock = |number, locked: bool| Order::Heard(number, Change::Session(if locked { 7 } else { 8 }));
++        let (calls, heard) = follow(vec![
++            Order::Observe(1, hear),
++            Order::Observe(2, hear),
++            lock(1, true),
++            Order::Stop(1),
++            lock(1, false),
++            Order::Stop(2),
++            lock(1, true),
++            Order::Observe(3, hear),
++            lock(1, true),
++            lock(2, false),
++            Order::Stop(3),
++            lock(2, true),
++        ]);
++        assert_eq!(calls, ["start 1", "stop 1", "start 2", "stop 2"]);
++        assert_eq!(heard, [(1, LOCKED, true), (2, LOCKED, true), (2, LOCKED, false), (3, LOCKED, false)]);
++    }
++
++    #[test]
++    fn sleep_keeps_its_place_between_the_other_signals() {
++        let (_, heard) = follow(vec![
++            Order::Sleep(true),
++            Order::Observe(1, hear),
++            Order::Heard(1, Change::Lost),
++            Order::Sleep(true),
++            Order::Heard(1, Change::Display(1)),
++            Order::Sleep(false),
++            Order::Stop(1),
++            Order::Sleep(true),
++        ]);
++        assert_eq!(heard, [(1, NOTIFICATION_LOST, false), (1, SLEEPING, true), (1, DISPLAYS_ASLEEP, false), (1, SLEEPING, false)]);
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/shortcuts.rs b/Devkit/gpui/src/desktop/shortcuts.rs
+index 356fe9225..a54626863 100644
+--- a/Devkit/gpui/src/desktop/shortcuts.rs
++++ b/Devkit/gpui/src/desktop/shortcuts.rs
+@@ -1,12 +1,21 @@
+-use super::audio::lock;
+ use safer_ffi::prelude::*;
+-use std::sync::Mutex;
++use std::{
++    collections::BTreeMap,
++    sync::{
++        LazyLock,
++        mpsc::{RecvTimeoutError, Sender, channel},
++    },
++    thread,
++    time::{Duration, Instant},
++};
+ 
++mod held;
+ #[cfg(target_os = "windows")]
+ mod windows;
+ #[cfg(target_os = "linux")]
+ mod x11;
+ 
++use held::{Change, Held};
+ #[cfg(target_os = "windows")]
+ use self::windows::{Event, Listener, is_down, scan_code};
+ #[cfg(target_os = "linux")]
+@@ -14,33 +23,398 @@ pub use self::x11::{Listener, is_pulled};
+ #[cfg(target_os = "linux")]
+ use self::x11::{Event, is_down, scan_code};
+ 
+-static ACTIVE: Mutex<Option<(u32, Listener)>> = Mutex::new(None);
++const PAUSE: Duration = Duration::from_millis(250);
+ 
+-#[ffi_export]
+-pub fn loom_shortcuts_start(id: u32, key_changed: extern "C" fn(u32, u32, u32, u32), button_changed: extern "C" fn(u32, u32, u32)) -> bool {
+-    let mut active = lock(&ACTIVE);
+-    if active.is_some() {
+-        return false;
++type Heard = extern "C" fn(u32, u32, u32, u32);
++
++enum Order {
++    Observe(u32, Heard, Sender<bool>),
++    Stop(u32),
++    Input(u64, Event),
++}
++
++trait Input {
++    type Listener;
++    fn listen(&self, number: u64) -> Option<Self::Listener>;
++    fn scan_code(&self, key: u32) -> u32;
++    fn is_down(&self, key: u32) -> bool;
++}
++
++struct System;
++
++struct Monitors<Source: Input> {
++    source: Source,
++    listener: Option<Source::Listener>,
++    number: u64,
++    watching: BTreeMap<u32, Heard>,
++    held: Held,
++    check: Option<Instant>,
++}
++
++static ORDERS: LazyLock<Sender<Order>> = LazyLock::new(|| {
++    let (send, orders) = channel();
++    let follow = move || {
++        let mut monitors = Monitors::new(System);
++        loop {
++            let order = match monitors.check {
++                Some(check) => orders.recv_timeout(check.saturating_duration_since(Instant::now())),
++                None => orders.recv().map_err(RecvTimeoutError::from),
++            };
++            match order {
++                Ok(order) => monitors.follow(order, Instant::now()),
++                Err(RecvTimeoutError::Timeout) => monitors.check(Instant::now()),
++                Err(RecvTimeoutError::Disconnected) => return,
++            }
++        }
++    };
++    _ = thread::Builder::new().name("loom-shortcuts".into()).spawn(follow);
++    send
++});
++
++impl Input for System {
++    type Listener = Listener;
++
++    fn listen(&self, number: u64) -> Option<Listener> {
++        Listener::listen(move |event| _ = ORDERS.send(Order::Input(number, event)))
++    }
++
++    fn scan_code(&self, key: u32) -> u32 {
++        scan_code(key)
++    }
++
++    fn is_down(&self, key: u32) -> bool {
++        is_down(key)
+     }
+-    *active = Listener::listen(move |event| match event {
+-        Event::Key { key, scan_code, flags } => key_changed(id, key, scan_code, flags),
+-        Event::Button { message, data } => button_changed(id, message, data),
+-    })
+-    .map(|input| (id, input));
+-    active.is_some()
+ }
+ 
+-#[ffi_export]
+-pub fn loom_shortcuts_stop(id: u32) {
+-    lock(&ACTIVE).take_if(|(active, _)| *active == id);
++impl<Source: Input> Monitors<Source> {
++    fn new(source: Source) -> Self {
++        Self { source, listener: None, number: 0, watching: BTreeMap::new(), held: Held::default(), check: None }
++    }
++
++    fn follow(&mut self, order: Order, now: Instant) {
++        match order {
++            Order::Observe(id, heard, answer) => {
++                if self.listener.is_none() {
++                    self.listen();
++                }
++                let listens = self.listener.is_some();
++                if listens {
++                    self.watching.insert(id, heard);
++                }
++                _ = answer.send(listens);
++            }
++            Order::Stop(id) => {
++                self.watching.remove(&id);
++                if self.watching.is_empty() {
++                    (self.listener, self.held, self.check) = (None, Held::default(), None);
++                    self.number += 1;
++                }
++            }
++            Order::Input(number, event) if number == self.number => {
++                let change = self.held.hear(&event, |key| self.source.scan_code(key));
++                if self.check.is_none() && !self.held.is_empty() {
++                    self.check = Some(now + PAUSE);
++                }
++                if let Some(change) = change {
++                    self.tell(change);
++                }
++            }
++            Order::Input(..) => {}
++        }
++    }
++
++    fn check(&mut self, now: Instant) {
++        if self.held.loses(|key| self.source.is_down(key)) {
++            self.tell(Change::INTERRUPTED);
++            self.listen();
++        }
++        self.check = (!self.held.is_empty()).then(|| now + PAUSE);
++    }
++
++    fn listen(&mut self) {
++        self.listener = None;
++        self.number += 1;
++        self.listener = self.source.listen(self.number);
++    }
++
++    fn tell(&self, change: Change) {
++        for (&id, heard) in &self.watching {
++            heard(id, change.kind as u32, change.code, change.flags);
++        }
++    }
+ }
+ 
+ #[ffi_export]
+-pub fn loom_shortcuts_scan_code(key: u32) -> u32 {
+-    scan_code(key)
++pub fn loom_shortcuts_observe(id: u32, heard: extern "C" fn(u32, u32, u32, u32)) -> bool {
++    let (send, answer) = channel();
++    ORDERS.send(Order::Observe(id, heard, send)).is_ok() && answer.recv().unwrap_or(false)
+ }
+ 
+ #[ffi_export]
+-pub fn loom_shortcuts_key_down(key: u32) -> bool {
+-    is_down(key)
++pub fn loom_shortcuts_stop(id: u32) {
++    _ = ORDERS.send(Order::Stop(id));
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{held::Kind, *};
++    use std::{
++        cell::{Cell, RefCell},
++        collections::{HashMap, HashSet},
++        rc::Rc,
++    };
++
++    const SHIFT: u32 = 1 << 17;
++    const CONTROL: u32 = 1 << 18;
++    const OPTION: u32 = 1 << 19;
++    const SPACE: (u32, u32) = (0x20, 0x39);
++    const LETTER: (u32, u32) = (0x41, 0x1E);
++
++    thread_local! {
++        static HEARD: RefCell<Vec<(u32, u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
++    }
++
++    extern "C" fn heard(id: u32, kind: u32, code: u32, flags: u32) {
++        HEARD.with_borrow_mut(|heard| heard.push((id, kind, code, flags)));
++    }
++
++    #[derive(Default)]
++    struct Keyboard {
++        refuses: Cell<bool>,
++        listened: Cell<u64>,
++        listening: Rc<()>,
++        down: RefCell<HashSet<u32>>,
++        scan_codes: HashMap<u32, u32>,
++    }
++
++    impl Input for Keyboard {
++        type Listener = Rc<()>;
++
++        fn listen(&self, _: u64) -> Option<Rc<()>> {
++            self.listened.set(self.listened.get() + 1);
++            (!self.refuses.get()).then(|| self.listening.clone())
++        }
++
++        fn scan_code(&self, key: u32) -> u32 {
++            self.scan_codes.get(&key).copied().unwrap_or(0)
++        }
++
++        fn is_down(&self, key: u32) -> bool {
++            self.down.borrow().contains(&key)
++        }
++    }
++
++    impl Monitors<Keyboard> {
++        fn observe(&mut self, id: u32) -> bool {
++            let (send, answer) = channel();
++            self.follow(Order::Observe(id, heard, send), Instant::now());
++            answer.recv().unwrap()
++        }
++
++        fn key(&mut self, (key, scan_code): (u32, u32), flags: u32) {
++            if flags & 0x80 == 0 { self.source.down.borrow_mut().insert(key) } else { self.source.down.borrow_mut().remove(&key) };
++            self.input(self.number, Event::Key { key, scan_code, flags });
++        }
++
++        fn input(&mut self, number: u64, event: Event) {
++            self.follow(Order::Input(number, event), Instant::now());
++        }
++
++        fn is_listening(&self) -> bool {
++            Rc::strong_count(&self.source.listening) == 2
++        }
++    }
++
++    fn started() -> Monitors<Keyboard> {
++        HEARD.take();
++        let mut monitors = Monitors::new(Keyboard::default());
++        assert!(monitors.observe(1));
++        monitors
++    }
++
++    fn told() -> Vec<(Kind, u32)> {
++        const KINDS: [Kind; 8] =
++            [Kind::Interrupted, Kind::KeyDown, Kind::KeyRepeat, Kind::KeyUp, Kind::ButtonDown, Kind::ButtonUp, Kind::ModifierDown, Kind::ModifierUp];
++        HEARD.take().into_iter().map(|(_, kind, code, _)| (KINDS[kind as usize], code)).collect()
++    }
++
++    #[test]
++    fn a_key_is_reported_once_until_it_is_released() {
++        let mut monitors = started();
++        for flags in [0, 0, 0x80, 0x80, 0] {
++            monitors.key(SPACE, flags);
++        }
++        assert_eq!(told(), [(Kind::KeyDown, 49), (Kind::KeyRepeat, 49), (Kind::KeyUp, 49), (Kind::KeyDown, 49)]);
++    }
++
++    #[test]
++    fn keys_keep_their_position_on_the_keyboard() {
++        let mut monitors = started();
++        let cases = [
++            ((0x41, 0x1E), 0, 0),
++            ((0x51, 0x1E), 0, 0),
++            ((0x5A, 0x2C), 0, 6),
++            ((0x70, 0x3B), 0, 122),
++            ((0x7B, 0x58), 0, 111),
++            ((0x26, 0x48), 1, 126),
++            ((0x68, 0x48), 0, 91),
++            ((0x26, 0x48), 0, 91),
++            ((0x0D, 0x1C), 0, 36),
++            ((0x0D, 0x1C), 1, 76),
++            ((0x13, 0x45), 0, 113),
++            ((0x90, 0x45), 1, 71),
++            ((0x2C, 0x37), 1, 105),
++            ((0x6A, 0x37), 0, 67),
++            ((0x2E, 0x53), 1, 117),
++        ];
++        for (key, extended, code) in cases {
++            monitors.key(key, extended);
++            monitors.key(key, extended | 0x80);
++            assert_eq!(told(), [(Kind::KeyDown, code), (Kind::KeyUp, code)], "{key:?} {extended}");
++        }
++    }
++
++    #[test]
++    fn a_key_released_as_another_virtual_key_is_the_same_key() {
++        let mut monitors = started();
++        monitors.key((0x67, 0x47), 0);
++        monitors.key((0x24, 0x47), 0x80);
++        assert_eq!(told(), [(Kind::KeyDown, 89), (Kind::KeyUp, 89)]);
++    }
++
++    #[test]
++    fn modifiers_report_their_side_and_everything_held() {
++        let mut monitors = started();
++        for (key, flags) in [((0xA2, 0x1D), 0), ((0xA2, 0x1D), 0), ((0xA1, 0x36), 1), ((0xA2, 0x1D), 0x80), ((0xA1, 0x36), 0x81)] {
++            monitors.key(key, flags);
++        }
++        let (down, up) = (Kind::ModifierDown as u32, Kind::ModifierUp as u32);
++        assert_eq!(HEARD.take(), [(1, down, 59, CONTROL), (1, down, 60, CONTROL | SHIFT), (1, up, 59, SHIFT), (1, up, 60, 0)]);
++        for (key, code) in [(0x10, 56), (0xA0, 56), (0x11, 59), (0xA3, 62), (0x12, 58), (0xA4, 58), (0xA5, 61), (0x5B, 55), (0x5C, 54), (0x14, 57)] {
++            monitors.key((key, 0), 0);
++            assert!(HEARD.with_borrow(|heard| heard[0].3 != 0));
++            monitors.key((key, 0), 0x80);
++            assert_eq!(told(), [(Kind::ModifierDown, code), (Kind::ModifierUp, code)], "{key}");
++        }
++    }
++
++    #[test]
++    fn alt_gr_is_not_also_control_and_typed_text_is_not_a_key() {
++        let mut monitors = started();
++        for (key, flags) in [((0xA2, 0x21D), 0), ((0xA5, 0x38), 1), ((0xE7, 0x1E), 0), ((0xE7, 0x1E), 0x80), ((0xA2, 0x21D), 0x80), ((0xA5, 0x38), 0x81)] {
++            monitors.key(key, flags);
++        }
++        assert_eq!(HEARD.take(), [(1, Kind::ModifierDown as u32, 61, OPTION), (1, Kind::ModifierUp as u32, 61, 0)]);
++    }
++
++    #[test]
++    fn keys_sent_without_a_scan_code_are_looked_up() {
++        let mut monitors = started();
++        monitors.source.scan_codes = HashMap::from([(0x7C, 0x64), (0x25, 0xE04B)]);
++        for key in [0x7C, 0x25, 0xFF] {
++            monitors.key((key, 0), 0);
++        }
++        assert_eq!(told(), [(Kind::KeyDown, 105), (Kind::KeyDown, 123)]);
++    }
++
++    #[test]
++    fn only_the_middle_and_side_buttons_are_heard() {
++        let mut monitors = started();
++        for (message, button) in [(0x201, 0), (0x207, 0), (0x208, 0), (0x20B, 1), (0x20C, 1), (0x20B, 2), (0x20B, 3), (0x20C, 2), (0x20A, 120)] {
++            monitors.input(monitors.number, Event::Button { message, data: button << 16 });
++        }
++        let pressed = |number| [(Kind::ButtonDown, number), (Kind::ButtonUp, number)];
++        assert_eq!(told(), [pressed(2), pressed(3), pressed(4)].concat());
++    }
++
++    #[test]
++    fn a_missed_release_ends_the_hold_and_listens_again() {
++        let mut monitors = started();
++        monitors.key(SPACE, 0);
++        let first = monitors.number;
++        for _ in 0..2 {
++            assert!(monitors.check.is_some());
++            monitors.check(Instant::now());
++        }
++        assert_eq!(told(), [(Kind::KeyDown, 49)]);
++        monitors.source.down.take();
++        monitors.check(Instant::now());
++        assert_eq!(told(), [(Kind::Interrupted, 0)]);
++        assert_eq!(monitors.source.listened.get(), 2);
++        assert!(monitors.is_listening() && monitors.check.is_none());
++        monitors.input(first, Event::Key { key: SPACE.0, scan_code: SPACE.1, flags: 0 });
++        assert!(told().is_empty());
++        monitors.key(SPACE, 0);
++        assert_eq!(told(), [(Kind::KeyDown, 49)]);
++        assert!(monitors.check.is_some());
++    }
++
++    #[test]
++    fn a_press_that_the_system_has_not_counted_yet_is_not_interrupted() {
++        let mut monitors = started();
++        monitors.key(SPACE, 0);
++        monitors.source.down.take();
++        monitors.check(Instant::now());
++        monitors.source.down.borrow_mut().insert(SPACE.0);
++        monitors.check(Instant::now());
++        assert_eq!(told(), [(Kind::KeyDown, 49)]);
++    }
++
++    #[test]
++    fn keys_still_held_after_an_interruption_stay_repeats() {
++        let mut monitors = started();
++        monitors.key(SPACE, 0);
++        monitors.key(LETTER, 0);
++        monitors.check(Instant::now());
++        monitors.source.down.borrow_mut().remove(&LETTER.0);
++        monitors.check(Instant::now());
++        monitors.key(SPACE, 0);
++        assert_eq!(told(), [(Kind::KeyDown, 49), (Kind::KeyDown, 0), (Kind::Interrupted, 0), (Kind::KeyRepeat, 49)]);
++        assert!(monitors.check.is_some());
++    }
++
++    #[test]
++    fn checks_stop_when_nothing_is_held() {
++        let mut monitors = started();
++        monitors.key(SPACE, 0);
++        monitors.key(SPACE, 0x80);
++        monitors.check(Instant::now());
++        assert!(monitors.check.is_none());
++        assert_eq!(monitors.source.listened.get(), 1);
++    }
++
++    #[test]
++    fn monitors_share_the_listener_and_the_last_one_ends_it() {
++        let mut monitors = started();
++        assert!(monitors.observe(2));
++        assert_eq!(monitors.source.listened.get(), 1);
++        monitors.key(SPACE, 0);
++        assert_eq!(HEARD.take().iter().map(|heard| heard.0).collect::<Vec<_>>(), [1, 2]);
++        monitors.follow(Order::Stop(2), Instant::now());
++        assert!(monitors.is_listening());
++        monitors.key(SPACE, 0);
++        assert_eq!(told(), [(Kind::KeyRepeat, 49)]);
++        let number = monitors.number;
++        for _ in 0..2 {
++            monitors.follow(Order::Stop(1), Instant::now());
++        }
++        assert!(!monitors.is_listening() && monitors.check.is_none());
++        monitors.input(number, Event::Key { key: LETTER.0, scan_code: LETTER.1, flags: 0 });
++        assert!(monitors.observe(3));
++        monitors.key(SPACE, 0);
++        assert_eq!(told(), [(Kind::KeyDown, 49)]);
++    }
++
++    #[test]
++    fn a_refused_listener_gives_no_monitor_and_the_next_one_asks_again() {
++        HEARD.take();
++        let mut monitors = Monitors::new(Keyboard::default());
++        monitors.source.refuses.set(true);
++        assert!(!monitors.observe(1));
++        monitors.source.refuses.set(false);
++        assert!(monitors.observe(2));
++        monitors.key(SPACE, 0);
++        assert_eq!(HEARD.take().iter().map(|heard| heard.0).collect::<Vec<_>>(), [2]);
++    }
+ }
+diff --git a/Devkit/gpui/src/desktop/shortcuts/held.rs b/Devkit/gpui/src/desktop/shortcuts/held.rs
+new file mode 100644
+index 000000000..1b8fe6452
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/shortcuts/held.rs
+@@ -0,0 +1,150 @@
++use super::Event;
++
++const SHIFT: u32 = 1 << 17;
++const CONTROL: u32 = 1 << 18;
++const OPTION: u32 = 1 << 19;
++const COMMAND: u32 = 1 << 20;
++const CAPS_LOCK: u32 = 1 << 16;
++const EXTENDED: u32 = 0xE000;
++const ALT_GR_CONTROL: u32 = 0x21D;
++const TYPED_TEXT: u32 = 0xE7;
++
++const MODIFIERS: [(u32, u32, u32); 12] = [
++    (0x10, 56, SHIFT),
++    (0xA0, 56, SHIFT),
++    (0xA1, 60, SHIFT),
++    (0x11, 59, CONTROL),
++    (0xA2, 59, CONTROL),
++    (0xA3, 62, CONTROL),
++    (0x12, 58, OPTION),
++    (0xA4, 58, OPTION),
++    (0xA5, 61, OPTION),
++    (0x5B, 55, COMMAND),
++    (0x5C, 54, COMMAND),
++    (0x14, 57, CAPS_LOCK),
++];
++
++const KEYS: &[(u32, &[u32])] = &[
++    (0x01, &[53, 18, 19, 20, 21, 23, 22, 26, 28, 25, 29, 27, 24, 51, 48, 12, 13, 14, 15, 17, 16, 32, 34, 31, 35, 33, 30, 36]),
++    (0x1E, &[0, 1, 2, 3, 5, 4, 38, 40, 37, 41, 39, 50]),
++    (0x2B, &[42, 6, 7, 8, 9, 11, 45, 46, 43, 47, 44]),
++    (0x3B, &[122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 113, 107, 89, 91, 92, 78, 86, 87, 88, 69, 83, 84, 85, 82, 65, 105]),
++    (0x56, &[10, 103, 111, 81]),
++    (0x64, &[105, 107, 113, 106, 64, 79, 80, 90]),
++    (0xE045, &[71, 113, 115, 126, 116]),
++    (0xE04F, &[119, 125, 121, 114, 117]),
++];
++
++const SINGLE_KEYS: &[(u32, u32)] = &[
++    (0x37, 67), (0x39, 49), (0x73, 94), (0x7D, 93), (0x7E, 95), (0xE01C, 76), (0xE035, 75), (0xE037, 105), (0xE04B, 123), (0xE04D, 124),
++    (0xE05D, 110),
++];
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum Kind {
++    Interrupted = 0,
++    KeyDown = 1,
++    KeyRepeat = 2,
++    KeyUp = 3,
++    ButtonDown = 4,
++    ButtonUp = 5,
++    ModifierDown = 6,
++    ModifierUp = 7,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Change {
++    pub kind: Kind,
++    pub code: u32,
++    pub flags: u32,
++}
++
++impl Change {
++    pub const INTERRUPTED: Self = Self { kind: Kind::Interrupted, code: 0, flags: 0 };
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum Input {
++    Key(u32),
++    Modifier(u32, u32),
++    Button(u32),
++}
++
++struct Press {
++    input: Input,
++    key: u32,
++    is_settled: bool,
++}
++
++#[derive(Default)]
++pub struct Held(Vec<Press>);
++
++fn key_code(scan_code: u32, is_extended: bool) -> Option<u32> {
++    let place = if is_extended { scan_code | EXTENDED } else { scan_code };
++    let row = KEYS.iter().find_map(|(first, codes)| codes.get(place.checked_sub(*first)? as usize));
++    row.copied().or_else(|| SINGLE_KEYS.iter().find(|(single, _)| *single == place).map(|(_, code)| *code))
++}
++
++fn translate(event: &Event, scan_code_of: impl Fn(u32) -> u32) -> Option<(Input, u32, bool)> {
++    match *event {
++        Event::Key { scan_code: ALT_GR_CONTROL, .. } | Event::Key { key: TYPED_TEXT, .. } => None,
++        Event::Key { key, scan_code, flags } => {
++            let is_down = flags & 0x80 == 0;
++            if let Some((_, code, flag)) = MODIFIERS.iter().find(|(modifier, ..)| *modifier == key) {
++                return Some((Input::Modifier(*code, *flag), key, is_down));
++            }
++            let (known, is_extended) = match scan_code {
++                0 => {
++                    let known = scan_code_of(key);
++                    (known, known & 0xFF00 == EXTENDED)
++                }
++                _ => (scan_code, flags & 1 != 0),
++            };
++            Some((Input::Key(key_code(known & 0xFF, is_extended)?), key, is_down))
++        }
++        Event::Button { message, data } => {
++            let (number, key) = match (message, data >> 16) {
++                (0x207 | 0x208, _) => (2, 0x04),
++                (0x20B | 0x20C, 1) => (3, 0x05),
++                (0x20B | 0x20C, 2) => (4, 0x06),
++                _ => return None,
++            };
++            Some((Input::Button(number), key, matches!(message, 0x207 | 0x20B)))
++        }
++    }
++}
++
++impl Held {
++    pub fn is_empty(&self) -> bool {
++        self.0.is_empty()
++    }
++
++    pub fn hear(&mut self, event: &Event, scan_code_of: impl Fn(u32) -> u32) -> Option<Change> {
++        let (input, key, is_down) = translate(event, scan_code_of)?;
++        let was_held = self.0.iter().any(|press| press.input == input);
++        match (is_down, was_held) {
++            (true, false) => self.0.push(Press { input, key, is_settled: false }),
++            (false, true) => self.0.retain(|press| press.input != input),
++            _ => {}
++        }
++        let (kind, code) = match (input, is_down, was_held) {
++            (Input::Key(code), true, false) => (Kind::KeyDown, code),
++            (Input::Key(code), true, true) => (Kind::KeyRepeat, code),
++            (Input::Key(code), false, true) => (Kind::KeyUp, code),
++            (Input::Button(number), true, false) => (Kind::ButtonDown, number),
++            (Input::Button(number), false, true) => (Kind::ButtonUp, number),
++            (Input::Modifier(code, _), true, false) => (Kind::ModifierDown, code),
++            (Input::Modifier(code, _), false, true) => (Kind::ModifierUp, code),
++            _ => return None,
++        };
++        let flags = self.0.iter().map(|press| if let Input::Modifier(_, flag) = press.input { flag } else { 0 });
++        Some(Change { kind, code, flags: flags.fold(0, |all, flag| all | flag) })
++    }
++
++    pub fn loses(&mut self, is_down: impl Fn(u32) -> bool) -> bool {
++        let before = self.0.len();
++        self.0.retain(|press| !press.is_settled || is_down(press.key));
++        self.0.iter_mut().for_each(|press| press.is_settled = true);
++        self.0.len() < before
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/time_zone.rs b/Devkit/gpui/src/desktop/time_zone.rs
+index dc9938077..bfca3a911 100644
+--- a/Devkit/gpui/src/desktop/time_zone.rs
++++ b/Devkit/gpui/src/desktop/time_zone.rs
+@@ -1,24 +1,113 @@
+-use jiff::tz::TimeZone;
++use super::audio::lock;
++use jiff::{Timestamp, tz::TimeZone};
++use loom_win32_shell::{
++    registry::RegistryWatch,
++    time_zone::{Zone, zone},
++};
+ use safer_ffi::prelude::*;
++use std::{
++    sync::{
++        Mutex,
++        mpsc::{Sender, channel},
++    },
++    thread,
++    time::Duration,
++};
+ 
+-fn name() -> Option<String> {
+-    TimeZone::try_system().ok()?.iana_name().map(str::to_owned)
++const FORMATS: &str = r"Control Panel\International";
++const ZONE: &str = r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation";
++const SETTLE: Duration = Duration::from_millis(250);
++
++static WATCHES: Mutex<Vec<RegistryWatch>> = Mutex::new(Vec::new());
++
++fn identifier(zone: Zone, now: Timestamp) -> String {
++    let keeps_time = |name: &String| TimeZone::get(name).is_ok_and(|named| named.to_offset(now).seconds() == zone.minutes * 60);
++    let fixed = || match zone.minutes {
++        0 => "GMT".to_owned(),
++        minutes => format!("GMT{}{:02}{:02}", if minutes < 0 { '-' } else { '+' }, minutes.abs() / 60, minutes.abs() % 60),
++    };
++    zone.name.filter(|name| !zone.ignores_daylight && keeps_time(name)).unwrap_or_else(fixed)
++}
++
++fn settled(changed: impl Fn() + Send + 'static) -> Sender<()> {
++    let (send, notices) = channel();
++    let follow = move || {
++        while notices.recv().is_ok() {
++            while notices.recv_timeout(SETTLE).is_ok() {}
++            changed();
++        }
++    };
++    _ = thread::Builder::new().name("loom-region".into()).spawn(follow);
++    send
+ }
+ 
+ #[ffi_export]
+ pub fn loom_time_zone(found: extern "C" fn(char_p::Raw)) {
+-    if let Some(name) = name().and_then(|name| char_p::Box::try_from(name).ok()) {
++    if let Some(name) = zone().and_then(|zone| char_p::Box::try_from(identifier(zone, Timestamp::now())).ok()) {
+         found(name.as_ref().into());
+     }
+ }
+ 
++#[ffi_export]
++pub fn loom_region_observe(changed: extern "C" fn()) {
++    let formats = settled(move || changed());
++    let zone = formats.clone();
++    let watches = [RegistryWatch::new(FORMATS, move || _ = formats.send(())), RegistryWatch::of_machine(ZONE, move || _ = zone.send(()))];
++    let previous = std::mem::replace(&mut *lock(&WATCHES), watches.into_iter().flatten().collect());
++    drop(previous);
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use std::sync::atomic::{AtomicU32, Ordering};
++
++    const WINTER: i64 = 1_768_478_400;
++    const SUMMER: i64 = 1_784_116_800;
++
++    fn found(name: Option<&str>, minutes: i32, ignores_daylight: bool, now: i64) -> String {
++        identifier(Zone { name: name.map(str::to_owned), minutes, ignores_daylight }, Timestamp::from_second(now).unwrap())
++    }
++
++    #[test]
++    fn a_name_is_kept_while_it_shows_the_clock_of_windows() {
++        assert_eq!(found(Some("Europe/Berlin"), 60, false, WINTER), "Europe/Berlin");
++        assert_eq!(found(Some("Europe/Berlin"), 120, false, SUMMER), "Europe/Berlin");
++        assert_eq!(found(Some("Etc/UTC"), 0, false, WINTER), "Etc/UTC");
++    }
++
++    #[test]
++    fn other_zones_use_the_offset_of_windows() {
++        assert_eq!(found(Some("A/New_Zone"), 345, false, WINTER), "GMT+0545");
++        assert_eq!(found(None, 180, false, WINTER), "GMT+0300");
++        assert_eq!(found(None, -210, false, WINTER), "GMT-0330");
++        assert_eq!(found(None, 0, false, WINTER), "GMT");
++        assert_eq!(found(Some("Europe/Berlin"), 60, true, WINTER), "GMT+0100");
++        assert_eq!(found(Some("Europe/Moscow"), 240, false, WINTER), "GMT+0400");
++    }
++
++    #[test]
++    fn several_values_in_a_row_are_one_change() {
++        static CHANGES: AtomicU32 = AtomicU32::new(0);
++        let report = settled(|| _ = CHANGES.fetch_add(1, Ordering::SeqCst));
++        for expected in 1..=2 {
++            for _ in 0..10 {
++                report.send(()).unwrap();
++            }
++            thread::sleep(SETTLE * 4);
++            assert_eq!(CHANGES.load(Ordering::SeqCst), expected);
++        }
++    }
+ 
+     #[test]
+-    fn the_zone_of_windows_has_an_iana_name() {
+-        let name = name().unwrap();
+-        assert!(TimeZone::get(&name).is_ok());
++    fn the_region_and_the_zone_of_the_computer_are_followed() {
++        static CHANGES: AtomicU32 = AtomicU32::new(0);
++        extern "C" fn changed() {
++            CHANGES.fetch_add(1, Ordering::SeqCst);
++        }
++        loom_region_observe(changed);
++        assert_eq!(lock(&WATCHES).len(), 2);
++        thread::sleep(SETTLE * 4);
++        assert_eq!(CHANGES.load(Ordering::SeqCst), 1);
+     }
+ }
+diff --git a/Devkit/gpui/src/desktop/window.rs b/Devkit/gpui/src/desktop/window.rs
+index 12071485d..b20e6f8d3 100644
+--- a/Devkit/gpui/src/desktop/window.rs
++++ b/Devkit/gpui/src/desktop/window.rs
+@@ -2908,7 +2908,7 @@ pub fn loom_host_run(
+         #[cfg(target_os = "windows")]
+         super::window_handle::watch(cx);
+         #[cfg(target_os = "windows")]
+-        super::workspace::watch(cx);
++        super::session::watch_sleep(cx);
+         #[cfg(target_os = "linux")]
+         super::monitors::watch(cx);
+         #[cfg(target_os = "linux")]
+diff --git a/Devkit/gpui/src/desktop/workspace.rs b/Devkit/gpui/src/desktop/workspace.rs
+index c5a466ee8..d86bd10f7 100644
+--- a/Devkit/gpui/src/desktop/workspace.rs
++++ b/Devkit/gpui/src/desktop/workspace.rs
+@@ -1,10 +1,8 @@
+-use super::{audio::lock, dialogs::emit};
+-use gpui::App;
+-use loom_win32_shell::session::{Event, SessionWatch};
++use super::dialogs::emit;
+ use safer_ffi::prelude::*;
+ use std::{
+     collections::HashMap,
+-    sync::{Mutex, mpsc::{self, RecvTimeoutError}},
++    sync::mpsc::{self, RecvTimeoutError},
+     thread,
+     time::Duration,
+ };
+@@ -12,9 +10,6 @@ use winsafe::{CoInitializeEx, SHELLEXECUTEINFO, ShellExecuteEx, co};
+ 
+ pub(super) const PATIENCE: Duration = Duration::from_secs(1);
+ 
+-static SLEEPING: Mutex<Option<extern "C" fn(bool)>> = Mutex::new(None);
+-static SESSION: Mutex<Option<SessionWatch>> = Mutex::new(None);
+-
+ pub(super) fn lines(paths: &str) -> Vec<String> {
+     paths.split('\n').filter(|path| !path.is_empty()).map(str::to_owned).collect()
+ }
+@@ -48,43 +43,6 @@ fn recycle(paths: &[String]) -> (Vec<String>, bool) {
+     (moved, all)
+ }
+ 
+-pub fn watch(cx: &mut App) {
+-    let report = |sleeping| move |_: &mut App| {
+-        let changed = *lock(&SLEEPING);
+-        if let Some(changed) = changed {
+-            changed(sleeping);
+-        }
+-    };
+-    cx.on_system_sleep(report(true)).detach();
+-    cx.on_system_wake(report(false)).detach();
+-}
+-
+-#[ffi_export]
+-pub fn loom_workspace_observe(sleeping: extern "C" fn(bool)) {
+-    *lock(&SLEEPING) = Some(sleeping);
+-}
+-
+-#[ffi_export]
+-pub fn loom_session_observe(id: u32, event: extern "C" fn(u32, u32, u32)) {
+-    loom_session_stop();
+-    let report = move |change| match change {
+-        Event::Session(code) => event(id, 0, code),
+-        Event::Display(state) => event(id, 1, state),
+-        Event::Lost => event(id, 2, 0),
+-    };
+-    let watch = SessionWatch::start(report);
+-    if watch.is_none() {
+-        report(Event::Lost);
+-    }
+-    *lock(&SESSION) = watch;
+-}
+-
+-#[ffi_export]
+-pub fn loom_session_stop() {
+-    let previous = lock(&SESSION).take();
+-    drop(previous);
+-}
+-
+ #[ffi_export]
+ pub fn loom_workspace_reveal(folder: char_p::Ref<'_>, paths: char_p::Ref<'_>) -> bool {
+     let (folder, paths) = (folder.to_str().to_owned(), lines(paths.to_str()));
+diff --git a/Devkit/gpui/windows_shell/Cargo.toml b/Devkit/gpui/windows_shell/Cargo.toml
+index a260e530a..f3f757f7c 100644
+--- a/Devkit/gpui/windows_shell/Cargo.toml
++++ b/Devkit/gpui/windows_shell/Cargo.toml
+@@ -6,7 +6,7 @@ publish = false
+ 
+ [dependencies]
+ webview2-com = "0.39.1"
+-windows = { version = "0.62", features = ["ApplicationModel_DataTransfer", "Foundation_Collections", "Security_Credentials_UI", "Storage_Streams", "UI_Notifications", "Win32_Devices_BiometricFramework", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio_Endpoints", "Win32_Media_DirectShow", "Win32_Media_MediaFoundation", "Win32_Media_Speech", "Win32_Networking_WindowsWebServices", "Win32_Security", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
++windows = { version = "0.62", features = ["ApplicationModel_DataTransfer", "Foundation_Collections", "Security_Credentials_UI", "Storage_Streams", "UI_Notifications", "Win32_Devices_BiometricFramework", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio_Endpoints", "Win32_Media_DirectShow", "Win32_Media_MediaFoundation", "Win32_Media_Speech", "Win32_Networking_WinHttp", "Win32_Networking_WindowsWebServices", "Win32_Security", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
+ windows-core = "0.62"
+ 
+ [features]
+diff --git a/Devkit/gpui/windows_shell/src/awake.rs b/Devkit/gpui/windows_shell/src/awake.rs
+new file mode 100644
+index 000000000..0ca40cf01
+--- /dev/null
++++ b/Devkit/gpui/windows_shell/src/awake.rs
+@@ -0,0 +1,39 @@
++use std::{
++    sync::mpsc::{Sender, channel},
++    thread::{Builder, JoinHandle},
++};
++use windows::Win32::System::Power::{
++    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
++};
++
++pub struct Awake {
++    until: Option<Sender<()>>,
++    thread: Option<JoinHandle<()>>,
++}
++
++impl Awake {
++    pub fn start() -> Option<Self> {
++        let (until, end) = channel::<()>();
++        let (answer, accepted) = channel();
++        let hold = move || {
++            let needs = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED;
++            let is_held = unsafe { SetThreadExecutionState(needs) }.0 != 0;
++            _ = answer.send(is_held);
++            if is_held {
++                _ = end.recv();
++                unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
++            }
++        };
++        let thread = Builder::new().name("display-awake".into()).spawn(hold).ok()?;
++        accepted.recv().ok()?.then_some(Self { until: Some(until), thread: Some(thread) })
++    }
++}
++
++impl Drop for Awake {
++    fn drop(&mut self) {
++        self.until.take();
++        if let Some(thread) = self.thread.take() {
++            _ = thread.join();
++        }
++    }
++}
+diff --git a/Devkit/gpui/windows_shell/src/lib.rs b/Devkit/gpui/windows_shell/src/lib.rs
+index 34e582431..85b6ca7f8 100644
+--- a/Devkit/gpui/windows_shell/src/lib.rs
++++ b/Devkit/gpui/windows_shell/src/lib.rs
+@@ -2,6 +2,7 @@
+ 
+ mod pictures;
+ pub mod assistive;
++pub mod awake;
+ pub mod caption;
+ pub mod clipboard;
+ pub mod fault;
+@@ -11,13 +12,16 @@ pub mod hello;
+ pub mod menus;
+ pub mod passkey_creation;
+ pub mod preview;
++pub mod proxy;
+ mod quiet_hours;
+ pub mod raw_input;
++pub mod registry;
+ pub mod resources;
+ pub mod screen_share;
+ pub mod session;
+ pub mod speech;
+ pub mod spelling;
++pub mod time_zone;
+ pub mod web;
+ pub mod webcam;
+ 
+diff --git a/Devkit/gpui/windows_shell/src/proxy.rs b/Devkit/gpui/windows_shell/src/proxy.rs
+new file mode 100644
+index 000000000..967c2f7c5
+--- /dev/null
++++ b/Devkit/gpui/windows_shell/src/proxy.rs
+@@ -0,0 +1,273 @@
++use std::{
++    collections::HashMap,
++    ffi::c_void,
++    ptr::null_mut,
++    slice::from_raw_parts,
++    sync::{
++        LazyLock, Mutex, MutexGuard, PoisonError,
++        atomic::{AtomicUsize, Ordering},
++        mpsc::{self, Sender},
++    },
++    time::Duration,
++};
++use windows::{
++    Win32::{
++        Foundation::{ERROR_IO_PENDING, ERROR_SUCCESS, GlobalFree, HGLOBAL},
++        Networking::WinHttp::{
++            WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTO_DETECT_TYPE_DHCP,
++            WINHTTP_AUTO_DETECT_TYPE_DNS_A, WINHTTP_AUTOPROXY_AUTO_DETECT,
++            WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS,
++            WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
++            WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
++            WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_FLAG_ASYNC,
++            WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_INTERNET_SCHEME_SOCKS, WINHTTP_PROXY_INFO,
++            WINHTTP_PROXY_RESULT, WINHTTP_PROXY_RESULT_ENTRY, WinHttpCloseHandle,
++            WinHttpCreateProxyResolver, WinHttpFreeProxyResult,
++            WinHttpGetDefaultProxyConfiguration, WinHttpGetIEProxyConfigForCurrentUser,
++            WinHttpGetProxyForUrlEx, WinHttpGetProxyResult, WinHttpOpen, WinHttpSetStatusCallback,
++        },
++    },
++    core::{HSTRING, PCWSTR, PWSTR, w},
++};
++
++const PATIENCE: Duration = Duration::from_secs(30);
++
++static NEXT: AtomicUsize = AtomicUsize::new(1);
++static WAITING: LazyLock<Mutex<HashMap<usize, Sender<bool>>>> = LazyLock::new(Mutex::default);
++
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Settings {
++    pub detects: bool,
++    pub script: String,
++    pub proxy: String,
++    pub bypass: String,
++}
++
++struct Handle(*mut c_void);
++
++impl Drop for Handle {
++    fn drop(&mut self) {
++        let _ = unsafe { WinHttpCloseHandle(self.0) };
++    }
++}
++
++fn waiting() -> MutexGuard<'static, HashMap<usize, Sender<bool>>> {
++    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++fn text(value: PWSTR) -> String {
++    if value.is_null() {
++        String::new()
++    } else {
++        String::from_utf16_lossy(unsafe { value.as_wide() })
++    }
++}
++
++fn taken(value: PWSTR) -> String {
++    let taken = text(value);
++    if !value.is_null() {
++        let _ = unsafe { GlobalFree(Some(HGLOBAL(value.0.cast()))) };
++    }
++    taken
++}
++
++fn of_the_user() -> Option<Settings> {
++    let mut found = WINHTTP_CURRENT_USER_IE_PROXY_CONFIG::default();
++    unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut found) }.ok()?;
++    Some(Settings {
++        detects: found.fAutoDetect.as_bool(),
++        script: taken(found.lpszAutoConfigUrl),
++        proxy: taken(found.lpszProxy),
++        bypass: taken(found.lpszProxyBypass),
++    })
++}
++
++fn of_the_machine() -> Option<Settings> {
++    let mut found = WINHTTP_PROXY_INFO::default();
++    unsafe { WinHttpGetDefaultProxyConfiguration(&mut found) }.ok()?;
++    let (proxy, bypass) = (taken(found.lpszProxy), taken(found.lpszProxyBypass));
++    if found.dwAccessType == WINHTTP_ACCESS_TYPE_NO_PROXY {
++        return Some(Settings::default());
++    }
++    Some(Settings {
++        proxy,
++        bypass,
++        ..Settings::default()
++    })
++}
++
++pub fn settings() -> Settings {
++    of_the_user().or_else(of_the_machine).unwrap_or_default()
++}
++
++unsafe extern "system" fn answered(
++    _: *mut c_void,
++    id: usize,
++    status: u32,
++    _: *mut c_void,
++    _: u32,
++) {
++    let found = status == WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE;
++    if (found || status == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR)
++        && let Some(waiting) = waiting().remove(&id)
++    {
++        let _ = waiting.send(found);
++    }
++}
++
++fn described(entry: &WINHTTP_PROXY_RESULT_ENTRY) -> String {
++    if entry.fBypass.as_bool() || !entry.fProxy.as_bool() {
++        return "DIRECT".into();
++    }
++    let host = text(entry.pwszProxy);
++    if host.is_empty() || entry.ProxyPort == 0 {
++        return "PROXY".into();
++    }
++    let kind = match entry.ProxyScheme {
++        WINHTTP_INTERNET_SCHEME_SOCKS => "SOCKS",
++        WINHTTP_INTERNET_SCHEME_HTTPS => "HTTPS",
++        _ => "PROXY",
++    };
++    if host.contains(':') && !host.starts_with('[') {
++        format!("{kind} [{host}]:{}", entry.ProxyPort)
++    } else {
++        format!("{kind} {host}:{}", entry.ProxyPort)
++    }
++}
++
++fn result(resolver: &Handle) -> Option<String> {
++    let mut found = WINHTTP_PROXY_RESULT::default();
++    if unsafe { WinHttpGetProxyResult(resolver.0, &mut found) } != ERROR_SUCCESS.0 {
++        return None;
++    }
++    let entries = if found.cEntries == 0 || found.pEntries.is_null() {
++        &[]
++    } else {
++        unsafe { from_raw_parts(found.pEntries, found.cEntries as usize) }
++    };
++    let described: Vec<_> = entries.iter().map(described).collect();
++    unsafe { WinHttpFreeProxyResult(&mut found) };
++    (!described.is_empty()).then(|| described.join("; "))
++}
++
++fn ask(session: &Handle, url: &HSTRING, detects: bool, script: &HSTRING) -> Option<String> {
++    let mut resolver = null_mut();
++    if unsafe { WinHttpCreateProxyResolver(session.0, &mut resolver) } != ERROR_SUCCESS.0 {
++        return None;
++    }
++    let resolver = Handle(resolver);
++    let wanted =
++        WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR;
++    unsafe { WinHttpSetStatusCallback(resolver.0, Some(answered), wanted, 0) };
++    let mut options = WINHTTP_AUTOPROXY_OPTIONS::default();
++    if detects {
++        options.dwFlags |= WINHTTP_AUTOPROXY_AUTO_DETECT;
++        options.dwAutoDetectFlags = WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A;
++    }
++    if !script.is_empty() {
++        options.dwFlags |= WINHTTP_AUTOPROXY_CONFIG_URL;
++        options.lpszAutoConfigUrl = PCWSTR(script.as_ptr());
++    }
++    let id = NEXT.fetch_add(1, Ordering::Relaxed);
++    let (send, answer) = mpsc::channel();
++    waiting().insert(id, send);
++    let status = unsafe { WinHttpGetProxyForUrlEx(resolver.0, url, &options, Some(id)) };
++    let found = status == ERROR_SUCCESS.0
++        || status == ERROR_IO_PENDING.0 && answer.recv_timeout(PATIENCE) == Ok(true);
++    waiting().remove(&id);
++    let proxy = if found { result(&resolver) } else { None };
++    unsafe {
++        WinHttpSetStatusCallback(resolver.0, None, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS, 0)
++    };
++    proxy
++}
++
++pub fn automatic(url: &str, detects: bool, script: &str) -> Option<String> {
++    let session = unsafe {
++        WinHttpOpen(
++            w!("Telegram"),
++            WINHTTP_ACCESS_TYPE_NO_PROXY,
++            None,
++            None,
++            WINHTTP_FLAG_ASYNC,
++        )
++    };
++    if session.is_null() {
++        return None;
++    }
++    let session = Handle(session);
++    let (url, script) = (HSTRING::from(url), HSTRING::from(script));
++    let detected = if detects {
++        ask(&session, &url, true, &script)
++    } else {
++        None
++    };
++    detected.or_else(|| {
++        if script.is_empty() {
++            None
++        } else {
++            ask(&session, &url, false, &script)
++        }
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use windows::Win32::Networking::WinHttp::{
++        WINHTTP_INTERNET_SCHEME, WINHTTP_INTERNET_SCHEME_HTTP,
++    };
++
++    fn entry(
++        host: &HSTRING,
++        port: u16,
++        scheme: WINHTTP_INTERNET_SCHEME,
++    ) -> WINHTTP_PROXY_RESULT_ENTRY {
++        WINHTTP_PROXY_RESULT_ENTRY {
++            fProxy: true.into(),
++            fBypass: false.into(),
++            ProxyScheme: scheme,
++            pwszProxy: PWSTR(host.as_ptr().cast_mut()),
++            ProxyPort: port,
++        }
++    }
++
++    #[test]
++    fn an_answer_of_a_script_names_its_proxies() {
++        let (name, address, bracketed, nothing) = (
++            HSTRING::from("proxy.example"),
++            HSTRING::from("::1"),
++            HSTRING::from("[::1]"),
++            HSTRING::new(),
++        );
++        let given = [
++            (&name, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "SOCKS proxy.example:1080"),
++            (&name, 443, WINHTTP_INTERNET_SCHEME_HTTPS, "HTTPS proxy.example:443"),
++            (&name, 3128, WINHTTP_INTERNET_SCHEME_HTTP, "PROXY proxy.example:3128"),
++            (&address, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "SOCKS [::1]:1080"),
++            (&bracketed, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "SOCKS [::1]:1080"),
++            (&name, 0, WINHTTP_INTERNET_SCHEME_SOCKS, "PROXY"),
++            (&nothing, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "PROXY"),
++        ];
++        for (host, port, scheme, expected) in given {
++            assert_eq!(described(&entry(host, port, scheme)), expected);
++        }
++        let mut direct = entry(&name, 1080, WINHTTP_INTERNET_SCHEME_SOCKS);
++        direct.fBypass = true.into();
++        assert_eq!(described(&direct), "DIRECT");
++        direct.fBypass = false.into();
++        direct.fProxy = false.into();
++        assert_eq!(described(&direct), "DIRECT");
++    }
++
++    #[test]
++    fn windows_tells_the_settings_of_this_user() {
++        assert_eq!(settings(), settings());
++        assert!(of_the_user().is_some() && of_the_machine().is_some());
++    }
++
++    #[test]
++    fn a_search_without_detection_or_a_script_asks_nothing() {
++        assert_eq!(automatic("https://example.org/", false, ""), None);
++    }
++}
+diff --git a/Devkit/gpui/windows_shell/src/registry.rs b/Devkit/gpui/windows_shell/src/registry.rs
+new file mode 100644
+index 000000000..a84f477b0
+--- /dev/null
++++ b/Devkit/gpui/windows_shell/src/registry.rs
+@@ -0,0 +1,150 @@
++use std::{sync::Arc, thread::Builder};
++use windows::{
++    Win32::{
++        Foundation::{HANDLE, WAIT_EVENT, WAIT_OBJECT_0},
++        System::{
++            Registry::{
++                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY,
++                REG_NOTIFY_CHANGE_LAST_SET, RegNotifyChangeKeyValue, RegOpenKeyExW,
++            },
++            Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
++        },
++    },
++    core::{HSTRING, Owned, Result},
++};
++
++struct Key {
++    key: Owned<HKEY>,
++    changes: Owned<HANDLE>,
++}
++
++unsafe impl Send for Key {}
++
++struct Stop(Owned<HANDLE>);
++
++unsafe impl Send for Stop {}
++unsafe impl Sync for Stop {}
++
++pub struct RegistryWatch(Arc<Stop>);
++
++impl RegistryWatch {
++    pub fn new(path: &str, changed: impl FnMut() + Send + 'static) -> Result<Self> {
++        Self::follow(HKEY_CURRENT_USER, path, changed)
++    }
++
++    pub fn of_machine(path: &str, changed: impl FnMut() + Send + 'static) -> Result<Self> {
++        Self::follow(HKEY_LOCAL_MACHINE, path, changed)
++    }
++
++    fn follow(
++        root: HKEY,
++        path: &str,
++        mut changed: impl FnMut() + Send + 'static,
++    ) -> Result<Self> {
++        let mut key = HKEY::default();
++        let (watched, stop) = unsafe {
++            RegOpenKeyExW(
++                root,
++                &HSTRING::from(path),
++                None,
++                KEY_NOTIFY,
++                &mut key,
++            )
++            .ok()?;
++            let key = Owned::new(key);
++            let changes = Owned::new(CreateEventW(None, false, false, None)?);
++            let stop = Owned::new(CreateEventW(None, true, false, None)?);
++            (Key { key, changes }, Arc::new(Stop(stop)))
++        };
++        let stopped = stop.clone();
++        let watch = move || {
++            let watched = watched;
++            let armed = || unsafe {
++                RegNotifyChangeKeyValue(
++                    *watched.key,
++                    true,
++                    REG_NOTIFY_CHANGE_LAST_SET,
++                    Some(*watched.changes),
++                    true,
++                )
++            };
++            while armed().is_ok() {
++                changed();
++                let events = [*stopped.0, *watched.changes];
++                if unsafe { WaitForMultipleObjects(&events, false, INFINITE) }
++                    != WAIT_EVENT(WAIT_OBJECT_0.0 + 1)
++                {
++                    break;
++                }
++            }
++        };
++        Builder::new().name("loom-registry".into()).spawn(watch)?;
++        Ok(Self(stop))
++    }
++}
++
++impl Drop for RegistryWatch {
++    fn drop(&mut self) {
++        let _ = unsafe { SetEvent(*self.0.0) };
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{
++        process,
++        sync::mpsc::{self, Receiver},
++        time::Duration,
++    };
++    use windows::{
++        Win32::System::Registry::{REG_SZ, RegDeleteTreeW, RegSetKeyValueW},
++        core::w,
++    };
++
++    const LONG: Duration = Duration::from_secs(10);
++    const SHORT: Duration = Duration::from_millis(300);
++
++    fn write(path: &str, value: &str) {
++        let units: Vec<u16> = value.encode_utf16().chain([0]).collect();
++        let size = (units.len() * 2) as u32;
++        let written = unsafe {
++            RegSetKeyValueW(
++                HKEY_CURRENT_USER,
++                &HSTRING::from(path),
++                w!("Value"),
++                REG_SZ.0,
++                Some(units.as_ptr().cast()),
++                size,
++            )
++        };
++        assert!(written.is_ok());
++    }
++
++    fn watch(path: &str) -> (Result<RegistryWatch>, Receiver<()>) {
++        let (send, notices) = mpsc::channel();
++        (RegistryWatch::new(path, move || _ = send.send(())), notices)
++    }
++
++    #[test]
++    fn a_key_and_the_keys_inside_are_followed_until_the_watch_ends() {
++        let path = format!(r"Software\LoomRegistryWatch-{}", process::id());
++        write(&path, "first");
++        let (watching, notices) = watch(&path);
++        assert!(watching.is_ok() && notices.recv_timeout(LONG).is_ok());
++        for (place, value) in [(path.clone(), "second"), (format!(r"{path}\Inside"), "third")] {
++            write(&place, value);
++            assert!(notices.recv_timeout(LONG).is_ok());
++        }
++        while notices.recv_timeout(SHORT).is_ok() {}
++        drop(watching);
++        write(&path, "fourth");
++        assert!(notices.recv_timeout(LONG).is_err());
++        let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&path)) };
++    }
++
++    #[test]
++    fn a_missing_key_is_not_followed() {
++        assert!(watch(r"Software\LoomRegistryWatch-missing").0.is_err());
++    }
++}
+diff --git a/Devkit/gpui/windows_shell/src/resources.rs b/Devkit/gpui/windows_shell/src/resources.rs
+index 39dc77275..70eff59f5 100644
+--- a/Devkit/gpui/windows_shell/src/resources.rs
++++ b/Devkit/gpui/windows_shell/src/resources.rs
+@@ -3,7 +3,7 @@ use std::{
+     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+     ptr::{null_mut, with_exposed_provenance_mut},
+     sync::{Arc, OnceLock},
+-    thread::{Builder, JoinHandle},
++    thread::Builder,
+ };
+ use windows::{
+     Win32::{
+@@ -1

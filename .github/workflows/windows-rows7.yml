@@ -1,0 +1,45 @@
+name: Windows host tests
+on:
+  push:
+    branches: [codex/qa28-windows-rows-7]
+permissions:
+  contents: read
+env:
+  BASE: 562562a56b880ad4e02393888d39569132910ba3
+  APP: b6694cb06f06eed8be34055cb7fbe9d9aa90f7b2
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  swift:
+    name: swift (${{ matrix.rows }})
+    runs-on: windows-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        rows: [seven-a]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - name: Loom with the change
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          cat ../check/${{ matrix.rows }}*.patch | tr -d '\r' > ../change.patch
+          git apply --index ../change.patch
+          python3 ../check/host_tests_only.py Devkit/desktop/Package.swift
+      - name: Rust tests
+        run: |
+          cd loom/Devkit/gpui
+          cargo test --locked -p loom_win32_shell --lib -- awake proxy registry session raw_input time_zone
+          cargo test --locked --lib --features capture -- desktop::awake desktop::session desktop::proxy desktop::location desktop::capabilities desktop::resources desktop::network desktop::idle desktop::power desktop::workspace desktop::shortcuts desktop::layouts desktop::time_zone
