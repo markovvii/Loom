@@ -1,0 +1,2423 @@
+diff --git a/Devkit/desktop/README.md b/Devkit/desktop/README.md
+index 05ec1dd7f..73b500a6e 100644
+--- a/Devkit/desktop/README.md
++++ b/Devkit/desktop/README.md
+@@ -672,7 +672,7 @@ LoomDesktop installs the system media transport controls as `Platform.current.me
+ 
+ ## Idle time
+ 
+-LoomDesktop answers `Platform.current.input.idleTime` on Linux and Windows. On Linux the Rust host reads idle time from Mutter's `IdleMonitor`, then from the Wayland `ext-idle-notify-v1` protocol on KDE, Sway, Hyprland and other compositors, and finally from the X11 screen saver extension. On Windows it reads `GetLastInputInfo`. `LinuxIdleTime` and `WindowsIdleTime` turn the readings into seconds. A Wayland session never uses the X11 reading. Without an answer from the system, the time since the last key, click, scroll or pointer move in the window is used.
++LoomDesktop answers `Platform.current.input.idleTime` on Linux and Windows. On Linux the Rust host reads idle time from Mutter's `IdleMonitor`, then from the Wayland `ext-idle-notify-v1` protocol on KDE, Sway, Hyprland and other compositors, and finally from the X11 screen saver extension. On Windows it reads `GetLastInputInfo`. A Wayland session never uses the X11 reading. Without an answer from the system, the time since the last key, click, scroll or pointer move in the window is used.
+ 
+ `LOOM_IDLE_SMOKE` turns on the native test on Windows. It moves the pointer.
+ 
+@@ -686,7 +686,7 @@ On both systems the state includes the local address the system would use for th
+ 
+ ## Windows proxy
+ 
+-`Platform.current.systemProxy` is `WindowsSystemProxy.system` of PlatformServices. It reads the proxy settings of the user, including automatic detection and a configuration script. For an address it answers with a direct connection, a SOCKS5 proxy, or that the proxy can't be used, for example because it is an HTTP proxy. A script has to name a SOCKS5 proxy `SOCKS host:port`: WinHTTP skips `SOCKS5 host:port` without an error, so `SOCKS5 host:port; DIRECT` is answered with a direct connection. A script can take seconds, so ask with a completion handler. LoomDesktop doesn't use the answer itself.
++`Platform.current.systemProxy` is the `WindowsSystemProxy` of PlatformServices, and the Rust host answers its questions to Windows. It reads the proxy settings of the user, including automatic detection and a configuration script. For an address it answers with a direct connection, a SOCKS5 proxy, or that the proxy can't be used, for example because it is an HTTP proxy. A script has to name a SOCKS5 proxy `SOCKS host:port`: WinHTTP skips `SOCKS5 host:port` without an error, so `SOCKS5 host:port; DIRECT` is answered with a direct connection. A script can take seconds, so ask with a completion handler. LoomDesktop doesn't use the answer itself.
+ 
+ ## Windows appearance
+ 
+diff --git a/Devkit/desktop/Sources/CLoomHost/include/loom_host.h b/Devkit/desktop/Sources/CLoomHost/include/loom_host.h
+index a78e25590..6813bc867 100644
+--- a/Devkit/desktop/Sources/CLoomHost/include/loom_host.h
++++ b/Devkit/desktop/Sources/CLoomHost/include/loom_host.h
+@@ -550,6 +550,12 @@ typedef struct { const float *_Nonnull data; size_t length; } LoomAudioSamples;
+ bool loom_assistive_screen_reader(void);
+ bool loom_assistive_observe(void (*_Nonnull changed)(void));
+ void loom_assistive_stop(void);
++void loom_power_observe(uint64_t id, void (*_Nonnull changed)(uint64_t id, bool present, double percentage));
++void loom_power_stop(uint64_t id);
++void loom_session_observe(uint64_t id, void (*_Nonnull event)(uint32_t signal, uint64_t id, int32_t on, uint64_t delay));
++void loom_session_stop(uint64_t id);
++void loom_session_allow_sleep(uint64_t delay);
++bool loom_display_awake(bool holds);
+ typedef struct { uint8_t bytes[16]; } LoomLocalAddress;
+ LoomLocalAddress loom_local_address(void);
+ void loom_window_icon_push(uint32_t width, uint32_t height, LoomImageBytes rgba);
+@@ -588,11 +594,8 @@ static inline uint32_t loom_start_sound(const uint8_t *_Nonnull data, size_t len
+ }
+ void loom_sound_volume(uint32_t id, float volume);
+ void loom_sound_stop(uint32_t id);
+-bool loom_shortcuts_start(uint32_t id, void (*_Nonnull key)(uint32_t id, uint32_t key, uint32_t scan_code, uint32_t flags),
+-                          void (*_Nonnull button)(uint32_t id, uint32_t message, uint32_t data));
++bool loom_shortcuts_observe(uint32_t id, void (*_Nonnull heard)(uint32_t id, uint32_t kind, uint32_t code, uint32_t flags));
+ void loom_shortcuts_stop(uint32_t id);
+-uint32_t loom_shortcuts_scan_code(uint32_t key);
+-bool loom_shortcuts_key_down(uint32_t key);
+ #ifndef _WIN32
+ int32_t loom_microphone_open(uint32_t id, int32_t number, void (*_Nonnull changed)(uint32_t id));
+ ptrdiff_t loom_microphone_read(uint32_t id, LoomMaskBuffer samples);
+@@ -662,11 +665,10 @@ typedef struct {
+     int64_t position, end, minimum_seek, maximum_seek;
+     bool next, previous;
+ } LoomTransport;
+-typedef struct { uint32_t connectivity, cost; bool known; } LoomNetwork;
++typedef struct { bool connected, metered; } LoomNetwork;
+ typedef struct {
+     uint32_t failure;
+-    double latitude, longitude, accuracy, altitude, altitude_accuracy, heading, speed;
+-    int64_t time;
++    double latitude, longitude, accuracy, altitude, altitude_accuracy, heading, speed, time;
+ } LoomPlace;
+ typedef struct { uint32_t accent; bool dark, animations, transparency, known; } LoomAppearance;
+ typedef struct { uint64_t written, size; uint32_t attributes; bool known; } LoomFileState;
+@@ -690,9 +692,6 @@ void loom_notify_icon_remove(uint32_t id);
+ bool loom_taskbar_badge(uint32_t count, const char *_Nonnull description);
+ void loom_taskbar_flash(uint32_t times);
+ void loom_window_observe(void (*_Nonnull changed)(uint64_t window, bool active, bool visible, bool minimized), void (*_Nonnull ending)(void));
+-void loom_workspace_observe(void (*_Nonnull sleeping)(bool sleeping));
+-void loom_session_observe(uint32_t id, void (*_Nonnull event)(uint32_t id, uint32_t kind, uint32_t value));
+-void loom_session_stop(void);
+ bool loom_workspace_reveal(const char *_Nonnull folder, const char *_Nonnull paths);
+ bool loom_workspace_open(const char *_Nonnull path);
+ bool loom_workspace_visit(const char *_Nonnull link, const char *_Nonnull program);
+@@ -706,11 +705,9 @@ bool loom_shell_picture_read(LoomClipboardBuffer bytes);
+ static inline bool loom_copy_picture(uint8_t *_Nonnull data, size_t length) {
+     return loom_shell_picture_read((LoomClipboardBuffer){data, length});
+ }
+-void loom_input_observe(void (*_Nonnull received)(void));
+-int64_t loom_idle_last_input(void);
+-uint64_t loom_idle_ticks(void);
++double loom_idle_time(void);
+ void loom_keyboard_observe(void (*_Nonnull changed)(void));
+-void loom_keyboard_layouts(void (*_Nonnull found)(uint64_t handle, const char *_Nonnull language, bool active));
++void loom_keyboard_languages(void (*_Nonnull found)(const char *_Nonnull language, bool selected));
+ void loom_displays_reset(void);
+ void loom_displays_place(int32_t left, int32_t top, float scale, LoomWindowPlace frame, LoomWindowPlace work);
+ void loom_displays_observe(void (*_Nonnull changed)(void));
+@@ -729,15 +726,14 @@ static inline bool loom_show_transport(LoomTransport state, uint32_t changes, co
+ void loom_transport_clear(void);
+ LoomNetwork loom_network_state(void);
+ void loom_network_observe(void (*_Nonnull changed)(void));
+-void loom_power_observe(void (*_Nonnull changed)(void));
+-void loom_power_stop(void);
+-bool loom_memory_low(void);
+-void loom_memory_observe(void (*_Nonnull low)(void));
++void loom_proxy_settings(uint32_t id, void (*_Nonnull found)(uint32_t id, bool detects, const char *_Nonnull script, const char *_Nonnull proxy, const char *_Nonnull bypass));
++void loom_proxy_automatic(uint32_t id, const char *_Nonnull url, bool detects, const char *_Nonnull script, void (*_Nonnull found)(uint32_t id, const char *_Nonnull proxy));
++void loom_proxy_observe(void (*_Nullable changed)(void));
++void loom_memory_observe(void (*_Nonnull changed)(uint32_t level));
+ void loom_memory_stop(void);
+ int32_t loom_capability_access(const char *_Nonnull name);
+ void loom_capability_request(uint32_t id, const char *_Nonnull name, void (*_Nonnull reply)(uint32_t id, int32_t status));
+-void loom_location_access(uint32_t id, void (*_Nonnull reply)(uint32_t id, int32_t status));
+-void loom_location_find(uint32_t id, uint32_t meters, int64_t age, int64_t timeout, void (*_Nonnull reply)(uint32_t id, LoomPlace place));
++void loom_location_find(uint32_t id, uint32_t meters, void (*_Nonnull reply)(uint32_t id, LoomPlace place));
+ void loom_location_cancel(uint32_t id);
+ int64_t loom_process_start(uint32_t process, void (*_Nonnull found)(const char *_Nonnull name));
+ void loom_process_app(uint32_t process, void (*_Nonnull found)(const char *_Nonnull app));
+@@ -758,6 +754,7 @@ bool loom_protection_take(LoomClipboardBuffer bytes);
+ LoomAppearance loom_appearance_state(void);
+ void loom_appearance_observe(void (*_Nonnull changed)(void));
+ void loom_time_zone(void (*_Nonnull found)(const char *_Nonnull name));
++void loom_region_observe(void (*_Nonnull changed)(void));
+ bool loom_file_preview_observe(void (*_Nonnull changed)(bool visible));
+ void loom_file_preview_stop(void);
+ void loom_file_preview_show(uint32_t id, uint64_t owner, const char *_Nonnull path, const char *_Nonnull title,
+@@ -1090,13 +1087,7 @@ typedef struct {
+ bool loom_monitors_observe(void (*_Nonnull changed)(void));
+ LoomArea loom_monitors_front(void);
+ void loom_monitors_list(void (*_Nonnull monitor)(const char *_Nonnull name, LoomMonitor monitor));
+-void loom_input_observe(void (*_Nonnull received)(void));
+ double loom_idle_time(bool wayland);
+-void loom_power_observe(uint64_t id, void (*_Nonnull changed)(uint64_t id, bool present, double percentage));
+-void loom_power_stop(uint64_t id);
+-void loom_session_observe(uint64_t id, void (*_Nonnull event)(uint32_t signal, uint64_t id, int32_t on, uint64_t delay));
+-void loom_session_stop(uint64_t id);
+-void loom_session_allow_sleep(uint64_t delay);
+ typedef struct {
+     const char *_Nonnull executable;
+     const char *_Nonnull home;
+diff --git a/Devkit/desktop/Sources/LinuxPortal/HostPowerBus.swift b/Devkit/desktop/Sources/HostInput/HostPowerBus.swift
+similarity index 73%
+rename from Devkit/desktop/Sources/LinuxPortal/HostPowerBus.swift
+rename to Devkit/desktop/Sources/HostInput/HostPowerBus.swift
+index b2b87b331..c6f2d67d6 100644
+--- a/Devkit/desktop/Sources/LinuxPortal/HostPowerBus.swift
++++ b/Devkit/desktop/Sources/HostInput/HostPowerBus.swift
+@@ -1,17 +1,18 @@
++#if LOOM_PLATFORM_SERVICES
+ import CLoomHost
+ import Foundation
+-import HostInput
+ import PlatformServices
+ 
+-final class HostPowerBus: PlatformPower {
+-    static let shared = HostPowerBus()
++public final class HostPowerBus: PlatformPower {
++    public static let shared = HostPowerBus()
++    package static var wake: () -> Void = { loom_host_signal() }
+     private let lock = NSLock()
+     private var lastID: UInt64 = 0
+     private let readings = HostEventObservers<(id: UInt64, battery: PlatformBattery)>()
+ 
+     private init() {}
+ 
+-    func observeBattery(on queue: DispatchQueue, _ handler: @escaping (PlatformBattery) -> Void) -> PlatformObservation {
++    public func observeBattery(on queue: DispatchQueue, _ handler: @escaping (PlatformBattery) -> Void) -> PlatformObservation {
+         let watch = PlatformWatch(queue: queue, handler: PlatformBattery.ignoringRisesOfOnePercent(handler))
+         let id = lock.withLock {
+             lastID &+= 1
+@@ -27,8 +28,9 @@ final class HostPowerBus: PlatformPower {
+         loom_power_observe(id) { id, present, percentage in
+             guard let battery = present ? PlatformBattery(percent: percentage) : .absent else { return }
+             HostPowerBus.shared.readings.notify((id, battery))
+-            HostMainQueue.wake()
++            HostPowerBus.wake()
+         }
+         return watch
+     }
+ }
++#endif
+diff --git a/Devkit/desktop/Sources/LinuxPortal/HostSessionBus.swift b/Devkit/desktop/Sources/HostInput/HostSessionBus.swift
+similarity index 65%
+rename from Devkit/desktop/Sources/LinuxPortal/HostSessionBus.swift
+rename to Devkit/desktop/Sources/HostInput/HostSessionBus.swift
+index 5d15b8163..839c244f1 100644
+--- a/Devkit/desktop/Sources/LinuxPortal/HostSessionBus.swift
++++ b/Devkit/desktop/Sources/HostInput/HostSessionBus.swift
+@@ -1,18 +1,17 @@
++#if LOOM_PLATFORM_SERVICES
+ import CLoomHost
+ import Foundation
+-import HostInput
+-import PlatformLinux
+ import PlatformServices
+ 
+-public final class HostSessionBus: DesktopSessionBus {
++public final class HostSessionBus {
+     public static let shared = HostSessionBus()
+     private let lock = NSLock()
+-    private var lastID: UInt64 = 0
+-    private let watchers = HostEventObservers<(id: UInt64, signal: DesktopSessionSignal, handled: () -> Void)>()
++    package private(set) var lastID: UInt64 = 0
++    private let watchers = HostEventObservers<(id: UInt64, signal: DesktopSessionChange, handled: () -> Void)>()
+ 
+     private init() {}
+ 
+-    public func observe(_ handler: @escaping (DesktopSessionSignal, @escaping () -> Void) -> Void) -> PlatformObservation {
++    public func observe(_ handler: @escaping (DesktopSessionChange, @escaping () -> Void) -> Void) -> PlatformObservation {
+         let id = lock.withLock {
+             lastID &+= 1
+             return lastID
+@@ -27,9 +26,10 @@ public final class HostSessionBus: DesktopSessionBus {
+         }
+     }
+ 
+-    private func receive(_ signal: UInt32, id: UInt64, on: Bool, delay: UInt64) {
+-        let signals: [DesktopSessionSignal] = [.sleeping(on), .screenSaver(on), .active(on), .locked(on), .displaysAsleep(on), .loginServiceLost, .screenSaverServiceLost, .displayServiceLost]
++    package func receive(_ signal: UInt32, id: UInt64, on: Bool, delay: UInt64) {
++        let signals: [DesktopSessionChange] = [.sleeping(on), .screenSaver(on), .active(on), .locked(on), .displaysAsleep(on), .loginServiceLost, .screenSaverServiceLost, .displayServiceLost, .notificationLost]
+         guard signals.indices.contains(Int(signal)) else { return }
+         watchers.notify((id, signals[Int(signal)], { loom_session_allow_sleep(delay) }))
+     }
+ }
++#endif
+diff --git a/Devkit/desktop/Sources/HostInput/HostShortcuts.swift b/Devkit/desktop/Sources/HostInput/HostShortcuts.swift
+index 7468f7019..7f463a8e3 100644
+--- a/Devkit/desktop/Sources/HostInput/HostShortcuts.swift
++++ b/Devkit/desktop/Sources/HostInput/HostShortcuts.swift
+@@ -1,25 +1,34 @@
+ #if os(Linux) || os(Windows)
+ import CLoomHost
++import Dispatch
+ import PlatformServices
+-import PlatformWindows
+ 
+-package final class HostShortcuts: WindowsHookHost {
+-    private static let receivers = HostReplies<WindowsHookEvent>()
++package final class HostShortcuts: DesktopShortcutMonitor {
++    private static let receivers = HostReplies<PlatformShortcutEvent>()
+ 
+     package init() {}
+ 
+-    package func installHooks(_ receive: @escaping (WindowsHookEvent) -> Void) -> PlatformObservation? {
+-        let id = Self.receivers.add(receive)
+-        let input = PlatformBlockObservation {
++    package func monitorShortcuts(_ handler: @escaping (PlatformShortcutEvent) -> Void) -> PlatformObservation? {
++        let id = Self.receivers.add(handler)
++        let observation = PlatformBlockObservation {
+             Self.receivers.remove(id)
+             loom_shortcuts_stop(id)
+         }
+-        let started = loom_shortcuts_start(id, { HostShortcuts.receivers.send($0, .keyboard(virtualKey: $1, scanCode: $2, flags: $3)) },
+-                                           { HostShortcuts.receivers.send($0, .mouse(message: $1, data: $2)) })
+-        return started ? input : nil
++        return loom_shortcuts_observe(id) { id, kind, code, flags in
++            DispatchQueue.main.async { HostShortcuts.receivers.send(id, HostShortcuts.event(kind, code, flags)) }
++            loom_host_signal()
++        } ? observation : nil
+     }
+ 
+-    package func scanCode(forVirtualKey virtualKey: UInt32) -> UInt32 { loom_shortcuts_scan_code(virtualKey) }
+-    package func isKeyDown(_ virtualKey: UInt32) -> Bool { loom_shortcuts_key_down(virtualKey) }
++    private static func event(_ kind: UInt32, _ code: UInt32, _ flags: UInt32) -> PlatformShortcutEvent {
++        switch kind {
++        case 1, 2: return .keyDown(UInt16(code), isRepeat: kind == 2)
++        case 3: return .keyUp(UInt16(code))
++        case 4: return .mouseDown(Int(code))
++        case 5: return .mouseUp(Int(code))
++        case 6, 7: return .modifierChanged(keyCode: UInt16(code), flags: UInt(flags), isPressed: kind == 6)
++        default: return .interrupted
++        }
++    }
+ }
+ #endif
+diff --git a/Devkit/desktop/Sources/LinuxPortal/LinuxPlatform.swift b/Devkit/desktop/Sources/LinuxPortal/LinuxPlatform.swift
+index 598d63e8d..bc04cb5a7 100644
+--- a/Devkit/desktop/Sources/LinuxPortal/LinuxPlatform.swift
++++ b/Devkit/desktop/Sources/LinuxPortal/LinuxPlatform.swift
+@@ -5,6 +5,8 @@ import PlatformLinux
+ import PlatformServices
+ import PlatformWindows
+ 
++extension HostSessionBus: DesktopSessionBus {}
++
+ public final class LinuxPlatform: HostServices {
+     public static var filmEncoders: PlatformMovieEncoders?
+     public let base: PlatformServicing
+@@ -135,7 +137,7 @@ public final class LinuxPlatform: HostServices {
+ 
+     static func globalShortcuts(environment: [String: String] = ProcessInfo.processInfo.environment) -> DesktopShortcutMonitor? {
+         guard !isWaylandSession(environment), environment["DISPLAY"]?.isEmpty == false else { return nil }
+-        return WindowsGlobalShortcuts(host: HostShortcuts(), onMain: HostMainQueue.async)
++        return HostShortcuts()
+     }
+ 
+     private func reconfigureSearch(_ endpoint: (busName: String, objectPath: String)?) -> Bool {
+diff --git a/Devkit/desktop/Sources/LoomDesktop/HostProgram.swift b/Devkit/desktop/Sources/LoomDesktop/HostProgram.swift
+index 049025f82..64edf1930 100644
+--- a/Devkit/desktop/Sources/LoomDesktop/HostProgram.swift
++++ b/Devkit/desktop/Sources/LoomDesktop/HostProgram.swift
+@@ -82,6 +82,7 @@ public final class LoomHostProgram {
+         self.size = options.size ?? size
+         #if os(Windows)
+         SystemTimeZone.use()
++        SystemTimeZone.follow()
+         #endif
+         Log.verbose = options.verbose
+         GlassSetting.requested = options.glass
+diff --git a/Devkit/desktop/Sources/LoomDesktop/SystemTimeZone.swift b/Devkit/desktop/Sources/LoomDesktop/SystemTimeZone.swift
+index b55cbb35e..cd77ef861 100644
+--- a/Devkit/desktop/Sources/LoomDesktop/SystemTimeZone.swift
++++ b/Devkit/desktop/Sources/LoomDesktop/SystemTimeZone.swift
+@@ -2,17 +2,39 @@
+ import CLoomHost
+ import Foundation
+ import LoomRenderer
++#if LOOM_PLATFORM_SERVICES
++import PlatformServices
++#endif
+ import ucrt
+ 
+ enum SystemTimeZone {
+     static func use() {
+         guard ProcessInfo.processInfo.environment["TZ"] == nil else { return }
+         loom_time_zone { name in
++            #if LOOM_PLATFORM_SERVICES
++            let name = FoundationTimeZone.usableIdentifier(String(cString: name))
++            #endif
+             guard _putenv_s("TZ", name) == 0 else { return }
+             NSTimeZone.resetSystemTimeZone()
+-            _ = TimeZone.current
++            NSTimeZone.default = .current
+             _ = _putenv_s("TZ", "")
+         }
+     }
++
++    static func follow() {
++        loom_region_observe {
++            DispatchQueue.main.async { SystemTimeZone.refresh() }
++            loom_host_signal()
++        }
++    }
++
++    private static func refresh() {
++        let previous = TimeZone.current.identifier
++        use()
++        if TimeZone.current.identifier != previous { NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil) }
++        #if LOOM_PLATFORM_SERVICES
++        SystemLanguage.refresh()
++        #endif
++    }
+ }
+ #endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostApplication.swift b/Devkit/desktop/Sources/WindowsClipboard/HostApplication.swift
+index e77dc7d68..1bad7c2ed 100644
+--- a/Devkit/desktop/Sources/WindowsClipboard/HostApplication.swift
++++ b/Devkit/desktop/Sources/WindowsClipboard/HostApplication.swift
+@@ -31,6 +31,22 @@ struct HostWindowControl {
+     var icon: (PlatformApplicationIcon?) -> Void = HostWindowIcon.show
+ }
+ 
++final class HostAwake: WindowsPowerRequest {
++    func set(_ kind: WindowsPowerRequestKind) -> Bool {
++        #if os(Windows)
++        return kind == .system || loom_display_awake(true)
++        #else
++        return false
++        #endif
++    }
++    func clear(_ kind: WindowsPowerRequestKind) {
++        #if os(Windows)
++        if kind == .display { _ = loom_display_awake(false) }
++        #endif
++    }
++    func close() {}
++}
++
+ final class WindowsHostApplication: WindowsApplicationHost, DesktopWindowWatchHost {
+     fileprivate static var changed: ((UInt64, Bool, Bool, Bool) -> Void)?
+     fileprivate static var ending: (() -> Void)?
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostCapabilities.swift b/Devkit/desktop/Sources/WindowsClipboard/HostCapabilities.swift
+index 30333e896..791b79f96 100644
+--- a/Devkit/desktop/Sources/WindowsClipboard/HostCapabilities.swift
++++ b/Devkit/desktop/Sources/WindowsClipboard/HostCapabilities.swift
+@@ -41,35 +41,32 @@ final class HostCapture: WindowsCaptureHost, WindowsCameraHost {
+     }
+ }
+ 
+-final class HostLocation: WindowsLocationHost {
+-    private static let accesses = HostReplies<Int32>()
+-    private static let places = HostReplies<WindowsLocationReply>()
++final class HostLocation: PlatformLocation {
++    private static let places = HostReplies<LoomPlace>()
+ 
+-    func requestAccess(reply: @escaping (Int32) -> Void) {
+-        loom_location_access(Self.accesses.add(reply)) { HostLocation.accesses.answer($0, $1) }
+-    }
+-
+-    func capabilityAccess() -> Int32? { Capability.access("location") }
+-
+-    func requestReading(_ query: WindowsLocationQuery, reply: @escaping (WindowsLocationReply) -> Void) -> PlatformObservation {
+-        let id = Self.places.add(reply)
+-        loom_location_find(id, query.desiredAccuracyInMeters, Self.ticks(query.maximumAge), Self.ticks(query.timeout)) {
+-            HostLocation.places.answer($0, HostLocation.reply($1))
++    func requestFix(accuracy: PlatformLocationAccuracy, completion: @escaping (Result<PlatformLocationFix, PlatformLocationError>) -> Void) -> PlatformObservation {
++        let pending = PendingLocationRequest(onMain: WindowsPlatform.onMain, completion: completion)
++        let id = Self.places.add { [weak pending] in pending?.finish(Self.result($0)) }
++        WindowsPlatform.onMain { [weak pending] in
++            guard pending?.isActive == true else { return }
++            loom_location_find(id, accuracy == .street ? 100 : 3_000) { HostLocation.places.answer($0, $1) }
+         }
+         return PlatformBlockObservation {
++            pending.cancel()
+             Self.places.remove(id)
+             loom_location_cancel(id)
+         }
+     }
+ 
+-    private static func ticks(_ seconds: TimeInterval) -> Int64 { Int64(seconds * WindowsLocationReading.ticksPerSecond) }
+-
+-    static func reply(_ place: LoomPlace) -> WindowsLocationReply {
+-        guard place.failure == 0 else { return .failed(code: place.failure) }
+-        func known(_ value: Double) -> Double? { value.isNaN ? nil : value }
+-        return .reading(WindowsLocationReading(latitude: place.latitude, longitude: place.longitude, accuracy: place.accuracy,
+-                                               altitude: known(place.altitude), altitudeAccuracy: known(place.altitude_accuracy),
+-                                               heading: known(place.heading), speed: known(place.speed), universalTime: place.time))
++    static func result(_ place: LoomPlace) -> Result<PlatformLocationFix, PlatformLocationError> {
++        switch place.failure {
++        case 0: return PlatformLocationFix(latitude: place.latitude, longitude: place.longitude, accuracy: place.accuracy, altitude: place.altitude,
++                                           altitudeAccuracy: place.altitude_accuracy, course: place.heading, speed: place.speed,
++                                           date: Date(timeIntervalSince1970: place.time)).map(Result.success) ?? .failure(.unavailable)
++        case 1: return .failure(.denied)
++        case 3: return .failure(.restricted)
++        default: return .failure(.unavailable)
++        }
+     }
+ }
+ #endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostKeyboard.swift b/Devkit/desktop/Sources/WindowsClipboard/HostKeyboard.swift
+index 68864364b..ab5452c06 100644
+--- a/Devkit/desktop/Sources/WindowsClipboard/HostKeyboard.swift
++++ b/Devkit/desktop/Sources/WindowsClipboard/HostKeyboard.swift
+@@ -1,25 +1,26 @@
+ #if os(Windows) && LOOM_PLATFORM_SERVICES
+ import CLoomHost
+-import PlatformWindows
++import Foundation
+ 
+ enum HostKeyboard {
+-    private static let languages = WindowsKeyboardLanguages()
+-    private static var installed: [WindowsKeyboardLanguages.Layout] = []
+-    private static var active: WindowsKeyboardLanguages.Layout?
++    static let selectionDidChange = Notification.Name("WindowsClipboard.keyboardSelectionDidChange")
++    private static let lock = NSLock()
++    private static var found: (all: [String], selected: String?) = ([], nil)
+ 
+-    static func connect() -> WindowsKeyboardLanguages {
+-        loom_keyboard_observe { WindowsPlatform.onMain(HostKeyboard.refresh) }
+-        refresh()
++    static func connect() -> () -> (all: [String], selected: String?)? {
++        loom_keyboard_observe { WindowsPlatform.onMain { NotificationCenter.default.post(name: HostKeyboard.selectionDidChange, object: nil) } }
+         return languages
+     }
+ 
+-    private static func refresh() {
+-        installed = []
+-        loom_keyboard_layouts { handle, language, isActive in
+-            let layout = WindowsKeyboardLanguages.Layout(handle: handle, languageTag: String(cString: language))
+-            if isActive { HostKeyboard.active = layout } else { HostKeyboard.installed.append(layout) }
++    private static func languages() -> (all: [String], selected: String?)? {
++        lock.withLock {
++            found = ([], nil)
++            loom_keyboard_languages { language, isSelected in
++                HostKeyboard.found.all.append(String(cString: language))
++                if isSelected { HostKeyboard.found.selected = HostKeyboard.found.all.last }
++            }
++            return found
+         }
+-        languages.refresh(installed: installed, active: active)
+     }
+ }
+ #endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostMemory.swift b/Devkit/desktop/Sources/WindowsClipboard/HostMemory.swift
+new file mode 100644
+index 000000000..f98ab1db5
+--- /dev/null
++++ b/Devkit/desktop/Sources/WindowsClipboard/HostMemory.swift
+@@ -0,0 +1,21 @@
++#if os(Windows) && LOOM_PLATFORM_SERVICES
++import CLoomHost
++import Foundation
++import HostInput
++import PlatformServices
++
++final class HostMemory: PlatformMemoryPressure {
++    static let levels: HostEventObservers<PlatformMemoryPressureLevel?> = HostEventObservers(start: {
++        loom_memory_observe { level in
++            HostMemory.levels.notify(level == 0 ? nil : level == 1 ? .warning : .critical)
++            loom_host_signal()
++        }
++    }, stop: { loom_memory_stop() })
++
++    func observe(on queue: DispatchQueue, _ handler: @escaping (PlatformMemoryPressureLevel) -> Void) -> PlatformObservation {
++        let shortages = PlatformMemoryShortages(queue: queue, handler: handler)
++        shortages.follow(Self.levels.add { [weak shortages] in shortages?.report($0) })
++        return shortages
++    }
++}
++#endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostNetwork.swift b/Devkit/desktop/Sources/WindowsClipboard/HostNetwork.swift
+index 8534071ba..292895b69 100644
+--- a/Devkit/desktop/Sources/WindowsClipboard/HostNetwork.swift
++++ b/Devkit/desktop/Sources/WindowsClipboard/HostNetwork.swift
+@@ -3,28 +3,29 @@ import CLoomHost
+ import Foundation
+ import HostInput
+ import PlatformServices
+-import PlatformWindows
+ 
+-final class HostNetwork: WindowsNetworkSource {
++final class HostNetwork: PortableNetwork {
+     private static let observers = HostObservers()
++    private let address: () -> Data?
+ 
+-    func currentNetworkState() -> WindowsNetworkState? {
+-        defer { loom_host_signal() }
+-        let network = loom_network_state()
+-        guard network.known else { return nil }
+-        return WindowsNetworkState(connectivity: WindowsConnectivity(rawValue: network.connectivity), cost: WindowsConnectionCost(rawValue: network.cost))
+-    }
++    init(address: @escaping () -> Data?) { self.address = address }
+ 
+-    func observeNetworkChanges(_ handler: @escaping () -> Void) -> PlatformObservation {
+-        let observation = Self.observers.add(handler)
++    override func observePath(on queue: DispatchQueue, _ handler: @escaping (PlatformNetworkPath) -> Void) -> PlatformObservation {
++        let watch = PlatformWatch(queue: queue, handler: handler)
++        let refresh: () -> Void = { [weak watch, address] in
++            watch?.refresh { reply in
++                let network = loom_network_state()
++                reply(PlatformNetworkPath(isConnected: network.connected, isMetered: network.metered, address: address()))
++            }
++            loom_host_signal()
++        }
++        watch.follow(Self.observers.add(refresh))
+         loom_network_observe { HostNetwork.changed() }
++        queue.async(execute: refresh)
+         loom_host_signal()
+-        return observation
++        return watch
+     }
+ 
+-    static func changed() {
+-        observers.notify()
+-        loom_host_signal()
+-    }
++    static func changed() { observers.notify() }
+ }
+ #endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostProxy.swift b/Devkit/desktop/Sources/WindowsClipboard/HostProxy.swift
+new file mode 100644
+index 000000000..7a1bc7256
+--- /dev/null
++++ b/Devkit/desktop/Sources/WindowsClipboard/HostProxy.swift
+@@ -0,0 +1,36 @@
++#if os(Windows) && LOOM_PLATFORM_SERVICES
++import CLoomHost
++import HostInput
++import PlatformServices
++import PlatformWindows
++
++final class HostProxy: WindowsSystemProxyHost {
++    static let system = WindowsSystemProxy(host: HostProxy())
++    private static let settings = HostReplies<SystemProxySettings>()
++    private static let proxies = HostReplies<String>()
++    private static let observers: HostObservers = HostObservers(stop: { loom_proxy_observe(nil) })
++
++    func currentUserProxyConfig() -> SystemProxySettings? {
++        var settings: SystemProxySettings?
++        loom_proxy_settings(Self.settings.add { settings = $0 }) { id, detects, script, proxy, bypass in
++            let texts = [script, proxy, bypass].map { String(cString: $0) }.map { $0.isEmpty ? nil : $0 }
++            HostProxy.settings.answer(id, SystemProxySettings(autoDetect: detects, autoConfigURL: texts[0], proxy: texts[1], proxyBypass: texts[2]))
++        }
++        return settings
++    }
++
++    func autoProxy(for url: String, autoDetect: Bool, autoConfigURL: String?) -> WindowsWinHTTPProxyResult? {
++        var proxy: String?
++        let id = Self.proxies.add { proxy = $0 }
++        loom_proxy_automatic(id, url, autoDetect, autoConfigURL ?? "") { HostProxy.proxies.answer($0, String(cString: $1)) }
++        Self.proxies.remove(id)
++        return proxy.map { WindowsWinHTTPProxyResult(proxy: $0) }
++    }
++
++    func observeSettings(_ changed: @escaping () -> Void) -> PlatformObservation? {
++        let observation = Self.observers.add(changed)
++        loom_proxy_observe { HostProxy.observers.notify() }
++        return observation
++    }
++}
++#endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostResources.swift b/Devkit/desktop/Sources/WindowsClipboard/HostResources.swift
+deleted file mode 100644
+index 5deb5549d..000000000
+--- a/Devkit/desktop/Sources/WindowsClipboard/HostResources.swift
++++ /dev/null
+@@ -1,46 +0,0 @@
+-#if os(Windows) && LOOM_PLATFORM_SERVICES
+-import CLoomHost
+-import Foundation
+-import HostInput
+-import PlatformServices
+-import PlatformWindows
+-import WinSDK
+-
+-private extension HostObservers {
+-    func notifyLater() {
+-        DispatchQueue.global(qos: .utility).async { [self] in
+-            notify()
+-            loom_host_signal()
+-        }
+-    }
+-}
+-
+-final class HostPower: WindowsPowerSource {
+-    private static let observers: HostObservers = HostObservers(start: { loom_power_observe { HostPower.observers.notifyLater() } }, stop: { loom_power_stop() })
+-
+-    func currentPowerStatus() -> WindowsPowerStatus? {
+-        defer { loom_host_signal() }
+-        var status = SYSTEM_POWER_STATUS()
+-        guard GetSystemPowerStatus(&status) else { return nil }
+-        return WindowsPowerStatus(batteryFlag: status.BatteryFlag, batteryLifePercent: status.BatteryLifePercent)
+-    }
+-
+-    func observePowerChanges(_ handler: @escaping () -> Void) -> PlatformObservation {
+-        defer { loom_host_signal() }
+-        return Self.observers.add(handler)
+-    }
+-}
+-
+-final class HostMemory: WindowsMemorySource {
+-    private static let observers: HostObservers = HostObservers(start: { loom_memory_observe { HostMemory.observers.notifyLater() } }, stop: { loom_memory_stop() })
+-
+-    func currentMemoryStatus() -> WindowsMemoryStatus? {
+-        var status = MEMORYSTATUSEX()
+-        status.dwLength = DWORD(MemoryLayout<MEMORYSTATUSEX>.size)
+-        guard GlobalMemoryStatusEx(&status) else { return nil }
+-        return WindowsMemoryStatus(isPhysicalMemoryLow: loom_memory_low(), availableCommit: status.ullAvailPageFile, commitLimit: status.ullTotalPageFile)
+-    }
+-
+-    func observeLowMemory(_ handler: @escaping () -> Void) -> PlatformObservation { Self.observers.add(handler) }
+-}
+-#endif
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/HostShell.swift b/Devkit/desktop/Sources/WindowsClipboard/HostShell.swift
+index 7a87b3a2e..51c27500c 100644
+--- a/Devkit/desktop/Sources/WindowsClipboard/HostShell.swift
++++ b/Devkit/desktop/Sources/WindowsClipboard/HostShell.swift
+@@ -5,7 +5,6 @@ import HostInput
+ import class LoomCore.LoomAlignedClock
+ import PlatformServices
+ import PlatformWindows
+-import WinSDK
+ 
+ final class HostShell: WindowsBrowserShell {
+     private static let lock = NSLock()
+@@ -41,85 +40,20 @@ final class HostShell: WindowsBrowserShell {
+     }
+ }
+ 
+-final class HostSessionObservers {
+-    let queue = DispatchQueue(label: "loom-session")
+-    private let lock = NSLock()
+-    private let start: (UInt32) -> Void
+-    private let stop: () -> Void
+-    private var lastID: UInt32 = 0
+-    private var firstID: UInt32 = 0
+-    private var handlers: [UInt32: (WindowsSessionSignal, @escaping () -> Void) -> Void] = [:]
+-    private var watch: UInt32 = 0
+-    private var neededWatch: UInt32 { lock.withLock { handlers.isEmpty ? 0 : firstID } }
+-
+-    init(start: @escaping (UInt32) -> Void, stop: @escaping () -> Void) {
+-        (self.start, self.stop) = (start, stop)
+-    }
+-
+-    func add(_ handler: @escaping (WindowsSessionSignal, @escaping () -> Void) -> Void) -> PlatformObservation {
+-        let id = lock.withLock { () -> UInt32 in
+-            lastID += 1
+-            if handlers.isEmpty { firstID = lastID }
+-            handlers[lastID] = handler
+-            return lastID
+-        }
+-        updateWatch()
+-        return PlatformBlockObservation { [self] in
+-            let removed = lock.withLock { handlers.removeValue(forKey: id) }
+-            updateWatch()
+-            withExtendedLifetime(removed) {}
+-        }
+-    }
+-
+-    func receive(_ signal: WindowsSessionSignal, from watch: UInt32) {
+-        queue.async { [self] in
+-            if watch == neededWatch { notify(signal) }
+-        }
+-    }
+-
+-    func send(_ signal: WindowsSessionSignal) {
+-        queue.async { [self] in notify(signal) }
+-    }
+-
+-    private func updateWatch() {
+-        queue.async { [self] in
+-            let needed = neededWatch
+-            guard needed != watch else { return }
+-            watch = needed
+-            if needed == 0 { stop() } else { start(needed) }
+-        }
+-    }
+-
+-    private func notify(_ signal: WindowsSessionSignal) {
+-        for id in lock.withLock({ handlers.keys.sorted() }) { lock.withLock { handlers[id] }?(signal, {}) }
+-    }
+-}
+-
+ final class HostSessionEvents: WindowsSessionBus {
+-    static let observers: HostSessionObservers = HostSessionObservers(
+-        start: { watch in
+-            loom_session_observe(watch) { watch, kind, value in
+-                guard let signal = HostSessionEvents.signal(kind, value) else { return }
+-                HostSessionEvents.observers.receive(signal, from: watch)
+-            }
+-        },
+-        stop: { loom_session_stop() }
+-    )
+-
+     func observe(_ handler: @escaping (WindowsSessionSignal, @escaping () -> Void) -> Void) -> PlatformObservation {
+-        loom_workspace_observe { HostSessionEvents.changed(sleeping: $0) }
+-        return Self.observers.add(handler)
+-    }
+-
+-    static func changed(sleeping: Bool) {
+-        if !sleeping { NotificationCenter.default.post(name: LoomAlignedClock.clockDidChange, object: nil) }
+-        observers.send(sleeping ? .suspend : .resume)
++        HostSessionBus.shared.observe { change, handled in
++            if change == .sleeping(false) { WindowsPlatform.onMain { NotificationCenter.default.post(name: LoomAlignedClock.clockDidChange, object: nil) } }
++            handler(Self.signal(change), handled)
++        }
+     }
+ 
+-    static func signal(_ kind: UInt32, _ value: UInt32) -> WindowsSessionSignal? {
+-        switch kind {
+-        case 0: return WindowsSessionSignal.sessionChange(wParam: value)
+-        case 1: return WindowsSessionSignal.powerBroadcast(wParam: UInt32(PBT_POWERSETTINGCHANGE), displayPowerState: value)
++    private static func signal(_ change: DesktopSessionChange) -> WindowsSessionSignal {
++        switch change {
++        case let .sleeping(asleep): return asleep ? .suspend : .resume
++        case let .displaysAsleep(asleep): return .displayPower(on: !asleep)
++        case let .locked(locked): return .sessionLocked(locked)
++        case let .active(active): return .sessionConnected(active)
+         default: return .notificationLost
+         }
+     }
+diff --git a/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift b/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift
+index 2ecd55d56..00d81e47d 100644
+--- a/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift
++++ b/Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift
+@@ -13,7 +13,6 @@ public final class WindowsPlatform: HostServices {
+     public static var speak: (String) -> Void = { _ in }
+     #if os(Windows)
+     package static var makeSharePreview: () -> PlatformShareSurface? = { nil }
+-    private static var idle: WindowsIdleTime?
+     #endif
+     public let base: PlatformServicing
+     private let helpers: PlatformServicing
+@@ -70,14 +69,14 @@ public final class WindowsPlatform: HostServices {
+     public let userVerification: PlatformUserVerification
+     public let webViews: PlatformWebViews?
+     #if os(Windows)
+-    public var systemProxy: PlatformSystemProxy { WindowsSystemProxy.system }
++    public var systemProxy: PlatformSystemProxy { HostProxy.system }
+     public var biometricsAvailable: Bool { userVerification.biometry.isAvailable }
+     #else
+     public var biometricsAvailable: Bool { base.biometricsAvailable }
+     #endif
+ 
+     init(_ pasteboard: PlatformPasteboard, notifications: PlatformNotifications? = nil, idle: (() -> TimeInterval)? = nil, tray: TrayOwner? = nil, appearance: WindowsAppearanceCenter? = nil, window: HostWindowControl? = nil,
+-         secrets: PlatformSecrets? = nil, webViews: PlatformWebViews? = nil, keyboard: WindowsKeyboardLanguages? = nil, shortcuts: DesktopShortcutMonitor? = nil, assistive: WindowsAssistiveSource? = nil,
++         secrets: PlatformSecrets? = nil, webViews: PlatformWebViews? = nil, keyboard: (() -> (all: [String], selected: String?)?)? = nil, shortcuts: DesktopShortcutMonitor? = nil, assistive: WindowsAssistiveSource? = nil,
+          filePreviews: WindowsFilePreviewBus? = nil, links: WindowsLinkHandler? = nil, microphone: WindowsMicrophoneHost? = nil, callSound: WindowsCallSoundHost? = nil, address: @escaping () -> Data? = { nil },
+          base: PlatformServicing = Platform.current, isolatedHelpers: IsolatedBackend? = nil) {
+         self.base = base
+@@ -86,14 +85,14 @@ public final class WindowsPlatform: HostServices {
+         self.webViews = webViews ?? base.webViews
+         self.notifications = notifications ?? base.notifications
+         input = idle.map { [base] in
+-            HostInput(base: base.input, idle: $0, languages: { keyboard.map { ($0.keyboardLanguages, $0.keyboardLanguage) } },
+-                      selectionDidChange: keyboard?.keyboardSelectionDidChange, shortcuts: shortcuts)
++            HostInput(base: base.input, idle: $0, languages: keyboard ?? { nil },
++                      selectionDidChange: keyboard.map { _ in HostKeyboard.selectionDidChange }, shortcuts: shortcuts)
+         } ?? base.input
+         let items = tray.map { StatusItems(owner: $0, title: ProcessInfo.processInfo.processName) }
+         let appHost = items == nil && appearance == nil && window == nil ? nil
+             : WindowsHostApplication(base: base.application, makeStatusItem: items?.make, appearance: appearance, control: window ?? HostWindowControl())
+         host = appHost
+-        application = appHost.map { WindowsApplication(host: $0) } ?? base.application
++        application = appHost.map { WindowsApplication(host: $0, displayAwake: WindowsDisplayAwake { _ in HostAwake() }) } ?? base.application
+         accessibility = appearance.map {
+             let source = assistive ?? HostAssistive()
+             #if os(Windows)
+@@ -119,11 +118,11 @@ public final class WindowsPlatform: HostServices {
+         self.filePreviews = WindowsFilePreviews(bus: previewBus, workspace: workspace, deliver: Self.onMain)
+         sharing = DesktopSharing(transport: HostShare())
+         mediaControls = WindowsMediaControls(host: HostMediaControls())
+-        network = WindowsNetwork(source: HostNetwork(), address: address)
+-        power = WindowsPower(source: HostPower())
+-        memoryPressure = WindowsMemoryPressure(source: HostMemory(), schedule: { Self.repeating(every: 10, $0) })
++        network = HostNetwork(address: address)
++        power = HostPowerBus.shared
++        memoryPressure = HostMemory()
+         capturePermissions = WindowsCapturePermissions(host: HostCapture(), deliver: Self.onMain)
+-        location = WindowsLocation(host: HostLocation(), onMain: Self.onMain)
++        location = HostLocation()
+         processUsage = WindowsProcessUsage(times: HostProcessUsage.times, privateBytes: HostProcessUsage.privateBytes)
+         let feedback = WindowsFeedback(cursorHost: HostSounds(), soundHost: HostSounds())
+         sounds = feedback
+@@ -177,10 +176,6 @@ public final class WindowsPlatform: HostServices {
+     public func isolatedService(_ helper: IsolatedHelper) -> IsolatedService { helpers.isolatedService(helper) }
+ 
+     #if os(Windows)
+-    static func systemIdleTime() -> WindowsIdleTime {
+-        WindowsIdleTime(lastInput: { UInt32(exactly: loom_idle_last_input()) }, ticks: { loom_idle_ticks() })
+-    }
+-
+     static func place(_ name: String, of app: String) -> URL? {
+         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent(app).appendingPathComponent(name)
+     }
+@@ -201,19 +196,14 @@ public final class WindowsPlatform: HostServices {
+ 
+     public static func copy(_ text: String) -> Bool { !text.utf8.contains(0) && HostPasteboard.connect()?.copy(text) == true }
+ 
+-    public static func inputReceived() { idle?.inputReceived() }
+-
+     public static func install(app: String = "org.telegram.loom.desktop", name: String = "LoomDesktop", program: String? = nil, earlier: String? = nil, icon: String? = nil,
+                                microphone: WindowsMicrophoneHost? = nil, address: @escaping () -> Data? = HostAddress.current) {
+-        let idle = systemIdleTime()
+-        WindowsPlatform.idle = idle
+-        loom_input_observe { WindowsPlatform.idle?.inputReceived() }
+         if let shaders = place("Shaders", of: app) { loom_host_keep_shaders(shaders.path) }
+         let notifications = HostToastBus.connect(app: app, name: name, icon: icon).map { WindowsNotificationCenter(bus: $0, deliver: onMain) }
+-        let platform = WindowsPlatform(HostPasteboard.connect() ?? Platform.current.pasteboard, notifications: notifications, idle: { idle.current }, tray: NativeTray.shared,
++        let platform = WindowsPlatform(HostPasteboard.connect() ?? Platform.current.pasteboard, notifications: notifications, idle: { loom_idle_time() }, tray: NativeTray.shared,
+                                        appearance: WindowsAppearanceCenter(source: HostAppearance(), deliver: onMain),
+                                        window: HostWindowControl(), secrets: secrets(app: app, earlier: earlier), webViews: webViews(app: app),
+-                                       keyboard: HostKeyboard.connect(), shortcuts: WindowsGlobalShortcuts(host: HostShortcuts(), onMain: onMain),
++                                       keyboard: HostKeyboard.connect(), shortcuts: HostShortcuts(),
+                                        links: program.map { WindowsLinkHandler(executable: $0, registry: HostRegistry()) }, microphone: microphone, address: address,
+                                        base: (Platform.current as? WindowsPlatform)?.base ?? Platform.current, isolatedHelpers: ProcessIsolatedBackend(directory: IsolatedHelper.programs))
+         Platform.install(platform)
+diff --git a/Devkit/desktop/Tests/LinuxPortalTests/GlobalShortcutTests.swift b/Devkit/desktop/Tests/LinuxPortalTests/GlobalShortcutTests.swift
+index f8ce5af33..f2ee9017f 100644
+--- a/Devkit/desktop/Tests/LinuxPortalTests/GlobalShortcutTests.swift
++++ b/Devkit/desktop/Tests/LinuxPortalTests/GlobalShortcutTests.swift
+@@ -1,8 +1,6 @@
+ import Foundation
+-import HostInput
+ import PlatformLinux
+ import PlatformServices
+-import PlatformWindows
+ import XCTest
+ @testable import LinuxPortal
+ 
+@@ -39,7 +37,6 @@ final class GlobalShortcutTests: XCTestCase {
+         let two = try XCTUnwrap(input.monitorGlobalShortcuts { second.append($0) })
+         waitUntil { listening() == 1 }
+         XCTAssertEqual(listening(), 1)
+-        XCTAssertNil(WindowsGlobalShortcuts(host: HostShortcuts()).monitorShortcuts { _ in })
+         try press()
+         let shift = PlatformModifierFlags.shift.rawValue, option = PlatformModifierFlags.option.rawValue
+         let pressed: [PlatformShortcutEvent] = [
+diff --git a/Devkit/desktop/Tests/LinuxPortalTests/PowerTests.swift b/Devkit/desktop/Tests/LinuxPortalTests/PowerTests.swift
+index ca108d9b7..b13ac8f47 100644
+--- a/Devkit/desktop/Tests/LinuxPortalTests/PowerTests.swift
++++ b/Devkit/desktop/Tests/LinuxPortalTests/PowerTests.swift
+@@ -1,4 +1,5 @@
+ import Foundation
++import HostInput
+ import PlatformServices
+ import XCTest
+ @testable import LinuxPortal
+@@ -7,11 +8,11 @@ final class PowerTests: XCTestCase {
+     func testPowerOnAPrivateBus() throws {
+         guard ProcessInfo.processInfo.environment["LOOM_POWER_SMOKE"] != nil else { throw XCTSkip("LOOM_POWER_SMOKE is not set") }
+         let power = LinuxPlatform(portal: nil, notifications: nil, monitors: nil, idle: LinuxPlatform.systemIdleTime()).power
+-        let wake = HostMainQueue.wake
+-        defer { HostMainQueue.wake = wake }
++        let wake = HostPowerBus.wake
++        defer { HostPowerBus.wake = wake }
+         var events: [Int?] = []
+         var received = expectation(description: "initial battery")
+-        HostMainQueue.wake = { DispatchQueue.main.async { received.fulfill() } }
++        HostPowerBus.wake = { DispatchQueue.main.async { received.fulfill() } }
+         let observation = power.observeBattery(on: .main) { battery in
+             XCTAssertTrue(Thread.isMainThread)
+             events.append(battery.percent)
+diff --git a/Devkit/desktop/Tests/LinuxPortalTests/SessionTests.swift b/Devkit/desktop/Tests/LinuxPortalTests/SessionTests.swift
+index d9719c09b..b11aba6b4 100644
+--- a/Devkit/desktop/Tests/LinuxPortalTests/SessionTests.swift
++++ b/Devkit/desktop/Tests/LinuxPortalTests/SessionTests.swift
+@@ -1,4 +1,5 @@
+ import Foundation
++import HostInput
+ import PlatformLinux
+ import PlatformServices
+ import XCTest
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/CapabilityTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/CapabilityTests.swift
+index 0f92058db..a7d9e51d7 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/CapabilityTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/CapabilityTests.swift
+@@ -47,19 +47,22 @@ final class CapabilityTests: XCTestCase {
+         let saved = Platform.current
+         defer { Platform.install(saved) }
+         WindowsPlatform.install()
+-        XCTAssertTrue(Platform.current.location is WindowsLocation)
++        XCTAssertTrue(Platform.current.location is HostLocation)
+         XCTAssertTrue(Platform.current.capturePermissions is WindowsCapturePermissions)
+         for device in [PlatformCaptureDevice.audio, .video] { XCTAssertNotNil(HostCapture().access(to: device)) }
+-        XCTAssertNotNil(HostLocation().capabilityAccess())
+     }
+ 
+-    func testAPlaceKeepsOnlyWhatWindowsKnows() {
++    func testAPlaceKeepsOnlyWhatWindowsKnows() throws {
+         let unknown = Double.nan
+-        let place = LoomPlace(failure: 0, latitude: 1, longitude: 2, accuracy: 3, altitude: 4, altitude_accuracy: unknown, heading: unknown, speed: 5, time: 6)
+-        XCTAssertEqual(HostLocation.reply(place), .reading(WindowsLocationReading(latitude: 1, longitude: 2, accuracy: 3, altitude: 4, speed: 5, universalTime: 6)))
+-        var failed = place
+-        failed.failure = WindowsLocation.accessDenied
+-        XCTAssertEqual(HostLocation.reply(failed), .failed(code: WindowsLocation.accessDenied))
++        var place = LoomPlace(failure: 0, latitude: 1, longitude: 2, accuracy: 3, altitude: unknown, altitude_accuracy: unknown, heading: unknown, speed: 5, time: 6)
++        let fix = try XCTUnwrap(PlatformLocationFix(latitude: 1, longitude: 2, accuracy: 3, speed: 5, date: Date(timeIntervalSince1970: 6)))
++        XCTAssertEqual(HostLocation.result(place), .success(fix))
++        place.latitude = 91
++        XCTAssertEqual(HostLocation.result(place), .failure(.unavailable))
++        for (failure, error) in [(1, .denied), (3, .restricted), (4, .unavailable)] as [(UInt32, PlatformLocationError)] {
++            place.failure = failure
++            XCTAssertEqual(HostLocation.result(place), .failure(error))
++        }
+     }
+     #endif
+ }
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/IdleTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/IdleTests.swift
+index ef7fa40dc..3bb8a4aa0 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/IdleTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/IdleTests.swift
+@@ -1,19 +1,18 @@
+ #if os(Windows) && LOOM_PLATFORM_SERVICES
++import CLoomHost
+ import Foundation
+ import WinSDK
+ import XCTest
+-@testable import WindowsClipboard
+ 
+ final class IdleTests: XCTestCase {
+     func testIdleTimeOfTheRunningSession() throws {
+         guard ProcessInfo.processInfo.environment["LOOM_IDLE_SMOKE"] != nil else { throw XCTSkip("LOOM_IDLE_SMOKE is not set") }
+-        let idle = WindowsPlatform.systemIdleTime()
+         movePointer()
+-        XCTAssertLessThan(idle.current, 1)
++        XCTAssertLessThan(loom_idle_time(), 1)
+         Thread.sleep(forTimeInterval: 2)
+-        XCTAssertEqual(idle.current, 2, accuracy: 0.8)
++        XCTAssertEqual(loom_idle_time(), 2, accuracy: 0.8)
+         movePointer()
+-        XCTAssertLessThan(idle.current, 1)
++        XCTAssertLessThan(loom_idle_time(), 1)
+     }
+ 
+     private func movePointer() {
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/KeyboardTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/KeyboardTests.swift
+index cc32dfd36..26037e678 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/KeyboardTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/KeyboardTests.swift
+@@ -2,7 +2,6 @@
+ import CLoomHost
+ import Foundation
+ import PlatformServices
+-import PlatformWindows
+ import WinSDK
+ import XCTest
+ @testable import WindowsClipboard
+@@ -15,7 +14,7 @@ final class KeyboardTests: XCTestCase {
+         let input = Platform.current.input
+         let language = try XCTUnwrap(input.keyboardLanguage)
+         XCTAssertTrue(input.keyboardLanguages.contains(language))
+-        XCTAssertEqual(input.keyboardSelectionDidChange, WindowsKeyboardLanguages().keyboardSelectionDidChange)
++        XCTAssertEqual(input.keyboardSelectionDidChange, HostKeyboard.selectionDidChange)
+     }
+ 
+     func testTheWindowReportsAnotherLayout() throws {
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/NetworkTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/NetworkTests.swift
+index 7631c0684..6c5957f78 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/NetworkTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/NetworkTests.swift
+@@ -1,22 +1,22 @@
+ #if os(Windows) && LOOM_PLATFORM_SERVICES
++import CLoomHost
+ import Foundation
+ import HostInput
+ import PlatformServices
+-import PlatformWindows
+ import XCTest
+ @testable import WindowsClipboard
+ 
+ final class NetworkTests: XCTestCase {
+-    func testThePlatformReportsTheConnectionInUse() throws {
++    func testThePlatformReportsTheConnectionInUse() {
+         let saved = Platform.current
+         defer { Platform.install(saved) }
+         WindowsPlatform.install()
+-        XCTAssertTrue(Platform.current.network is WindowsNetwork)
+-        let state = try XCTUnwrap(HostNetwork().currentNetworkState())
++        XCTAssertTrue(Platform.current.network is HostNetwork)
++        let state = loom_network_state()
+         let reported = expectation(description: "path")
+         let observation = Platform.current.network.observePath(on: .global()) {
+-            XCTAssertEqual($0.isConnected, !state.connectivity.isEmpty)
+-            XCTAssertEqual($0.isMetered, !state.cost.isDisjoint(with: [.fixed, .variable, .overDataLimit, .roaming]))
++            XCTAssertEqual($0.isConnected, state.connected)
++            XCTAssertEqual($0.isMetered, state.metered)
+             XCTAssertEqual($0.address, HostAddress.current())
+             reported.fulfill()
+         }
+@@ -43,19 +43,5 @@ final class NetworkTests: XCTestCase {
+         wait(for: [second], timeout: 10)
+         XCTAssertEqual(addresses, [cable, radio])
+     }
+-
+-    func testAChangeReachesEveryObserverUntilItIsCancelled() {
+-        var calls: [String] = []
+-        let first = HostNetwork().observeNetworkChanges { calls.append("first") }
+-        let second = HostNetwork().observeNetworkChanges { calls.append("second") }
+-        HostNetwork.changed()
+-        XCTAssertEqual(calls.sorted(), ["first", "second"])
+-        first.cancel()
+-        HostNetwork.changed()
+-        XCTAssertEqual(calls.sorted(), ["first", "second", "second"])
+-        second.cancel()
+-        HostNetwork.changed()
+-        XCTAssertEqual(calls.count, 3)
+-    }
+ }
+ #endif
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/PlatformTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/PlatformTests.swift
+index 2b693f84e..1185cbb62 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/PlatformTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/PlatformTests.swift
+@@ -18,7 +18,13 @@ final class PlatformTests: XCTestCase {
+     }
+ 
+     func testTheSystemProxyComesFromWindows() {
+-        XCTAssertTrue(WindowsPlatform(FakeOwner()).systemProxy as? WindowsSystemProxy === WindowsSystemProxy.system)
++        XCTAssertTrue(WindowsPlatform(FakeOwner()).systemProxy as? WindowsSystemProxy === HostProxy.system)
++        XCTAssertEqual(HostProxy.system.currentSettings(), WindowsSystemProxy.system.currentSettings())
++        let started = expectation(description: "The watch reports when it starts")
++        started.assertForOverFulfill = false
++        let observation = HostProxy().observeSettings { started.fulfill() }
++        wait(for: [started], timeout: 10)
++        observation?.cancel()
+     }
+     #endif
+ 
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/ResourceTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/ResourceTests.swift
+index 7106dfa2f..2fb92d831 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/ResourceTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/ResourceTests.swift
+@@ -3,30 +3,23 @@ import Foundation
+ import HostInput
+ import PlatformServices
+ import PlatformWindows
++import WinSDK
+ import XCTest
+ @testable import WindowsClipboard
+ 
+ final class ResourceTests: XCTestCase {
+-    func testThePlatformReportsTheBattery() throws {
+-        let status = try XCTUnwrap(HostPower().currentPowerStatus())
+-        try XCTSkipIf(status.batteryFlag == WindowsPowerStatus.unknown, "Windows doesn't know the battery")
+-        let hasBattery = status.batteryFlag & WindowsPowerStatus.noSystemBattery == 0
+-        let reported = expectation(description: "battery")
+-        let observation = WindowsPlatform(FakeOwner()).power.observeBattery(on: .main) {
+-            XCTAssertTrue(Thread.isMainThread)
+-            XCTAssertEqual($0.percent, hasBattery ? Int(status.batteryLifePercent) : nil)
+-            reported.fulfill()
+-        }
+-        wait(for: [reported], timeout: 10)
+-        observation.cancel()
+-    }
+-
+-    func testPowerChangesReachAnObserverAgainAfterTheLastOneLeft() {
++    func testThePlatformReportsTheBatteryAgainAfterTheLastObserverLeft() throws {
++        var status = SYSTEM_POWER_STATUS()
++        XCTAssertTrue(GetSystemPowerStatus(&status))
++        try XCTSkipIf(status.BatteryFlag == 255, "Windows doesn't know the battery")
+         for name in ["first", "again"] {
+-            let changed = expectation(description: name)
+-            changed.assertForOverFulfill = false
+-            let observation = HostPower().observePowerChanges { changed.fulfill() }
+-            wait(for: [changed], timeout: 10)
++            let reported = expectation(description: name)
++            let observation = WindowsPlatform(FakeOwner()).power.observeBattery(on: .main) {
++                XCTAssertTrue(Thread.isMainThread)
++                XCTAssertEqual($0.percent, status.BatteryFlag & 128 == 0 ? Int(status.BatteryLifePercent) : nil)
++                reported.fulfill()
++            }
++            wait(for: [reported], timeout: 10)
+             observation.cancel()
+         }
+     }
+@@ -45,22 +38,17 @@ final class ResourceTests: XCTestCase {
+         XCTAssertEqual(steps, ["start", "second", "stop", "start", "stop"])
+     }
+ 
+-    func testThePlatformReadsTheMemoryOfWindows() throws {
+-        XCTAssertTrue(WindowsPlatform(FakeOwner()).memoryPressure is WindowsMemoryPressure)
+-        let source = HostMemory()
+-        let status = try XCTUnwrap(source.currentMemoryStatus())
+-        XCTAssertGreaterThan(status.commitLimit, 1 << 30)
+-        XCTAssertTrue((1 << 20..<status.commitLimit).contains(status.availableCommit))
++    func testThePlatformReadsTheMemoryOfWindows() {
++        XCTAssertTrue(WindowsPlatform(FakeOwner()).memoryPressure is HostMemory)
+         let read = expectation(description: "read")
+-        let readings = WindowsPlatform.repeating(every: 10) { read.fulfill() }
+-        let notifications = source.observeLowMemory {}
++        let readings = HostMemory.levels.add { _ in read.fulfill() }
+         wait(for: [read], timeout: 5)
+-        notifications.cancel()
+         readings.cancel()
+     }
+ 
+     func testWindowsListsTheProgramWhileItKeepsTheDisplayOn() throws {
+-        let application = WindowsApplication(host: WindowsHostApplication(base: Platform.current.application, makeStatusItem: nil, appearance: nil))
++        let application = WindowsApplication(host: WindowsHostApplication(base: Platform.current.application, makeStatusItem: nil, appearance: nil),
++                                             displayAwake: WindowsDisplayAwake { _ in HostAwake() })
+         let name = ProcessInfo.processInfo.processName
+         let existing = try powerRequests()
+         XCTAssertFalse(existing.contains(name))
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/ShortcutTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/ShortcutTests.swift
+index 0ef1d7892..a2f1bd9ed 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/ShortcutTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/ShortcutTests.swift
+@@ -2,29 +2,26 @@
+ import Foundation
+ import HostInput
+ import PlatformServices
+-import PlatformWindows
+ import WinSDK
+ import XCTest
+ @testable import WindowsClipboard
+ 
+ final class ShortcutTests: XCTestCase {
+-    func testOneMonitorListensAtATime() throws {
++    func testMonitorsListenTogetherAndAgain() throws {
+         let saved = Platform.current
+         defer { Platform.install(saved) }
+         WindowsPlatform.install()
+-        let input = Platform.current.input, other = WindowsGlobalShortcuts(host: HostShortcuts())
++        let input = Platform.current.input, other = HostShortcuts()
+         XCTAssertTrue(input.hasMonitoringPermission)
+         let observation = try XCTUnwrap(input.monitorGlobalShortcuts { _ in })
+-        XCTAssertNil(other.monitorShortcuts { _ in })
+-        observation.cancel()
+         try XCTUnwrap(other.monitorShortcuts { _ in }).cancel()
++        observation.cancel()
+         try XCTUnwrap(input.monitorGlobalShortcuts { _ in }).cancel()
+     }
+ 
+-    func testListenersShareOneThreadThatEndsWithThem() throws {
++    func testListenersHearEveryKeyUntilTheyEnd() throws {
+         try XCTSkipUnless(ProcessInfo.processInfo.environment["LOOM_KEYBOARD_SMOKE"] == "1")
+-        let host = WatchedShortcuts()
+-        let shortcuts = WindowsGlobalShortcuts(host: host)
++        let shortcuts = HostShortcuts()
+         var first: [PlatformShortcutEvent] = [], second: [PlatformShortcutEvent] = []
+         let one = try XCTUnwrap(shortcuts.monitorShortcuts { first.append($0) })
+         let two = try XCTUnwrap(shortcuts.monitorShortcuts { second.append($0) })
+@@ -39,10 +36,7 @@ final class ShortcutTests: XCTestCase {
+         press()
+         XCTAssertEqual(first, pressed)
+         XCTAssertEqual(second, pressed + pressed)
+-        XCTAssertEqual(host.installed, 1)
+-        XCTAssertEqual(WaitForSingleObject(host.thread, 0), DWORD(WAIT_TIMEOUT))
+         two.cancel()
+-        XCTAssertEqual(WaitForSingleObject(host.thread, 5000), 0)
+         press()
+         XCTAssertEqual(second, pressed + pressed)
+     }
+@@ -58,7 +52,7 @@ final class ShortcutTests: XCTestCase {
+         func turn(_ scanCode: BYTE, up: Bool = false) { keybd_event(0, scanCode, DWORD(KEYEVENTF_SCANCODE | (up ? KEYEVENTF_KEYUP : 0)), 0) }
+         switchNumLock()
+         defer { switchNumLock() }
+-        let shortcuts = WindowsGlobalShortcuts(host: HostShortcuts())
++        let shortcuts = HostShortcuts()
+         var heard: [PlatformShortcutEvent] = []
+         let observation = try XCTUnwrap(shortcuts.monitorShortcuts { heard.append($0) })
+         let f18: BYTE = 0x69, seven: BYTE = 0x47
+@@ -98,23 +92,4 @@ final class ShortcutTests: XCTestCase {
+         RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+     }
+ }
+-
+-private final class WatchedShortcuts: WindowsHookHost {
+-    private let host = HostShortcuts()
+-    private(set) var installed = 0
+-    private(set) var thread: HANDLE?
+-
+-    deinit { CloseHandle(thread) }
+-
+-    func installHooks(_ receive: @escaping (WindowsHookEvent) -> Void) -> PlatformObservation? {
+-        installed += 1
+-        return host.installHooks { [self] event in
+-            if thread == nil { thread = OpenThread(DWORD(SYNCHRONIZE), false, GetCurrentThreadId()) }
+-            receive(event)
+-        }
+-    }
+-
+-    func scanCode(forVirtualKey virtualKey: UInt32) -> UInt32 { host.scanCode(forVirtualKey: virtualKey) }
+-    func isKeyDown(_ virtualKey: UInt32) -> Bool { host.isKeyDown(virtualKey) }
+-}
+ #endif
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/WorkspaceTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/WorkspaceTests.swift
+index 2b432fd4c..bd290c8f9 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/WorkspaceTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/WorkspaceTests.swift
+@@ -1,5 +1,6 @@
+ #if os(Windows) && LOOM_PLATFORM_SERVICES
+ import Foundation
++import HostInput
+ import class LoomCore.LoomAlignedClock
+ import PlatformServices
+ import PlatformWindows
+@@ -94,8 +95,8 @@ final class WorkspaceTests: XCTestCase {
+             events.append("wake")
+             woke.fulfill()
+         }
+-        HostSessionEvents.changed(sleeping: true)
+-        HostSessionEvents.changed(sleeping: false)
++        let bus = HostSessionBus.shared
++        for asleep in [true, false] { bus.receive(0, id: bus.lastID, on: asleep, delay: 0) }
+         wait(for: [woke], timeout: 10)
+         XCTAssertEqual(events.filter { $0 != "clock" }, ["sleep", "wake"])
+         XCTAssertEqual(events.filter { $0 == "clock" }.count, 1)
+@@ -104,90 +105,33 @@ final class WorkspaceTests: XCTestCase {
+     }
+ 
+     private func sessionWindow() -> HWND? {
+-        HostSessionEvents.observers.queue.sync {}
+         var window: HWND?, process: DWORD = 0
++        let end = Date().addingTimeInterval(10)
+         repeat {
+             window = FindWindowExW(nil, window, Array("LoomSessionWatch".utf16) + [0], nil)
+             GetWindowThreadProcessId(window, &process)
+-        } while window != nil && process != GetCurrentProcessId()
++            if window == nil { Thread.sleep(forTimeInterval: 0.01) }
++        } while (window == nil || process != GetCurrentProcessId()) && Date() < end
+         for _ in 0..<3 { SendMessageW(window, UINT(WM_NULL), 0, 0) }
+-        HostSessionEvents.observers.queue.sync {}
+         return window
+     }
+ 
+-    private func change(_ window: HWND, _ codes: [WPARAM]) {
+-        for code in codes { SendMessageW(window, UINT(WM_WTSSESSION_CHANGE), code, 0) }
+-        SendMessageW(window, UINT(WM_NULL), 0, 0)
+-        HostSessionEvents.observers.queue.sync {}
+-    }
+-
+-    func testTheSignalsOfTheSessionArriveInOrder() throws {
+-        let queue = HostSessionEvents.observers.queue
++    @discardableResult private func change(_ window: HWND, _ codes: [WPARAM]) -> [WindowsSessionSignal] {
++        let lock = NSLock(), end = Date().addingTimeInterval(10)
+         var signals: [WindowsSessionSignal] = []
+         let observation = HostSessionEvents().observe { signal, _ in
+-            if signal != .displayPower(on: true) { signals.append(signal) }
++            if signal != .displayPower(on: true) { lock.withLock { signals.append(signal) } }
+         }
+         defer { observation.cancel() }
+-        let window = try XCTUnwrap(sessionWindow())
+-        change(window, [])
+-        queue.sync { signals = [] }
+-        change(window, [7, 7, 4, 3, 8, 5])
+-        XCTAssertEqual(queue.sync { signals }, [.sessionLocked(true), .sessionLocked(true), .sessionConnected(false), .sessionConnected(true), .sessionLocked(false)])
+-    }
+-
+-    func testTheSignalsKeepTheirPlaceBesideSleep() {
+-        let observers = HostSessionObservers(start: { _ in }, stop: {})
+-        var signals: [WindowsSessionSignal] = []
+-        let observation = observers.add { signal, _ in signals.append(signal) }
+-        observers.queue.sync {
+-            observers.receive(.notificationLost, from: 1)
+-            observers.send(.suspend)
+-        }
+-        XCTAssertEqual(observers.queue.sync { signals }, [.notificationLost, .suspend])
+-        observation.cancel()
+-        observers.send(.resume)
+-        XCTAssertEqual(observers.queue.sync { signals }, [.notificationLost, .suspend])
+-    }
+-
+-    func testObserversShareOneWatchAndGetNothingFromAnEarlierOne() {
+-        var calls: [String] = [], heard: [String] = []
+-        let observers = HostSessionObservers(start: { calls.append("start \($0)") }, stop: { calls.append("stop") })
+-        let first = observers.add { signal, _ in heard.append("first \(signal)") }
+-        let second = observers.add { signal, _ in heard.append("second \(signal)") }
+-        observers.receive(.sessionLocked(true), from: 1)
+-        first.cancel()
+-        observers.receive(.sessionLocked(false), from: 1)
+-        observers.queue.sync {}
+-        XCTAssertEqual(calls, ["start 1"])
+-        XCTAssertEqual(heard.last, "second sessionLocked(false)")
+-        heard = []
+-        let third = observers.queue.sync { () -> PlatformObservation in
+-            observers.receive(.sessionLocked(true), from: 1)
+-            second.cancel()
+-            return observers.add { signal, _ in heard.append("third \(signal)") }
+-        }
+-        observers.receive(.sessionLocked(false), from: 3)
+-        observers.queue.sync {}
+-        third.cancel()
+-        observers.receive(.sessionLocked(true), from: 3)
+-        observers.queue.sync {}
+-        XCTAssertEqual(calls, ["start 1", "start 3", "stop"])
+-        XCTAssertEqual(heard, ["third sessionLocked(false)"])
+-    }
+-
+-    func testObserversMayEndAnotherOneAsTheyAreReleased() {
+-        var calls: [String] = []
+-        let observers = HostSessionObservers(start: { calls.append("start \($0)") }, stop: { calls.append("stop") })
+-        let outer = { [inner = observers.add { _, _ in }] in observers.add { _, _ in withExtendedLifetime(inner) {} } }()
+-        observers.queue.sync {}
+-        outer.cancel()
+-        observers.queue.sync {}
+-        XCTAssertEqual(calls, ["start 1", "stop"])
++        for code in codes { SendMessageW(window, UINT(WM_WTSSESSION_CHANGE), code, 0) }
++        while lock.withLock({ signals.count }) < codes.count, Date() < end { Thread.sleep(forTimeInterval: 0.01) }
++        return lock.withLock { signals }
+     }
+ 
+-    func testTheStateOfTheDisplayIsPassedOn() {
+-        XCTAssertEqual((0...3).map { HostSessionEvents.signal(1, $0) }, [.displayPower(on: false), .displayPower(on: true), .displayPower(on: true), nil])
+-        XCTAssertEqual(HostSessionEvents.signal(2, 0), .notificationLost)
++    func testTheSignalsOfTheSessionArriveInOrder() throws {
++        let workspace = self.workspace, window = try XCTUnwrap(sessionWindow())
++        XCTAssertEqual(change(window, [7, 7, 4, 3, 8]), [.sessionLocked(true), .sessionLocked(true), .sessionConnected(false), .sessionConnected(true), .sessionLocked(false)])
++        withExtendedLifetime(workspace) {}
+     }
+ 
+     func testALockedScreenAndRemoteDesktopReachTheWorkspaceOnce() throws {
+diff --git a/Devkit/gpui/src/desktop/awake/windows.rs b/Devkit/gpui/src/desktop/awake/windows.rs
+new file mode 100644
+index 000000000..40e51a259
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/awake/windows.rs
+@@ -0,0 +1,66 @@
++use loom_win32_shell::awake::Awake;
++use safer_ffi::prelude::*;
++use std::sync::{Mutex, PoisonError};
++
++struct Holds<Held> {
++    count: usize,
++    held: Option<Held>,
++}
++
++static HOLDS: Mutex<Holds<Awake>> = Mutex::new(Holds { count: 0, held: None });
++
++impl<Held> Holds<Held> {
++    fn change(&mut self, holds: bool, start: impl FnOnce() -> Option<Held>) -> bool {
++        if holds {
++            self.held = self.held.take().or_else(start);
++            self.count += usize::from(self.held.is_some());
++        } else {
++            self.count = self.count.saturating_sub(1);
++            self.held = self.held.take().filter(|_| self.count > 0);
++        }
++        self.held.is_some()
++    }
++}
++
++#[ffi_export]
++pub fn loom_display_awake(holds: bool) -> bool {
++    HOLDS.lock().unwrap_or_else(PoisonError::into_inner).change(holds, Awake::start)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::rc::Rc;
++
++    #[test]
++    fn the_screen_stays_on_until_the_last_hold_ends() {
++        let (screen, mut holds) = (Rc::new(()), Holds { count: 0, held: None });
++        let start = || Some(screen.clone());
++        assert!(holds.change(true, start));
++        assert!(holds.change(true, || unreachable!()));
++        assert_eq!(Rc::strong_count(&screen), 2);
++        assert!(holds.change(false, start));
++        assert_eq!(Rc::strong_count(&screen), 2);
++        assert!(!holds.change(false, start));
++        assert_eq!(Rc::strong_count(&screen), 1);
++        assert!(!holds.change(false, start));
++        assert!(holds.change(true, start));
++        assert!(!holds.change(false, start));
++    }
++
++    #[test]
++    fn a_refused_hold_is_not_counted_and_the_next_one_asks_again() {
++        let mut holds = Holds { count: 0, held: None };
++        assert!(!holds.change(true, || None));
++        assert!(holds.change(true, || Some(())));
++        assert!(!holds.change(false, || None));
++    }
++
++    #[test]
++    fn windows_accepts_a_hold_again_after_it_ended() {
++        for _ in 0..3 {
++            assert!(loom_display_awake(true));
++            assert!(!loom_display_awake(false));
++        }
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/capabilities.rs b/Devkit/gpui/src/desktop/capabilities.rs
+index 3a8145ab8..d5e28998c 100644
+--- a/Devkit/gpui/src/desktop/capabilities.rs
++++ b/Devkit/gpui/src/desktop/capabilities.rs
+@@ -1,83 +1,12 @@
+ use safer_ffi::prelude::*;
+-use std::{
+-    collections::HashMap,
+-    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+-};
+ use windows::{
+-    Devices::Geolocation::{GeolocationAccessStatus, Geolocator, Geoposition},
+-    Foundation::{IReference, PropertyValue, TimeSpan},
+     Security::Authorization::AppCapabilityAccess::AppCapability,
+-    core::{HSTRING, Interface, Result},
++    core::{HSTRING, Result},
+ };
+-use windows_future::IAsyncOperation;
+ 
+ type Status = extern "C" fn(u32, i32);
+-type Located = extern "C" fn(u32, LoomPlace);
+-
+-/// What Windows doesn't know is NaN. `failure` is zero when there is a place.
+-#[derive_ReprC]
+-#[repr(C)]
+-#[derive(Clone, Copy, Debug)]
+-pub struct LoomPlace {
+-    failure: u32,
+-    latitude: f64,
+-    longitude: f64,
+-    accuracy: f64,
+-    altitude: f64,
+-    altitude_accuracy: f64,
+-    heading: f64,
+-    speed: f64,
+-    time: i64,
+-}
+-
+-impl LoomPlace {
+-    fn failed(failure: u32) -> Self {
+-        let unknown = f64::NAN;
+-        Self {
+-            failure,
+-            latitude: unknown,
+-            longitude: unknown,
+-            accuracy: unknown,
+-            altitude: unknown,
+-            altitude_accuracy: unknown,
+-            heading: unknown,
+-            speed: unknown,
+-            time: 0,
+-        }
+-    }
+-
+-    fn new(position: Result<Geoposition>) -> Self {
+-        position.and_then(|position| Self::read(&position)).unwrap_or_else(|error| Self::failed(error.code().0.cast_unsigned()))
+-    }
+-
+-    fn read(position: &Geoposition) -> Result<Self> {
+-        let place = position.Coordinate()?;
+-        let point = place.Point()?.Position()?;
+-        Ok(Self {
+-            failure: 0,
+-            latitude: point.Latitude,
+-            longitude: point.Longitude,
+-            accuracy: place.Accuracy()?,
+-            altitude: point.Altitude,
+-            altitude_accuracy: known(place.AltitudeAccuracy()),
+-            heading: known(place.Heading()),
+-            speed: known(place.Speed()),
+-            time: place.Timestamp()?.UniversalTime,
+-        })
+-    }
+-}
+-
+-fn known(value: Result<IReference<f64>>) -> f64 {
+-    value.and_then(|value| value.Value()).unwrap_or(f64::NAN)
+-}
+-
+-static SEARCHES: LazyLock<Mutex<HashMap<u32, IAsyncOperation<Geoposition>>>> = LazyLock::new(Mutex::default);
+-
+-fn searches() -> MutexGuard<'static, HashMap<u32, IAsyncOperation<Geoposition>>> {
+-    SEARCHES.lock().unwrap_or_else(PoisonError::into_inner)
+-}
+ 
+-fn capability(name: &str) -> Result<AppCapability> {
++pub(super) fn capability(name: &str) -> Result<AppCapability> {
+     AppCapability::Create(&HSTRING::from(name))
+ }
+ 
+@@ -97,64 +26,9 @@ pub fn loom_capability_request(id: u32, name: char_p::Ref<'_>, reply: Status) {
+     }
+ }
+ 
+-#[ffi_export]
+-pub fn loom_location_access(id: u32, reply: Status) {
+-    let unknown = GeolocationAccessStatus::Unspecified;
+-    let asked = Geolocator::RequestAccessAsync()
+-        .and_then(|answer| answer.when(move |status| reply(id, status.unwrap_or(unknown).0)));
+-    if asked.is_err() {
+-        reply(id, unknown.0);
+-    }
+-}
+-
+-fn search(meters: u32, age: i64, timeout: i64) -> Result<IAsyncOperation<Geoposition>> {
+-    let locator = Geolocator::new()?;
+-    locator.SetDesiredAccuracyInMeters(&PropertyValue::CreateUInt32(meters)?.cast::<IReference<u32>>()?)?;
+-    locator.GetGeopositionAsyncWithAgeAndTimeout(TimeSpan { Duration: age }, TimeSpan { Duration: timeout })
+-}
+-
+-/// Times are in ticks of 100 nanoseconds.
+-#[ffi_export]
+-pub fn loom_location_find(id: u32, meters: u32, age: i64, timeout: i64, reply: Located) {
+-    let started = search(meters, age, timeout).and_then(|operation| {
+-        searches().insert(id, operation.clone());
+-        operation.when(move |position| {
+-            if searches().remove(&id).is_some() {
+-                reply(id, LoomPlace::new(position));
+-            }
+-        })
+-    });
+-    if let Err(error) = started {
+-        searches().remove(&id);
+-        reply(id, LoomPlace::new(Err(error)));
+-    }
+-}
+-
+-#[ffi_export]
+-pub fn loom_location_cancel(id: u32) {
+-    let operation = searches().remove(&id);
+-    if let Some(operation) = operation {
+-        let _ = operation.Cancel();
+-    }
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use std::{sync::mpsc, time::Duration};
+-    use windows::core::{Error, HRESULT};
+-
+-    fn refused() -> Error {
+-        HRESULT::from_win32(5).into()
+-    }
+-
+-    #[test]
+-    fn a_failure_keeps_its_code_and_knows_no_place() {
+-        let place = LoomPlace::new(Err(refused()));
+-        assert_eq!(place.failure, 0x8007_0005);
+-        assert!(place.latitude.is_nan() && place.speed.is_nan());
+-        assert!(known(Err(refused())).is_nan());
+-    }
+ 
+     #[test]
+     fn windows_tells_the_access_to_every_device() {
+@@ -163,23 +37,4 @@ mod tests {
+             assert!((0..=4).contains(&access), "{name:?}: {access}");
+         }
+     }
+-
+-    #[test]
+-    fn a_search_ends_once_and_a_cancelled_one_stays_silent() {
+-        static ANSWERS: Mutex<Option<mpsc::Sender<u32>>> = Mutex::new(None);
+-        extern "C" fn located(id: u32, _: LoomPlace) {
+-            if let Some(sender) = &*ANSWERS.lock().unwrap() {
+-                sender.send(id).unwrap();
+-            }
+-        }
+-        let (sender, answers) = mpsc::channel();
+-        *ANSWERS.lock().unwrap() = Some(sender);
+-        loom_location_find(1, 3000, 0, 20_000_000, located);
+-        loom_location_find(2, 3000, 0, 20_000_000, located);
+-        loom_location_cancel(2);
+-        let first = answers.recv_timeout(Duration::from_secs(20)).unwrap();
+-        let rest: Vec<_> = answers.recv_timeout(Duration::from_secs(2)).into_iter().collect();
+-        assert!(searches().is_empty());
+-        assert_eq!((first, rest.iter().filter(|id| **id == 1).count()), (1, 0));
+-    }
+ }
+diff --git a/Devkit/gpui/src/desktop/idle.rs b/Devkit/gpui/src/desktop/idle.rs
+index 2b8d0abce..874399c62 100644
+--- a/Devkit/gpui/src/desktop/idle.rs
++++ b/Devkit/gpui/src/desktop/idle.rs
+@@ -1,5 +1,5 @@
+ use gpui::{App, DispatchPhase, MouseDownEvent, Window};
+-use safer_ffi::prelude::*;
++#[cfg(test)]
+ use std::cell::Cell;
+ 
+ #[cfg(target_os = "linux")]
+@@ -9,6 +9,7 @@ mod wayland;
+ #[cfg(target_os = "windows")]
+ mod windows;
+ 
++#[cfg(test)]
+ thread_local! {
+     static RECEIVED: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
+ }
+@@ -19,6 +20,9 @@ pub fn received() {
+         super::activation::heard();
+         linux::heard();
+     }
++    #[cfg(target_os = "windows")]
++    windows::received();
++    #[cfg(test)]
+     if let Some(received) = RECEIVED.get() {
+         received();
+     }
+@@ -37,10 +41,12 @@ pub fn listen(window: &mut Window) {
+ pub fn watch(cx: &mut App) {
+     #[cfg(target_os = "linux")]
+     linux::started();
++    #[cfg(target_os = "windows")]
++    windows::received();
+     cx.intercept_keystrokes(|_, _, _| received()).detach();
+ }
+ 
+-#[ffi_export]
+-pub fn loom_input_observe(received: extern "C" fn()) {
++#[cfg(test)]
++pub fn observe(received: extern "C" fn()) {
+     RECEIVED.set(Some(received));
+ }
+diff --git a/Devkit/gpui/src/desktop/idle/windows.rs b/Devkit/gpui/src/desktop/idle/windows.rs
+index 6a96f3c2d..4949e60bc 100644
+--- a/Devkit/gpui/src/desktop/idle/windows.rs
++++ b/Devkit/gpui/src/desktop/idle/windows.rs
+@@ -1,12 +1,86 @@
++use super::super::audio::lock;
+ use safer_ffi::prelude::*;
++use std::sync::{LazyLock, Mutex};
+ use winsafe::{GetLastInputInfo, GetTickCount64};
+ 
+-#[ffi_export]
+-pub fn loom_idle_last_input() -> i64 {
+-    GetLastInputInfo().map_or(-1, |info| info.dwTime.into())
++const READING_SKEW: u32 = 60_000;
++
++struct Idle {
++    own_input: u64,
++    known: Option<(u32, u64)>,
++}
++
++static IDLE: LazyLock<Mutex<Idle>> = LazyLock::new(|| Mutex::new(Idle::new(GetTickCount64())));
++
++impl Idle {
++    fn new(now: u64) -> Self {
++        Self { own_input: now, known: None }
++    }
++
++    fn since_input_in_the_session(&mut self, reading: u32, now: u64) -> Option<u64> {
++        if let Some((known, tick)) = self.known
++            && known == reading
++            && tick <= now
++        {
++            return Some(now - tick);
++        }
++        let low = now as u32;
++        let elapsed = if reading.wrapping_sub(low) < READING_SKEW { 0 } else { low.wrapping_sub(reading).into() };
++        self.known = Some((reading, now.checked_sub(elapsed)?));
++        Some(elapsed)
++    }
++
++    fn milliseconds(&mut self, reading: Option<u32>, now: u64) -> u64 {
++        reading.and_then(|reading| self.since_input_in_the_session(reading, now)).unwrap_or(now.saturating_sub(self.own_input))
++    }
++}
++
++pub(super) fn received() {
++    lock(&IDLE).own_input = GetTickCount64();
+ }
+ 
+ #[ffi_export]
+-pub fn loom_idle_ticks() -> u64 {
+-    GetTickCount64()
++pub fn loom_idle_time() -> f64 {
++    let mut idle = lock(&IDLE);
++    let reading = GetLastInputInfo().ok().map(|info| info.dwTime);
++    idle.milliseconds(reading, GetTickCount64()) as f64 / 1000.
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const WRAP: u64 = 1 << 32;
++
++    #[test]
++    fn idle_time_is_the_tick_difference_also_when_the_tick_count_wraps() {
++        for (reading, now, expected) in [(10_000, 71_500, 61_500), (u32::MAX - 999, WRAP + 4_000, 5_000), (1_000, WRAP + 31_000, 30_000), (10_016, 10_000, 0), (6, WRAP - 10, 0)] {
++            assert_eq!(Idle::new(0).milliseconds(Some(reading), now), expected, "{reading} {now}");
++        }
++    }
++
++    #[test]
++    fn idle_time_keeps_growing_past_one_wrap() {
++        let mut idle = Idle::new(0);
++        assert_eq!(idle.milliseconds(Some(1_000), 61_000), 60_000);
++        assert_eq!(idle.milliseconds(Some(1_000), 61_000 + WRAP), 60_000 + WRAP);
++        assert_eq!(idle.milliseconds(Some(62_000), 63_000 + WRAP), 1_000);
++    }
++
++    #[test]
++    fn own_input_answers_when_windows_does_not() {
++        let mut idle = Idle::new(100_000);
++        assert_eq!(idle.milliseconds(None, 130_000), 30_000);
++        idle.own_input = 130_000;
++        assert_eq!(idle.milliseconds(None, 142_000), 12_000);
++        assert_eq!(idle.milliseconds(Some(140_000), 142_000), 2_000);
++        assert_eq!(Idle::new(596_000).milliseconds(Some(3_000_000_000), 600_000), 4_000);
++    }
++
++    #[test]
++    fn windows_knows_the_last_input() {
++        assert!(GetLastInputInfo().is_ok());
++        received();
++        assert!((0.0..GetTickCount64() as f64).contains(&loom_idle_time()));
++    }
+ }
+diff --git a/Devkit/gpui/src/desktop/layouts.rs b/Devkit/gpui/src/desktop/layouts.rs
+index 1fa5498f7..dfeb8f536 100644
+--- a/Devkit/gpui/src/desktop/layouts.rs
++++ b/Devkit/gpui/src/desktop/layouts.rs
+@@ -1,14 +1,50 @@
++use super::audio::lock;
+ use gpui::App;
+ use safer_ffi::prelude::*;
+-use std::cell::Cell;
++use std::{cell::Cell, sync::Mutex};
++
++#[derive(Clone, Debug, PartialEq)]
++struct Languages {
++    layout: u64,
++    all: Vec<String>,
++    selected: Option<String>,
++}
++
++static LANGUAGES: Mutex<Languages> = Mutex::new(Languages { layout: 0, all: Vec::new(), selected: None });
+ 
+ thread_local! {
+     static CHANGED: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
+ }
+ 
++fn language(layout: u64, tag: &str) -> Option<String> {
++    let code = tag.split(['-', '_']).next()?.to_ascii_lowercase();
++    let is_known = matches!(code.len(), 2 | 3) && code.bytes().all(|letter| letter.is_ascii_lowercase()) && !["und", "mul", "mis", "zxx"].contains(&code.as_str());
++    (layout != 0 && is_known).then_some(code)
++}
++
++fn languages(installed: &[(u64, String)], (layout, tag): (u64, String)) -> Languages {
++    let selected = language(layout, &tag);
++    let found = installed.iter().map(|(other, tag)| if *other == layout { selected.clone() } else { language(*other, tag) });
++    let mut all = Vec::new();
++    for language in found.chain([selected.clone()]).flatten() {
++        if !all.contains(&language) {
++            all.push(language);
++        }
++    }
++    Languages { layout, all, selected }
++}
++
++fn refresh() -> bool {
++    let now = languages(&loom_win32_shell::layouts(), loom_win32_shell::active_layout());
++    let mut known = lock(&LANGUAGES);
++    let changed = *known != now;
++    *known = now;
++    changed
++}
++
+ pub fn watch(cx: &mut App) {
+     cx.on_keyboard_layout_change(|_| {
+-        if let Some(changed) = CHANGED.get() {
++        if refresh() && let Some(changed) = CHANGED.get() {
+             changed();
+         }
+     })
+@@ -18,26 +54,74 @@ pub fn watch(cx: &mut App) {
+ #[ffi_export]
+ pub fn loom_keyboard_observe(changed: extern "C" fn()) {
+     CHANGED.set(Some(changed));
++    refresh();
+ }
+ 
+ #[ffi_export]
+-pub fn loom_keyboard_layouts(found: extern "C" fn(u64, char_p::Raw, bool)) {
+-    let installed = loom_win32_shell::layouts().into_iter().map(|layout| (layout, false));
+-    for ((handle, language), active) in installed.chain([(loom_win32_shell::active_layout(), true)]) {
++pub fn loom_keyboard_languages(found: extern "C" fn(char_p::Raw, bool)) {
++    let Languages { all, selected, .. } = lock(&LANGUAGES).clone();
++    for language in all {
++        let is_selected = selected.as_ref() == Some(&language);
+         if let Ok(language) = char_p::Box::try_from(language) {
+-            found(handle, language.as_ref().into(), active);
++            found(language.as_ref().into(), is_selected);
+         }
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
++    use super::*;
++
++    const US: u64 = 0x0409_0409;
++    const UK: u64 = 0x0809_0809;
++    const RU: u64 = 0x0419_0419;
++    const PASSING: u64 = 0x2000;
++
++    fn found(installed: &[(u64, &str)], active: (u64, &str)) -> (String, Option<String>) {
++        let installed: Vec<_> = installed.iter().map(|(layout, tag)| (*layout, (*tag).to_owned())).collect();
++        let languages = languages(&installed, (active.0, active.1.to_owned()));
++        (languages.all.join(","), languages.selected)
++    }
++
++    #[test]
++    fn a_tag_names_a_language_or_nothing() {
++        for (tag, code) in [("en-US", "en"), ("sr-Latn-RS", "sr"), ("it_IT", "it"), ("CHR-Cher-US", "chr"), ("de", "de")] {
++            assert_eq!(language(US, tag).as_deref(), Some(code), "{tag}");
++            assert_eq!(language(0, tag), None, "{tag}");
++        }
++        for tag in ["", "und", "zxx-US", "root", "x-custom", "f1-FR", "фр-FR"] {
++            assert_eq!(language(US, tag), None, "{tag}");
++        }
++    }
++
++    #[test]
++    fn each_language_is_listed_once_and_the_active_layout_may_come_first() {
++        let (us, uk, ru) = ((US, "en-US"), (UK, "en-GB"), (RU, "ru-RU"));
++        assert_eq!(found(&[us, uk], uk), ("en".into(), Some("en".into())));
++        assert_eq!(found(&[us, uk], ru), ("en,ru".into(), Some("ru".into())));
++        assert_eq!(found(&[ru, uk], ru), ("ru,en".into(), Some("ru".into())));
++        assert_eq!(found(&[], (0, "")), (String::new(), None));
++    }
++
++    #[test]
++    fn the_active_layout_names_a_handle_that_was_used_before() {
++        let installed = [(US, "en-US"), (PASSING, "fr-FR")];
++        assert_eq!(found(&installed, (PASSING, "it-IT")), ("en,it".into(), Some("it".into())));
++        assert_eq!(found(&installed, (PASSING, "")), ("en".into(), None));
++    }
++
++    #[test]
++    fn another_layout_of_the_same_language_is_a_change() {
++        let active = |layout, tag: &str| languages(&[(US, "en-US".into()), (UK, "en-GB".into())], (layout, tag.to_owned()));
++        assert_eq!(active(US, "en-US"), active(US, "en-US"));
++        assert_ne!(active(US, "en-US"), active(UK, "en-GB"));
++    }
++
+     #[test]
+-    fn the_installed_layouts_and_the_active_one_name_a_language() {
+-        let mut layouts = loom_win32_shell::layouts();
+-        assert!(!layouts.is_empty());
+-        layouts.push(loom_win32_shell::active_layout());
+-        println!("{layouts:x?}");
+-        assert!(layouts.iter().all(|(handle, language)| *handle != 0 && language.len() > 1));
++    fn the_system_names_a_language_and_a_second_look_changes_nothing() {
++        refresh();
++        assert!(!refresh());
++        let known = lock(&LANGUAGES).clone();
++        assert!(known.selected.is_some_and(|selected| known.all.contains(&selected)));
+     }
+ }
+diff --git a/Devkit/gpui/src/desktop/location.rs b/Devkit/gpui/src/desktop/location.rs
+new file mode 100644
+index 000000000..02ccb1ff0
+--- /dev/null
++++ b/Devkit/gpui/src/desktop/location.rs
+@@ -0,0 +1,292 @@
++use super::audio::lock;
++use safer_ffi::prelude::*;
++use std::{
++    collections::HashMap,
++    sync::{
++        LazyLock, Mutex,
++        mpsc::{self, Receiver, Sender},
++    },
++    thread,
++    time::{Duration, SystemTime, UNIX_EPOCH},
++};
++use windows::{
++    Devices::Geolocation::{GeolocationAccessStatus, Geolocator, Geoposition},
++    Foundation::{IReference, PropertyValue, TimeSpan},
++    Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus,
++    Win32::Foundation::E_ACCESSDENIED,
++    core::{Interface, Result},
++};
++use windows_future::IAsyncOperation;
++
++type Located = extern "C" fn(u32, LoomPlace);
++
++const TIMEOUT: Duration = Duration::from_secs(30);
++const MAXIMUM_AGE: Duration = Duration::from_secs(60);
++const TICKS_PER_SECOND: f64 = 10_000_000.;
++const FROM_1601_TO_1970: f64 = 11_644_473_600.;
++
++static SEARCHES: LazyLock<Mutex<HashMap<u32, Sender<Answer>>>> = LazyLock::new(Mutex::default);
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Failure {
++    Denied = 1,
++    Restricted = 3,
++    Unavailable = 4,
++}
++
++enum Answer {
++    Access(GeolocationAccessStatus),
++    Place(Result<LoomPlace>),
++    Cancelled,
++}
++
++/// What Windows doesn't know is NaN. `failure` is zero when there is a place.
++#[derive_ReprC]
++#[repr(C)]
++#[derive(Clone, Copy, Debug)]
++pub struct LoomPlace {
++    failure: u32,
++    latitude: f64,
++    longitude: f64,
++    accuracy: f64,
++    altitude: f64,
++    altitude_accuracy: f64,
++    heading: f64,
++    speed: f64,
++    time: f64,
++}
++
++impl LoomPlace {
++    fn failed(failure: Failure) -> Self {
++        let unknown = f64::NAN;
++        Self {
++            failure: failure as u32,
++            latitude: unknown,
++            longitude: unknown,
++            accuracy: unknown,
++            altitude: unknown,
++            altitude_accuracy: unknown,
++            heading: unknown,
++            speed: unknown,
++            time: unknown,
++        }
++    }
++
++    fn read(position: &Geoposition) -> Result<Self> {
++        let place = position.Coordinate()?;
++        let point = place.Point()?.Position()?;
++        let altitude_accuracy = known(place.AltitudeAccuracy());
++        Ok(Self {
++            failure: 0,
++            latitude: point.Latitude,
++            longitude: point.Longitude,
++            accuracy: place.Accuracy()?,
++            altitude: altitude(point.Altitude, altitude_accuracy),
++            altitude_accuracy,
++            heading: known(place.Heading()),
++            speed: known(place.Speed()),
++            time: measured(place.Timestamp()?.UniversalTime, now()),
++        })
++    }
++}
++
++fn known(value: Result<IReference<f64>>) -> f64 {
++    value.and_then(|value| value.Value()).unwrap_or(f64::NAN)
++}
++
++fn altitude(value: f64, accuracy: f64) -> f64 {
++    if accuracy.is_finite() && accuracy >= 0. { value } else { f64::NAN }
++}
++
++fn now() -> f64 {
++    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64()
++}
++
++fn measured(ticks: i64, received: f64) -> f64 {
++    if ticks > 0 { (ticks as f64 / TICKS_PER_SECOND - FROM_1601_TO_1970).min(received) } else { received }
++}
++
++fn refusal(access: Result<AppCapabilityAccessStatus>) -> Failure {
++    if access.is_ok_and(|access| access == AppCapabilityAccessStatus::DeniedBySystem) { Failure::Restricted } else { Failure::Denied }
++}
++
++fn refused() -> Failure {
++    refusal(super::capabilities::capability("location").and_then(|it| it.CheckAccess()))
++}
++
++fn span(time: Duration) -> TimeSpan {
++    TimeSpan { Duration: (time.as_secs_f64() * TICKS_PER_SECOND) as i64 }
++}
++
++fn search(meters: u32, answers: Sender<Answer>) -> Result<IAsyncOperation<Geoposition>> {
++    let locator = Geolocator::new()?;
++    locator.SetDesiredAccuracyInMeters(&PropertyValue::CreateUInt32(meters)?.cast::<IReference<u32>>()?)?;
++    let operation = locator.GetGeopositionAsyncWithAgeAndTimeout(span(MAXIMUM_AGE), span(TIMEOUT))?;
++    operation.when(move |position| _ = answers.send(Answer::Place(position.and_then(|position| LoomPlace::read(&position)))))?;
++    Ok(operation)
++}
++
++fn outcome<S>(
++    answers: &Receiver<Answer>,
++    patience: Duration,
++    start: impl FnOnce() -> Result<S>,
++    refused: impl FnOnce() -> Failure,
++    stop: impl FnOnce(S),
++) -> Option<LoomPlace> {
++    match answers.recv() {
++        Ok(Answer::Access(GeolocationAccessStatus::Allowed)) => {}
++        Ok(Answer::Access(GeolocationAccessStatus::Denied)) => return Some(LoomPlace::failed(refused())),
++        Ok(Answer::Cancelled) | Err(_) => return None,
++        Ok(_) => return Some(LoomPlace::failed(Failure::Unavailable)),
++    }
++    let (answer, started) = match start() {
++        Ok(started) => (answers.recv_timeout(patience), Some(started)),
++        Err(error) => (Ok(Answer::Place(Err(error))), None),
++    };
++    if let Some(started) = started {
++        stop(started);
++    }
++    match answer {
++        Ok(Answer::Place(Ok(place))) => Some(place),
++        Ok(Answer::Place(Err(error))) if error.code() == E_ACCESSDENIED => Some(LoomPlace::failed(refused())),
++        Ok(Answer::Cancelled) => None,
++        _ => Some(LoomPlace::failed(Failure::Unavailable)),
++    }
++}
++
++fn finish(id: u32, place: Option<LoomPlace>, reply: Located) {
++    let waiting = lock(&SEARCHES).remove(&id).is_some();
++    if let Some(place) = place.filter(|_| waiting) {
++        reply(id, place);
++    }
++}
++
++#[ffi_export]
++pub fn loom_location_find(id: u32, meters: u32, reply: Located) {
++    let (send, answers) = mpsc::channel();
++    lock(&SEARCHES).insert(id, send.clone());
++    let access = send.clone();
++    let asked = Geolocator::RequestAccessAsync()
++        .and_then(|answer| answer.when(move |status| _ = access.send(Answer::Access(status.unwrap_or_default()))));
++    if asked.is_err() {
++        let _ = send.send(Answer::Access(GeolocationAccessStatus::Unspecified));
++    }
++    let find = move || {
++        let place = outcome(&answers, TIMEOUT, || search(meters, send), refused, |operation| _ = operation.Cancel());
++        finish(id, place, reply);
++    };
++    if thread::Builder::new().name("loom-location".into()).spawn(find).is_err() {
++        finish(id, Some(LoomPlace::failed(Failure::Unavailable)), reply);
++    }
++}
++
++#[ffi_export]
++pub fn loom_location_cancel(id: u32) {
++    let search = lock(&SEARCHES).remove(&id);
++    if let Some(search) = search {
++        let _ = search.send(Answer::Cancelled);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::cell::Cell;
++    use windows::core::{Error, HRESULT};
++
++    const SOON: Duration = Duration::from_millis(20);
++    const ALLOWED: Answer = Answer::Access(GeolocationAccessStatus::Allowed);
++
++    fn place() -> LoomPlace {
++        LoomPlace { failure: 0, latitude: 50.45, longitude: 30.52, accuracy: 25., altitude: 120., altitude_accuracy: 8., heading: 90., speed: 1.5, time: 1000.5 }
++    }
++
++    fn error(code: u32) -> Error {
++        HRESULT::from_win32(code).into()
++    }
++
++    fn run(given: Vec<Answer>, start: Result<()>) -> (Option<u32>, usize, usize) {
++        let (send, answers) = mpsc::channel();
++        for answer in given {
++            send.send(answer).unwrap();
++        }
++        let (started, stopped) = (Cell::new(0), Cell::new(0));
++        let begin = || {
++            started.set(started.get() + 1);
++            start
++        };
++        let place = outcome(&answers, SOON, begin, || Failure::Restricted, |()| stopped.set(stopped.get() + 1));
++        (place.map(|place| place.failure), started.get(), stopped.get())
++    }
++
++    #[test]
++    fn an_allowed_search_returns_one_place_and_stops() {
++        assert_eq!(run(vec![ALLOWED, Answer::Place(Ok(place())), Answer::Place(Ok(place()))], Ok(())), (Some(0), 1, 1));
++    }
++
++    #[test]
++    fn a_search_without_access_never_starts() {
++        for (status, failure) in [(GeolocationAccessStatus::Denied, 3), (GeolocationAccessStatus::Unspecified, 4), (GeolocationAccessStatus(7), 4)] {
++            assert_eq!(run(vec![Answer::Access(status), Answer::Place(Ok(place()))], Ok(())), (Some(failure), 0, 0));
++        }
++    }
++
++    #[test]
++    fn a_failed_search_tells_a_refusal_from_other_errors() {
++        for (code, failure) in [(5, 3), (1460, 4)] {
++            assert_eq!(run(vec![ALLOWED, Answer::Place(Err(error(code)))], Ok(())), (Some(failure), 1, 1));
++            assert_eq!(run(vec![ALLOWED], Err(error(code))), (Some(failure), 1, 0));
++        }
++    }
++
++    #[test]
++    fn a_place_that_never_comes_ends_with_the_timeout() {
++        assert_eq!(run(vec![ALLOWED], Ok(())), (Some(4), 1, 1));
++    }
++
++    #[test]
++    fn a_cancelled_search_is_silent_at_every_stage() {
++        assert_eq!(run(vec![Answer::Cancelled, ALLOWED], Ok(())), (None, 0, 0));
++        assert_eq!(run(vec![ALLOWED, Answer::Cancelled, Answer::Place(Ok(place()))], Ok(())), (None, 1, 1));
++    }
++
++    #[test]
++    fn only_a_policy_of_the_system_is_a_restriction() {
++        let refused = [
++            Ok(AppCapabilityAccessStatus::DeniedBySystem),
++            Ok(AppCapabilityAccessStatus::NotDeclaredByApp),
++            Ok(AppCapabilityAccessStatus::DeniedByUser),
++            Err(error(5)),
++        ];
++        assert_eq!(refused.map(refusal), [Failure::Restricted, Failure::Denied, Failure::Denied, Failure::Denied]);
++    }
++
++    #[test]
++    fn a_place_keeps_only_what_windows_measured() {
++        assert_eq!(altitude(120., 8.), 120.);
++        assert!([f64::NAN, -1., f64::INFINITY].iter().all(|accuracy| altitude(120., *accuracy).is_nan()));
++        assert!(known(Err(error(5))).is_nan());
++        assert_eq!(measured(116_444_736_000_000_000 + 10_005_000_000, 5000.), 1000.5);
++        assert_eq!([measured(i64::MAX, 5000.), measured(0, 5000.), measured(-1, 5000.)], [5000.; 3]);
++        assert_eq!((span(MAXIMUM_AGE).Duration, span(TIMEOUT).Duration), (600_000_000, 300_000_000));
++    }
++
++    #[test]
++    #[ignore = "asks the location service of this computer"]
++    fn a_search_ends_once_and_a_cancelled_one_stays_silent() {
++        static ANSWERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
++        extern "C" fn located(id: u32, _: LoomPlace) {
++            lock(&ANSWERS).push(id);
++        }
++        loom_location_find(1, 3000, located);
++        loom_location_find(2, 3000, located);
++        loom_location_cancel(2);
++        let end = std::time::Instant::now() + TIMEOUT * 4;
++        while lock(&ANSWERS).is_empty() && std::time::Instant::now() < end {
++            thread::sleep(SOON);
++        }
++        thread::sleep(Duration::from_secs(1));
++        assert_eq!(*lock(&ANSWERS), [1]);
++        assert!(lock(&SEARCHES).is_empty());
++    }
++}
+diff --git a/Devkit/gpui/src/desktop/mod.rs b/Devkit/gpui/src/desktop/mod.rs
+index 46609fadd..f0f6df2b5 100644
+--- a/Devkit/gpui/src/desktop/mod.rs
++++ b/Devkit/gpui/src/desktop/mod.rs
+@@ -7,6 +7,9 @@ mod answer;
+ mod activation;
+ #[cfg(target_os = "linux")]
+ mod awake;
++#[cfg(target_os = "windows")]
++#[path = "awake/windows.rs"]
++mod awake;
+ mod audio;
+ #[cfg(any(target_os = "linux", target_os = "windows"))]
+ mod camera;
+@@ -70,6 +73,8 @@ mod keyboard;
+ mod launcher;
+ #[cfg(target_os = "windows")]
+ mod layouts;
++#[cfg(target_os = "windows")]
++mod location;
+ #[cfg(feature = "capture")]
+ mod lifecycle;
+ #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
+@@ -115,11 +120,13 @@ mod player;
+ mod programs;
+ #[cfg(target_os = "linux")]
+ mod portal;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "windows"))]
+ mod power;
+ #[cfg(target_os = "linux")]
+ mod previewer;
+ #[cfg(target_os = "windows")]
++mod proxy;
++#[cfg(target_os = "windows")]
+ mod preview;
+ #[cfg(target_os = "windows")]
+ mod processes;
+@@ -135,7 +142,7 @@ mod search;
+ mod secrets;
+ #[cfg(target_os = "linux")]
+ mod selection;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "windows"))]
+ mod session;
+ mod shade;
+ mod shader;
+diff --git a/Devkit/gpui/src/desktop/network.rs b/Devkit/gpui/src/desktop/network.rs
+index f6aaecadf..cd06e1d62 100644
+--- a/Devkit/gpui/src/desktop/network.rs
++++ b/Devkit/gpui/src/desktop/network.rs
+@@ -7,37 +7,23 @@ use windows::{
+     core::Result,
+ };
+ 
+-const LOCAL: u32 = 0x20;
+-const INTERNET: u32 = 0x40;
+-const FIXED: u32 = 0x2;
+-const VARIABLE: u32 = 0x4;
+-const OVER_LIMIT: u32 = 0x10000;
+-const ROAMING: u32 = 0x40000;
+-
+ #[derive_ReprC]
+ #[repr(C)]
+-#[derive(Clone, Copy, Debug, Default, PartialEq)]
++#[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct LoomNetwork {
+-    connectivity: u32,
+-    cost: u32,
+-    known: bool,
++    connected: bool,
++    metered: bool,
+ }
+ 
++const UNKNOWN: LoomNetwork = LoomNetwork { connected: true, metered: true };
++
+ static OBSERVED: Mutex<bool> = Mutex::new(false);
+ 
+ fn network(level: NetworkConnectivityLevel, cost: NetworkCostType, over_limit: bool, roaming: bool) -> LoomNetwork {
+-    let connectivity = match level {
+-        NetworkConnectivityLevel::None => 0,
+-        NetworkConnectivityLevel::InternetAccess => INTERNET,
+-        _ => LOCAL,
+-    };
+-    let cost = match cost {
+-        NetworkCostType::Fixed => FIXED,
+-        NetworkCostType::Variable => VARIABLE,
+-        _ => 0,
+-    };
+-    let limits = if over_limit { OVER_LIMIT } else { 0 } | if roaming { ROAMING } else { 0 };
+-    LoomNetwork { connectivity, cost: cost | limits, known: true }
++    LoomNetwork {
++        connected: level != NetworkConnectivityLevel::None,
++        metered: over_limit || roaming || matches!(cost, NetworkCostType::Fixed | NetworkCostType::Variable),
++    }
+ }
+ 
+ fn describe(profile: &ConnectionProfile) -> Result<LoomNetwork> {
+@@ -48,9 +34,9 @@ fn describe(profile: &ConnectionProfile) -> Result<LoomNetwork> {
+ #[ffi_export]
+ pub fn loom_network_state() -> LoomNetwork {
+     match NetworkInformation::GetInternetConnectionProfile() {
+-        Ok(profile) => describe(&profile).unwrap_or_default(),
+-        Err(error) if error.code().is_ok() => LoomNetwork { known: true, ..Default::default() },
+-        Err(_) => LoomNetwork::default(),
++        Ok(profile) => describe(&profile).unwrap_or(UNKNOWN),
++        Err(error) if error.code().is_ok() => LoomNetwork { connected: false, metered: false },
++        Err(_) => UNKNOWN,
+     }
+ }
+ 
+@@ -71,23 +57,26 @@ mod tests {
+     use super::*;
+ 
+     #[test]
+-    fn levels_and_costs_become_flags() {
++    fn a_routed_network_is_a_connection_and_a_limited_plan_roaming_or_an_exceeded_limit_costs_money() {
+         use {NetworkConnectivityLevel as Level, NetworkCostType as Cost};
+-        let flags = |level, cost, over_limit, roaming| {
+-            let state = network(level, cost, over_limit, roaming);
+-            assert!(state.known);
+-            (state.connectivity, state.cost)
++        let state = |level, cost, over_limit, roaming| {
++            let LoomNetwork { connected, metered } = network(level, cost, over_limit, roaming);
++            (connected, metered)
+         };
+-        assert_eq!(flags(Level::None, Cost::Unknown, false, false), (0, 0));
+-        assert_eq!(flags(Level::ConstrainedInternetAccess, Cost::Fixed, false, true), (0x20, 0x40002));
+-        assert_eq!(flags(Level::InternetAccess, Cost::Unrestricted, false, false), (0x40, 0));
+-        assert_eq!(flags(Level::InternetAccess, Cost::Variable, true, false), (0x40, 0x10004));
++        assert_eq!(state(Level::None, Cost::Unknown, false, false), (false, false));
++        for level in [Level::LocalAccess, Level::ConstrainedInternetAccess, Level::InternetAccess] {
++            assert_eq!(state(level, Cost::Unrestricted, false, false), (true, false));
++        }
++        for (cost, over_limit, roaming) in [(Cost::Fixed, false, false), (Cost::Variable, false, false), (Cost::Unrestricted, true, false), (Cost::Unknown, false, true)] {
++            assert_eq!(state(Level::InternetAccess, cost, over_limit, roaming), (true, true));
++        }
+     }
+ 
+     #[test]
+     fn windows_answers_and_accepts_an_observer() {
+         extern "C" fn changed() {}
+-        assert!(loom_network_state().known);
++        let profile = NetworkInformation::GetInternetConnectionProfile();
++        assert_eq!(loom_network_state(), profile.and_then(|profile| describe(&profile)).unwrap_or(LoomNetwork { connected: false, metered: false }));
+         loom_network_observe(changed);
+         assert!(*OBSERVED.lock().unwrap());
+     }
+diff --git a/Devkit/gpui/src/desktop/power.rs b/Devkit/gpui/src/desktop/power.rs
+index 9d44da0bd..81fd83eb7 100644
+--- a/Devkit/gpui/src/desktop/power.rs
++++ b/Devkit/gpui/src/desktop/power.rs
+@@ -1,33 +1,22 @@
+-use super::bus;
+-use futures::{
+-    StreamExt,
+-    future::{AbortHandle, Abortable},
+-};
+ use safer_ffi::prelude::*;
+ use std::{
+-    collections::{BTreeMap, HashMap, VecDeque},
+-    fs,
+-    num::NonZeroU32,
+-    path::Path,
+-    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+-    thread,
++    collections::{BTreeMap, VecDeque},
++    sync::{Mutex, MutexGuard, PoisonError},
+     time::{Duration, Instant},
+ };
+-use zbus::{Connection, Message, MessageStream, connection::Builder, fdo::DBusProxy, message::Type, zvariant::Value};
+ 
+-const SERVICE: &str = "org.freedesktop.UPower";
+-const PATH: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
+-const DEVICE: &str = "org.freedesktop.UPower.Device";
+-const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+-const BODY_LIMIT: usize = 64 << 10;
++#[cfg(target_os = "linux")]
++mod linux;
++#[cfg(target_os = "windows")]
++mod windows;
++#[cfg(target_os = "linux")]
++use linux::{Watch, watch};
++#[cfg(target_os = "windows")]
++use windows::{Watch, watch};
+ 
+ type Changed = extern "C" fn(u64, bool, f64);
+ 
+-const FIRST_RETRY: Duration = Duration::from_millis(250);
+-const MAX_RETRY: Duration = Duration::from_secs(30);
+-const POLL: Duration = Duration::from_secs(30);
+ const GRACE: Duration = Duration::from_secs(3);
+-const SUPPLIES: &str = "/sys/class/power_supply";
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ enum Battery {
+@@ -70,7 +59,7 @@ impl Readings {
+             let battery = match device {
+                 Some((present, percentage)) => {
+                     *since = None;
+-                    if present { level((percentage * 100.).round() / 100.).filter(|battery| *battery != Battery::Level(0.)) } else { Some(Battery::Absent) }
++                    if present { level((percentage * 100.).round() / 100.).filter(|battery| cfg!(target_os = "windows") || *battery != Battery::Level(0.)) } else { Some(Battery::Absent) }
+                 }
+                 None => {
+                     let since = *since.get_or_insert(now);
+@@ -83,83 +72,6 @@ impl Readings {
+     }
+ }
+ 
+-fn number(pack: &HashMap<String, String>, key: &str) -> Option<f64> {
+-    pack.get(key)?.parse().ok()
+-}
+-
+-fn charge(pack: &HashMap<String, String>) -> Option<(&'static str, f64, f64, f64)> {
+-    let minimum = |unit: &str| number(pack, &format!("{unit}_EMPTY")).or_else(|| number(pack, &format!("{unit}_EMPTY_DESIGN"))).unwrap_or(0.);
+-    let mut estimate = None;
+-    for threshold in ["FULL", "FULL_DESIGN"] {
+-        for unit in ["ENERGY", "CHARGE"] {
+-            let Some(full) = number(pack, &format!("{unit}_{threshold}")) else { continue };
+-            let current = format!("{unit}_NOW");
+-            if let Some(now) = number(pack, &current) {
+-                return Some((unit, now, full, minimum(unit)));
+-            }
+-            if estimate.is_some() || pack.contains_key(&current) {
+-                continue;
+-            }
+-            let Some(percent) = number(pack, "CAPACITY").filter(|percent| (0.0..=100.0).contains(percent)) else { continue };
+-            let empty = minimum(unit);
+-            estimate = Some((unit, empty + (full - empty) * percent / 100., full, empty));
+-        }
+-    }
+-    estimate
+-}
+-
+-fn system_battery(directory: &Path) -> Option<Battery> {
+-    let mut packs = Vec::new();
+-    let mut unreadable = false;
+-    for supply in fs::read_dir(directory).ok()? {
+-        let Ok(data) = supply.and_then(|supply| fs::read(supply.path().join("uevent"))) else {
+-            unreadable = true;
+-            continue;
+-        };
+-        let fields: HashMap<String, String> = String::from_utf8_lossy(&data)
+-            .lines()
+-            .filter_map(|line| line.strip_prefix("POWER_SUPPLY_")?.split_once('='))
+-            .filter(|(key, value)| !key.is_empty() && !value.

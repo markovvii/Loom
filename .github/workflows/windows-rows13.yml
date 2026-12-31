@@ -1,0 +1,87 @@
+name: Windows host tests in parts
+on:
+  push:
+    branches: [codex/qa28-windows-rows-13]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: 79db30ca2c8bc48c65e24b896c58c5039ae1a014
+  APP: b6694cb06f06eed8be34055cb7fbe9d9aa90f7b2
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  rust:
+    name: rust (${{ matrix.rows }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        rows: [th4]
+        os: [windows-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - name: Rust tests
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y dbus dbus-x11 xvfb libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+          fi
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          cat ../check/${{ matrix.rows }}-*.patch | tr -d '\r' > ../change.patch
+          git apply --index ../change.patch
+          cd Devkit/gpui
+          if [ "$RUNNER_OS" = Windows ]; then cargo test --locked -p loom_win32_shell --lib -- awake proxy registry resources session raw_input time_zone; fi
+          cargo test --locked --lib --features capture -- desktop::camera desktop::awake desktop::session desktop::proxy desktop::location desktop::capabilities desktop::resources desktop::network desktop::idle desktop::power desktop::workspace desktop::shortcuts desktop::layouts desktop::time_zone desktop::window::contact desktop::window::touch_tests keystrokes typed_input idle
+  program:
+    name: program (${{ matrix.rows }})
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        rows: [th4]
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - name: Sources
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          git -C loom checkout --quiet "$BASE"
+          cat check/${{ matrix.rows }}-*.patch | tr -d '\r' > change.patch
+          git -C loom apply --index ../change.patch
+          sed -i 's/^        prepareWrite(fileURLs: fileURLs, images: images)()$/        let publish = prepareWrite(fileURLs: fileURLs, images: images)\n        return publish()/' loom/Devkit/desktop/Sources/HostInput/HostPasteboard.swift
+          git -C loom diff | grep publish
+          cp loom/Devkit/desktop/Package.swift Package.full
+          python3 check/host_tests_only.py loom/Devkit/desktop/Package.swift
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          git -C app fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git -C app checkout --quiet "$APP"
+      - uses: actions/download-artifact@v4
+        with: {name: bridge, path: bridge, run-id: 52900283123, github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {name: 'window-el4', path: window, run-id: 52900283123, github-token: '${{ github.token }}'}
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Desktop program
+        run: |
+          root=$(cygpath -m "$PWD")
+          export LOOM_PLATFORM_SERVICES="$root/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$root/bridge" LOOM_HOST_LIBRARY="$root/window" LOOM_HOST_CAPTURE=0
+          cp Package.full loom/Devkit/desktop/Package.swift
+          cd loom/Devkit/desktop
+          swift build -j 2 --target LoomDesktop > ../../../build.log 2>&1 || { grep -anE '(^|[^n] )error:|Assertion|Stack dump|While |memory' ../../../build.log | cut -c1-600 | tail -60; tail -5 ../../../build.log; exit 1; }
+          grep -aE 'SystemTimeZone|HostProgram|Build' ../../../build.log | tail -5

@@ -1,0 +1,694 @@
+/gpui/windows_shell/src/awake.rs b/Devkit/gpui/windows_shell/src/awake.rs
+new file mode 100644
+index 000000000..0ca40cf01
+--- /dev/null
++++ b/Devkit/gpui/windows_shell/src/awake.rs
+@@ -0,0 +1,39 @@
++use std::{
++    sync::mpsc::{Sender, channel},
++    thread::{Builder, JoinHandle},
++};
++use windows::Win32::System::Power::{
++    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
++};
++
++pub struct Awake {
++    until: Option<Sender<()>>,
++    thread: Option<JoinHandle<()>>,
++}
++
++impl Awake {
++    pub fn start() -> Option<Self> {
++        let (until, end) = channel::<()>();
++        let (answer, accepted) = channel();
++        let hold = move || {
++            let needs = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED;
++            let is_held = unsafe { SetThreadExecutionState(needs) }.0 != 0;
++            _ = answer.send(is_held);
++            if is_held {
++                _ = end.recv();
++                unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
++            }
++        };
++        let thread = Builder::new().name("display-awake".into()).spawn(hold).ok()?;
++        accepted.recv().ok()?.then_some(Self { until: Some(until), thread: Some(thread) })
++    }
++}
++
++impl Drop for Awake {
++    fn drop(&mut self) {
++        self.until.take();
++        if let Some(thread) = self.thread.take() {
++            _ = thread.join();
++        }
++    }
++}
+diff --git a/Devkit/gpui/windows_shell/src/lib.rs b/Devkit/gpui/windows_shell/src/lib.rs
+index 34e582431..85b6ca7f8 100644
+--- a/Devkit/gpui/windows_shell/src/lib.rs
++++ b/Devkit/gpui/windows_shell/src/lib.rs
+@@ -2,6 +2,7 @@
+ 
+ mod pictures;
+ pub mod assistive;
++pub mod awake;
+ pub mod caption;
+ pub mod clipboard;
+ pub mod fault;
+@@ -11,13 +12,16 @@ pub mod hello;
+ pub mod menus;
+ pub mod passkey_creation;
+ pub mod preview;
++pub mod proxy;
+ mod quiet_hours;
+ pub mod raw_input;
++pub mod registry;
+ pub mod resources;
+ pub mod screen_share;
+ pub mod session;
+ pub mod speech;
+ pub mod spelling;
++pub mod time_zone;
+ pub mod web;
+ pub mod webcam;
+ 
+diff --git a/Devkit/gpui/windows_shell/src/proxy.rs b/Devkit/gpui/windows_shell/src/proxy.rs
+new file mode 100644
+index 000000000..967c2f7c5
+--- /dev/null
++++ b/Devkit/gpui/windows_shell/src/proxy.rs
+@@ -0,0 +1,273 @@
++use std::{
++    collections::HashMap,
++    ffi::c_void,
++    ptr::null_mut,
++    slice::from_raw_parts,
++    sync::{
++        LazyLock, Mutex, MutexGuard, PoisonError,
++        atomic::{AtomicUsize, Ordering},
++        mpsc::{self, Sender},
++    },
++    time::Duration,
++};
++use windows::{
++    Win32::{
++        Foundation::{ERROR_IO_PENDING, ERROR_SUCCESS, GlobalFree, HGLOBAL},
++        Networking::WinHttp::{
++            WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTO_DETECT_TYPE_DHCP,
++            WINHTTP_AUTO_DETECT_TYPE_DNS_A, WINHTTP_AUTOPROXY_AUTO_DETECT,
++            WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS,
++            WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
++            WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
++            WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_FLAG_ASYNC,
++            WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_INTERNET_SCHEME_SOCKS, WINHTTP_PROXY_INFO,
++            WINHTTP_PROXY_RESULT, WINHTTP_PROXY_RESULT_ENTRY, WinHttpCloseHandle,
++            WinHttpCreateProxyResolver, WinHttpFreeProxyResult,
++            WinHttpGetDefaultProxyConfiguration, WinHttpGetIEProxyConfigForCurrentUser,
++            WinHttpGetProxyForUrlEx, WinHttpGetProxyResult, WinHttpOpen, WinHttpSetStatusCallback,
++        },
++    },
++    core::{HSTRING, PCWSTR, PWSTR, w},
++};
++
++const PATIENCE: Duration = Duration::from_secs(30);
++
++static NEXT: AtomicUsize = AtomicUsize::new(1);
++static WAITING: LazyLock<Mutex<HashMap<usize, Sender<bool>>>> = LazyLock::new(Mutex::default);
++
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Settings {
++    pub detects: bool,
++    pub script: String,
++    pub proxy: String,
++    pub bypass: String,
++}
++
++struct Handle(*mut c_void);
++
++impl Drop for Handle {
++    fn drop(&mut self) {
++        let _ = unsafe { WinHttpCloseHandle(self.0) };
++    }
++}
++
++fn waiting() -> MutexGuard<'static, HashMap<usize, Sender<bool>>> {
++    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++fn text(value: PWSTR) -> String {
++    if value.is_null() {
++        String::new()
++    } else {
++        String::from_utf16_lossy(unsafe { value.as_wide() })
++    }
++}
++
++fn taken(value: PWSTR) -> String {
++    let taken = text(value);
++    if !value.is_null() {
++        let _ = unsafe { GlobalFree(Some(HGLOBAL(value.0.cast()))) };
++    }
++    taken
++}
++
++fn of_the_user() -> Option<Settings> {
++    let mut found = WINHTTP_CURRENT_USER_IE_PROXY_CONFIG::default();
++    unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut found) }.ok()?;
++    Some(Settings {
++        detects: found.fAutoDetect.as_bool(),
++        script: taken(found.lpszAutoConfigUrl),
++        proxy: taken(found.lpszProxy),
++        bypass: taken(found.lpszProxyBypass),
++    })
++}
++
++fn of_the_machine() -> Option<Settings> {
++    let mut found = WINHTTP_PROXY_INFO::default();
++    unsafe { WinHttpGetDefaultProxyConfiguration(&mut found) }.ok()?;
++    let (proxy, bypass) = (taken(found.lpszProxy), taken(found.lpszProxyBypass));
++    if found.dwAccessType == WINHTTP_ACCESS_TYPE_NO_PROXY {
++        return Some(Settings::default());
++    }
++    Some(Settings {
++        proxy,
++        bypass,
++        ..Settings::default()
++    })
++}
++
++pub fn settings() -> Settings {
++    of_the_user().or_else(of_the_machine).unwrap_or_default()
++}
++
++unsafe extern "system" fn answered(
++    _: *mut c_void,
++    id: usize,
++    status: u32,
++    _: *mut c_void,
++    _: u32,
++) {
++    let found = status == WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE;
++    if (found || status == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR)
++        && let Some(waiting) = waiting().remove(&id)
++    {
++        let _ = waiting.send(found);
++    }
++}
++
++fn described(entry: &WINHTTP_PROXY_RESULT_ENTRY) -> String {
++    if entry.fBypass.as_bool() || !entry.fProxy.as_bool() {
++        return "DIRECT".into();
++    }
++    let host = text(entry.pwszProxy);
++    if host.is_empty() || entry.ProxyPort == 0 {
++        return "PROXY".into();
++    }
++    let kind = match entry.ProxyScheme {
++        WINHTTP_INTERNET_SCHEME_SOCKS => "SOCKS",
++        WINHTTP_INTERNET_SCHEME_HTTPS => "HTTPS",
++        _ => "PROXY",
++    };
++    if host.contains(':') && !host.starts_with('[') {
++        format!("{kind} [{host}]:{}", entry.ProxyPort)
++    } else {
++        format!("{kind} {host}:{}", entry.ProxyPort)
++    }
++}
++
++fn result(resolver: &Handle) -> Option<String> {
++    let mut found = WINHTTP_PROXY_RESULT::default();
++    if unsafe { WinHttpGetProxyResult(resolver.0, &mut found) } != ERROR_SUCCESS.0 {
++        return None;
++    }
++    let entries = if found.cEntries == 0 || found.pEntries.is_null() {
++        &[]
++    } else {
++        unsafe { from_raw_parts(found.pEntries, found.cEntries as usize) }
++    };
++    let described: Vec<_> = entries.iter().map(described).collect();
++    unsafe { WinHttpFreeProxyResult(&mut found) };
++    (!described.is_empty()).then(|| described.join("; "))
++}
++
++fn ask(session: &Handle, url: &HSTRING, detects: bool, script: &HSTRING) -> Option<String> {
++    let mut resolver = null_mut();
++    if unsafe { WinHttpCreateProxyResolver(session.0, &mut resolver) } != ERROR_SUCCESS.0 {
++        return None;
++    }
++    let resolver = Handle(resolver);
++    let wanted =
++        WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR;
++    unsafe { WinHttpSetStatusCallback(resolver.0, Some(answered), wanted, 0) };
++    let mut options = WINHTTP_AUTOPROXY_OPTIONS::default();
++    if detects {
++        options.dwFlags |= WINHTTP_AUTOPROXY_AUTO_DETECT;
++        options.dwAutoDetectFlags = WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A;
++    }
++    if !script.is_empty() {
++        options.dwFlags |= WINHTTP_AUTOPROXY_CONFIG_URL;
++        options.lpszAutoConfigUrl = PCWSTR(script.as_ptr());
++    }
++    let id = NEXT.fetch_add(1, Ordering::Relaxed);
++    let (send, answer) = mpsc::channel();
++    waiting().insert(id, send);
++    let status = unsafe { WinHttpGetProxyForUrlEx(resolver.0, url, &options, Some(id)) };
++    let found = status == ERROR_SUCCESS.0
++        || status == ERROR_IO_PENDING.0 && answer.recv_timeout(PATIENCE) == Ok(true);
++    waiting().remove(&id);
++    let proxy = if found { result(&resolver) } else { None };
++    unsafe {
++        WinHttpSetStatusCallback(resolver.0, None, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS, 0)
++    };
++    proxy
++}
++
++pub fn automatic(url: &str, detects: bool, script: &str) -> Option<String> {
++    let session = unsafe {
++        WinHttpOpen(
++            w!("Telegram"),
++            WINHTTP_ACCESS_TYPE_NO_PROXY,
++            None,
++            None,
++            WINHTTP_FLAG_ASYNC,
++        )
++    };
++    if session.is_null() {
++        return None;
++    }
++    let session = Handle(session);
++    let (url, script) = (HSTRING::from(url), HSTRING::from(script));
++    let detected = if detects {
++        ask(&session, &url, true, &script)
++    } else {
++        None
++    };
++    detected.or_else(|| {
++        if script.is_empty() {
++            None
++        } else {
++            ask(&session, &url, false, &script)
++        }
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use windows::Win32::Networking::WinHttp::{
++        WINHTTP_INTERNET_SCHEME, WINHTTP_INTERNET_SCHEME_HTTP,
++    };
++
++    fn entry(
++        host: &HSTRING,
++        port: u16,
++        scheme: WINHTTP_INTERNET_SCHEME,
++    ) -> WINHTTP_PROXY_RESULT_ENTRY {
++        WINHTTP_PROXY_RESULT_ENTRY {
++            fProxy: true.into(),
++            fBypass: false.into(),
++            ProxyScheme: scheme,
++            pwszProxy: PWSTR(host.as_ptr().cast_mut()),
++            ProxyPort: port,
++        }
++    }
++
++    #[test]
++    fn an_answer_of_a_script_names_its_proxies() {
++        let (name, address, bracketed, nothing) = (
++            HSTRING::from("proxy.example"),
++            HSTRING::from("::1"),
++            HSTRING::from("[::1]"),
++            HSTRING::new(),
++        );
++        let given = [
++            (&name, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "SOCKS proxy.example:1080"),
++            (&name, 443, WINHTTP_INTERNET_SCHEME_HTTPS, "HTTPS proxy.example:443"),
++            (&name, 3128, WINHTTP_INTERNET_SCHEME_HTTP, "PROXY proxy.example:3128"),
++            (&address, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "SOCKS [::1]:1080"),
++            (&bracketed, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "SOCKS [::1]:1080"),
++            (&name, 0, WINHTTP_INTERNET_SCHEME_SOCKS, "PROXY"),
++            (&nothing, 1080, WINHTTP_INTERNET_SCHEME_SOCKS, "PROXY"),
++        ];
++        for (host, port, scheme, expected) in given {
++            assert_eq!(described(&entry(host, port, scheme)), expected);
++        }
++        let mut direct = entry(&name, 1080, WINHTTP_INTERNET_SCHEME_SOCKS);
++        direct.fBypass = true.into();
++        assert_eq!(described(&direct), "DIRECT");
++        direct.fBypass = false.into();
++        direct.fProxy = false.into();
++        assert_eq!(described(&direct), "DIRECT");
++    }
++
++    #[test]
++    fn windows_tells_the_settings_of_this_user() {
++        assert_eq!(settings(), settings());
++        assert!(of_the_user().is_some() && of_the_machine().is_some());
++    }
++
++    #[test]
++    fn a_search_without_detection_or_a_script_asks_nothing() {
++        assert_eq!(automatic("https://example.org/", false, ""), None);
++    }
++}
+diff --git a/Devkit/gpui/windows_shell/src/registry.rs b/Devkit/gpui/windows_shell/src/registry.rs
+new file mode 100644
+index 000000000..a84f477b0
+--- /dev/null
++++ b/Devkit/gpui/windows_shell/src/registry.rs
+@@ -0,0 +1,150 @@
++use std::{sync::Arc, thread::Builder};
++use windows::{
++    Win32::{
++        Foundation::{HANDLE, WAIT_EVENT, WAIT_OBJECT_0},
++        System::{
++            Registry::{
++                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY,
++                REG_NOTIFY_CHANGE_LAST_SET, RegNotifyChangeKeyValue, RegOpenKeyExW,
++            },
++            Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
++        },
++    },
++    core::{HSTRING, Owned, Result},
++};
++
++struct Key {
++    key: Owned<HKEY>,
++    changes: Owned<HANDLE>,
++}
++
++unsafe impl Send for Key {}
++
++struct Stop(Owned<HANDLE>);
++
++unsafe impl Send for Stop {}
++unsafe impl Sync for Stop {}
++
++pub struct RegistryWatch(Arc<Stop>);
++
++impl RegistryWatch {
++    pub fn new(path: &str, changed: impl FnMut() + Send + 'static) -> Result<Self> {
++        Self::follow(HKEY_CURRENT_USER, path, changed)
++    }
++
++    pub fn of_machine(path: &str, changed: impl FnMut() + Send + 'static) -> Result<Self> {
++        Self::follow(HKEY_LOCAL_MACHINE, path, changed)
++    }
++
++    fn follow(
++        root: HKEY,
++        path: &str,
++        mut changed: impl FnMut() + Send + 'static,
++    ) -> Result<Self> {
++        let mut key = HKEY::default();
++        let (watched, stop) = unsafe {
++            RegOpenKeyExW(
++                root,
++                &HSTRING::from(path),
++                None,
++                KEY_NOTIFY,
++                &mut key,
++            )
++            .ok()?;
++            let key = Owned::new(key);
++            let changes = Owned::new(CreateEventW(None, false, false, None)?);
++            let stop = Owned::new(CreateEventW(None, true, false, None)?);
++            (Key { key, changes }, Arc::new(Stop(stop)))
++        };
++        let stopped = stop.clone();
++        let watch = move || {
++            let watched = watched;
++            let armed = || unsafe {
++                RegNotifyChangeKeyValue(
++                    *watched.key,
++                    true,
++                    REG_NOTIFY_CHANGE_LAST_SET,
++                    Some(*watched.changes),
++                    true,
++                )
++            };
++            while armed().is_ok() {
++                changed();
++                let events = [*stopped.0, *watched.changes];
++                if unsafe { WaitForMultipleObjects(&events, false, INFINITE) }
++                    != WAIT_EVENT(WAIT_OBJECT_0.0 + 1)
++                {
++                    break;
++                }
++            }
++        };
++        Builder::new().name("loom-registry".into()).spawn(watch)?;
++        Ok(Self(stop))
++    }
++}
++
++impl Drop for RegistryWatch {
++    fn drop(&mut self) {
++        let _ = unsafe { SetEvent(*self.0.0) };
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{
++        process,
++        sync::mpsc::{self, Receiver},
++        time::Duration,
++    };
++    use windows::{
++        Win32::System::Registry::{REG_SZ, RegDeleteTreeW, RegSetKeyValueW},
++        core::w,
++    };
++
++    const LONG: Duration = Duration::from_secs(10);
++    const SHORT: Duration = Duration::from_millis(300);
++
++    fn write(path: &str, value: &str) {
++        let units: Vec<u16> = value.encode_utf16().chain([0]).collect();
++        let size = (units.len() * 2) as u32;
++        let written = unsafe {
++            RegSetKeyValueW(
++                HKEY_CURRENT_USER,
++                &HSTRING::from(path),
++                w!("Value"),
++                REG_SZ.0,
++                Some(units.as_ptr().cast()),
++                size,
++            )
++        };
++        assert!(written.is_ok());
++    }
++
++    fn watch(path: &str) -> (Result<RegistryWatch>, Receiver<()>) {
++        let (send, notices) = mpsc::channel();
++        (RegistryWatch::new(path, move || _ = send.send(())), notices)
++    }
++
++    #[test]
++    fn a_key_and_the_keys_inside_are_followed_until_the_watch_ends() {
++        let path = format!(r"Software\LoomRegistryWatch-{}", process::id());
++        write(&path, "first");
++        let (watching, notices) = watch(&path);
++        assert!(watching.is_ok() && notices.recv_timeout(LONG).is_ok());
++        for (place, value) in [(path.clone(), "second"), (format!(r"{path}\Inside"), "third")] {
++            write(&place, value);
++            assert!(notices.recv_timeout(LONG).is_ok());
++        }
++        while notices.recv_timeout(SHORT).is_ok() {}
++        drop(watching);
++        write(&path, "fourth");
++        assert!(notices.recv_timeout(LONG).is_err());
++        let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&path)) };
++    }
++
++    #[test]
++    fn a_missing_key_is_not_followed() {
++        assert!(watch(r"Software\LoomRegistryWatch-missing").0.is_err());
++    }
++}
+diff --git a/Devkit/gpui/windows_shell/src/resources.rs b/Devkit/gpui/windows_shell/src/resources.rs
+index 39dc77275..70eff59f5 100644
+--- a/Devkit/gpui/windows_shell/src/resources.rs
++++ b/Devkit/gpui/windows_shell/src/resources.rs
+@@ -3,7 +3,7 @@ use std::{
+     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+     ptr::{null_mut, with_exposed_provenance_mut},
+     sync::{Arc, OnceLock},
+-    thread::{Builder, JoinHandle},
++    thread::Builder,
+ };
+ use windows::{
+     Win32::{
+@@ -14,13 +14,12 @@ use windows::{
+                 LowMemoryResourceNotification,
+             },
+             Power::{
+-                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerSettingRegisterNotification,
+-                PowerSettingUnregisterNotification,
++                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, GetSystemPowerStatus, HPOWERNOTIFY,
++                PowerSettingRegisterNotification, PowerSettingUnregisterNotification,
++                SYSTEM_POWER_STATUS,
+             },
+             SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING},
+-            Threading::{
+-                CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+-            },
++            Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
+         },
+         UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK,
+     },
+@@ -79,6 +78,12 @@ impl Drop for PowerWatch {
+     }
+ }
+ 
++pub fn battery() -> Option<(u8, u8)> {
++    let mut status = SYSTEM_POWER_STATUS::default();
++    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
++    Some((status.BatteryFlag, status.BatteryLifePercent))
++}
++
+ fn raw(handle: &OwnedHandle) -> HANDLE {
+     HANDLE(handle.as_raw_handle())
+ }
+@@ -96,43 +101,38 @@ fn memory(low: bool) -> Result<OwnedHandle> {
+     }
+ }
+ 
+-pub fn memory_is(low: bool) -> bool {
+-    memory(low).is_ok_and(|level| unsafe { WaitForSingleObject(raw(&level), 0) } == WAIT_OBJECT_0)
++fn reached(level: &OwnedHandle) -> bool {
++    unsafe { WaitForSingleObject(raw(level), 0) == WAIT_OBJECT_0 }
+ }
+ 
+-pub struct MemoryWatch {
+-    stop: Arc<OwnedHandle>,
+-    thread: Option<JoinHandle<()>>,
+-}
++pub struct MemoryWatch(Arc<OwnedHandle>);
+ 
+ impl MemoryWatch {
+-    pub fn new(low: bool, changed: Changed) -> Result<Self> {
++    pub fn new(low: bool, mut read: impl FnMut(bool) + Send + 'static) -> Result<Self> {
+         let level = memory(low)?;
+         let stop = Arc::new(unsafe {
+             OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None)?.0)
+         });
+         let stopped = stop.clone();
+         let watch = move || {
+-            while unsafe { WaitForMultipleObjects(&[raw(&stopped), raw(&level)], false, INFINITE) }
+-                == WAIT_EVENT(WAIT_OBJECT_0.0 + 1)
+-            {
+-                changed();
+-                if unsafe { WaitForSingleObject(raw(&stopped), PAUSE) } != WAIT_TIMEOUT {
++            loop {
++                let lasts = reached(&level);
++                read(lasts);
++                let handles = [raw(&stopped), raw(&level)];
++                let awaited = if lasts { &handles[..1] } else { &handles[..] };
++                let woken = unsafe { WaitForMultipleObjects(awaited, false, PAUSE) };
++                if woken != WAIT_TIMEOUT && woken != WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
+                     break;
+                 }
+             }
+         };
+-        Ok(Self {
+-            stop,
+-            thread: Some(Builder::new().name("loom-memory".into()).spawn(watch)?),
+-        })
++        Builder::new().name("loom-memory".into()).spawn(watch)?;
++        Ok(Self(stop))
+     }
+ }
+ 
+ impl Drop for MemoryWatch {
+     fn drop(&mut self) {
+-        if unsafe { SetEvent(raw(&self.stop)) }.is_ok() {
+-            let _ = self.thread.take().map(JoinHandle::join);
+-        }
++        let _ = unsafe { SetEvent(raw(&self.0)) };
+     }
+ }
+diff --git a/Devkit/gpui/windows_shell/src/time_zone.rs b/Devkit/gpui/windows_shell/src/time_zone.rs
+new file mode 100644
+index 000000000..c3ec64cf5
+--- /dev/null
++++ b/Devkit/gpui/windows_shell/src/time_zone.rs
+@@ -0,0 +1,77 @@
++use windows::{
++    Win32::{
++        Globalization::{U_ZERO_ERROR, ucal_getTimeZoneIDForWindowsID},
++        System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation},
++    },
++    core::PCSTR,
++};
++
++const STANDARD: u32 = 1;
++const DAYLIGHT: u32 = 2;
++
++#[derive(Debug, PartialEq)]
++pub struct Zone {
++    pub name: Option<String>,
++    pub minutes: i32,
++    pub ignores_daylight: bool,
++}
++
++fn name(key: &[u16]) -> Option<String> {
++    let length = key.iter().position(|unit| *unit == 0).unwrap_or(key.len());
++    let mut units = [0; 128];
++    let mut status = U_ZERO_ERROR;
++    let count = unsafe {
++        ucal_getTimeZoneIDForWindowsID(
++            key.as_ptr(),
++            length as i32,
++            PCSTR::null(),
++            units.as_mut_ptr(),
++            units.len() as i32,
++            &mut status,
++        )
++    };
++    let count = usize::try_from(count).ok().filter(|count| *count > 0)?;
++    (status == U_ZERO_ERROR).then(|| String::from_utf16_lossy(&units[..count]))
++}
++
++pub fn zone() -> Option<Zone> {
++    let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
++    let season = match unsafe { GetDynamicTimeZoneInformation(&mut zone) } {
++        0 => 0,
++        STANDARD => zone.StandardBias,
++        DAYLIGHT => zone.DaylightBias,
++        _ => return None,
++    };
++    Some(Zone {
++        name: name(&zone.TimeZoneKeyName),
++        minutes: -(zone.Bias + season),
++        ignores_daylight: zone.DynamicDaylightTimeDisabled,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_names_of_windows_become_known_names() {
++        let cases = [
++            ("W. Europe Standard Time", Some("Europe/Berlin")),
++            ("Eastern Standard Time", Some("America/New_York")),
++            ("Russian Standard Time", Some("Europe/Moscow")),
++            ("UTC", Some("Etc/UTC")),
++            ("RTZ 2 (зима)", None),
++            ("", None),
++        ];
++        for (key, found) in cases {
++            let units: Vec<u16> = key.encode_utf16().chain([0, 65]).collect();
++            assert_eq!(name(&units).as_deref(), found, "{key}");
++        }
++    }
++
++    #[test]
++    fn this_computer_has_a_zone() {
++        let zone = zone().unwrap();
++        assert!(zone.name.is_some() && zone.minutes.abs() <= 14 * 60);
++    }
++}
