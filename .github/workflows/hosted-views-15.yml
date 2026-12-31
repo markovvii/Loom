@@ -1,0 +1,88 @@
+name: Hosted views
+on:
+  push:
+    branches: [codex/qa28-hosted-views-15]
+permissions:
+  contents: read
+env:
+  BASE: 408ddf25f8a83d168b4a70450f860adaf06eb02d
+  APP: 71f0caf0fc7d3ad807715cd3fb1a518fb38107d1
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  HEAD: a8a4e6293fcd98a968d0595f762581f78526fc5b
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Loom with the change
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch codex/hosted-views-pointer https://github.com/markovvii/Loom.git loom
+          cd loom
+          git checkout --quiet "$HEAD"
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+      - name: Lints of the bridge
+        if: runner.os == 'Linux'
+        working-directory: loom
+        run: python3 -B tools/lint-bridges --ci
+      - name: Page tests
+        working-directory: loom/rust
+        run: |
+          cargo test --locked -p loom-runtime --lib -- access:: controls::
+          cargo test --locked -p loom-bridge --lib -- page::
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      SIDE: after
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - name: Loom with the change
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch codex/hosted-views-pointer https://github.com/markovvii/Loom.git loom
+          cd loom
+          if [ "after" = after ]; then git checkout --quiet "$HEAD"; else git checkout --quiet "$BASE"; fi
+          git log -1 --format='%H %s'
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        if: runner.os == 'Linux'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@main
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Compile the renderer
+        run: |
+          cd loom
+          swift build --target LoomRenderer > ../quick.log 2>&1 && echo "THE RENDERER COMPILES" || { grep -aE -A4 'error:' ../quick.log | cut -c1-400 | sort -u | head -60; tail -5 ../quick.log | cut -c1-300; exit 1; }
