@@ -1,0 +1,1976 @@
+diff --git a/docs/STATE_MACHINES.md b/docs/STATE_MACHINES.md
+index d1aca2099ae7eb6c0cc9316d2f0a2a59cd12ae97..f698f6b8a143760b634ec867240769e1629ad6da 100644
+--- a/docs/STATE_MACHINES.md
++++ b/docs/STATE_MACHINES.md
+@@ -1315,7 +1315,7 @@ Archived [avatar-clip-cache tests](https://github.com/TelegramMessenger/telegram
+ 
+ ### Memory shortages (`PlatformMemoryPressure`)
+ 
+-`Platform.current.memoryPressure` reports a warning or critical level to `MemoryPressureMonitor`, `DocumentMemoryPressure` and the widget feeds. `MacMemoryPressure` passes on every event of a `DispatchSource`. `LinuxMemoryPressure` listens to the `LowMemoryWarning` signal of the `MemoryMonitor` portal (50–254 warning, 255 critical) and reads the `avg10` stalls of `/proc/pressure/memory` and of the app's control group every 10 s (`some` at 5 % warning, `full` at 5 % critical). Stalls of the whole system count only while at most half of the memory is available. `WindowsMemoryPressure` reads the status at the low-memory notification and every 10 s: low physical memory or less than 10 % of the commit limit left is a warning, less than 5 % is critical. On Linux and Windows each observer has a `PlatformMemoryShortages`, so that one long shortage does not empty the caches again and again:
++`Platform.current.memoryPressure` reports a warning or critical level to `MemoryPressureMonitor`, `DocumentMemoryPressure` and the widget feeds. `MacMemoryPressure` passes on every event of a `DispatchSource`. `LinuxMemoryPressure` listens to the `LowMemoryWarning` signal of the `MemoryMonitor` portal (50–254 warning, 255 critical) and reads the `avg10` stalls of `/proc/pressure/memory` and of the app's control group every 10 s (`some` at 5 % warning, `full` at 5 % critical). Stalls of the whole system count only while at most half of the memory is available. On Windows the Rust host of Loom reads the status at the low-memory notification and every 10 s: low physical memory or less than 10 % of the commit limit left is a warning, less than 5 % is critical. On Linux and Windows each observer has a `PlatformMemoryShortages`, so that one long shortage does not empty the caches again and again:
+ 
+ | State | Event | Guard | Transition |
+ |---|---|---|---|
+@@ -1328,7 +1328,7 @@ Archived [avatar-clip-cache tests](https://github.com/TelegramMessenger/telegram
+ | Any | Another level while a report waits for the observer's queue | — | Deliver one report with the worse level |
+ | Any | Observation cancelled or released | — | Stop the sources; a report on its way is dropped |
+ 
+-The app on Linux and Windows gets its D-Bus and Win32 hosts from Loom's desktop shell. Regression: `PlatformMemoryPressureTests`, `LinuxMemoryPressureTests`, `WindowsMemoryPressureTests`, `MacMemoryPressureTests`.
++The app on Linux and Windows gets its D-Bus and Win32 hosts from Loom's desktop shell. Regression: `PlatformMemoryPressureTests`, `LinuxMemoryPressureTests`, `MacMemoryPressureTests`.
+ 
+ ### Time zone while the app runs (`LinuxTimeZone`)
+ 
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsApplication.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsApplication.swift
+index 704685cf0af7d5442b2937cdfdc2679cd014ec52..c5e7385de6e90154cb7166a0b84f80d7fd6efa29 100644
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsApplication.swift
++++ b/packages/PlatformServices/Sources/PlatformWindows/WindowsApplication.swift
+@@ -24,7 +24,7 @@ public final class WindowsApplication: DesktopApplication, PlatformApplication {
+     private let displayAwake: WindowsDisplayAwake?
+     private var attentionRequests = 0
+ 
+-    public init(host: WindowsApplicationHost, center: NotificationCenter = .default, displayAwake: WindowsDisplayAwake? = .system) {
++    public init(host: WindowsApplicationHost, center: NotificationCenter = .default, displayAwake: WindowsDisplayAwake? = nil) {
+         self.program = WindowsRestart.currentProgram()
+         self.host = host
+         self.displayAwake = displayAwake
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsCapturePermissions.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsCapturePermissions.swift
+index 0a8db854053bf09c452e368fa810a9d822ca9010..f25ad2a2abc9d992699b595d7f6fb71637283661 100644
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsCapturePermissions.swift
++++ b/packages/PlatformServices/Sources/PlatformWindows/WindowsCapturePermissions.swift
+@@ -1,6 +1,10 @@
+ import Foundation
+ import PlatformServices
+ 
++public enum WindowsCapabilityAccess: Int32, Sendable {
++    case deniedBySystem = 0, notDeclaredByApp = 1, deniedByUser = 2, userPromptRequired = 3, allowed = 4
++}
++
+ public protocol WindowsCaptureHost: AnyObject {
+     func access(to device: PlatformCaptureDevice) -> Int32?
+     func requestAccess(to device: PlatformCaptureDevice, reply: @escaping (_ status: Int32?) -> Void)
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsExecutionState.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsExecutionState.swift
+deleted file mode 100644
+index df486f725bbf99dc3e6a17d7e4339de7f2c3d8ed..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsExecutionState.swift
++++ /dev/null
+@@ -1,79 +0,0 @@
+-import Foundation
+-#if os(Windows)
+-import WinSDK
+-#endif
+-
+-struct WindowsExecutionState: OptionSet {
+-    let rawValue: UInt32
+-
+-    static let system = WindowsExecutionState(rawValue: 0x1)
+-    static let display = WindowsExecutionState(rawValue: 0x2)
+-    static let continuous = WindowsExecutionState(rawValue: 0x8000_0000)
+-}
+-
+-private extension WindowsPowerRequestKind {
+-    var state: WindowsExecutionState { self == .system ? .system : .display }
+-}
+-
+-final class WindowsThreadPowerRequest: WindowsPowerRequest {
+-    private let condition = NSCondition()
+-    private var held: WindowsExecutionState = .continuous
+-    private var pending: WindowsExecutionState?
+-    private var accepted = false
+-    private var closed = false
+-
+-    init(apply: @escaping (WindowsExecutionState) -> Bool) {
+-        let thread = Thread { [self] in serve(apply) }
+-        thread.name = "display-awake"
+-        thread.start()
+-    }
+-
+-    func set(_ kind: WindowsPowerRequestKind) -> Bool { change { $0.union(kind.state) } }
+-    func clear(_ kind: WindowsPowerRequestKind) { _ = change { $0.subtracting(kind.state) } }
+-
+-    func close() {
+-        condition.lock()
+-        defer { condition.unlock() }
+-        closed = true
+-        condition.broadcast()
+-    }
+-
+-    private func change(_ next: (WindowsExecutionState) -> WindowsExecutionState) -> Bool {
+-        condition.lock()
+-        defer { condition.unlock() }
+-        while pending != nil { condition.wait() }
+-        guard !closed else { return false }
+-        let state = next(held)
+-        pending = state
+-        condition.broadcast()
+-        while pending != nil { condition.wait() }
+-        if accepted { held = state }
+-        return accepted
+-    }
+-
+-    private func serve(_ apply: (WindowsExecutionState) -> Bool) {
+-        condition.lock()
+-        defer { condition.unlock() }
+-        while true {
+-            if let state = pending {
+-                accepted = apply(state)
+-                pending = nil
+-                condition.broadcast()
+-            } else if closed {
+-                return
+-            } else {
+-                condition.wait()
+-            }
+-        }
+-    }
+-}
+-
+-public extension WindowsDisplayAwake {
+-    static var system: WindowsDisplayAwake? {
+-        #if os(Windows)
+-        return WindowsDisplayAwake { _ in WindowsThreadPowerRequest { SetThreadExecutionState($0.rawValue) != 0 } }
+-        #else
+-        return nil
+-        #endif
+-    }
+-}
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsGlobalShortcuts.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsGlobalShortcuts.swift
+deleted file mode 100644
+index 0a20aba525cdb48933066de3dc36a68bf199c429..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsGlobalShortcuts.swift
++++ /dev/null
+@@ -1,197 +0,0 @@
+-import Foundation
+-import PlatformServices
+-
+-public enum WindowsHookEvent: Equatable, Sendable {
+-    case keyboard(virtualKey: UInt32, scanCode: UInt32, flags: UInt32)
+-    case mouse(message: UInt32, data: UInt32)
+-}
+-
+-public protocol WindowsHookHost: AnyObject {
+-    func installHooks(_ receive: @escaping (WindowsHookEvent) -> Void) -> PlatformObservation?
+-    func scanCode(forVirtualKey virtualKey: UInt32) -> UInt32
+-    func isKeyDown(_ virtualKey: UInt32) -> Bool
+-}
+-
+-public final class WindowsGlobalShortcuts: DesktopShortcutMonitor {
+-    public typealias Schedule = (_ delay: TimeInterval, _ action: @escaping () -> Void) -> PlatformObservation
+-
+-    public static let checkInterval: TimeInterval = 0.25
+-
+-    private enum Input: Hashable {
+-        case key(UInt16), modifier(UInt16, flag: UInt), button(Int)
+-
+-        var flag: UInt {
+-            if case let .modifier(_, flag) = self { return flag }
+-            return 0
+-        }
+-    }
+-
+-    private struct Press {
+-        let virtualKey: UInt32
+-        var isSettled = false
+-    }
+-
+-    private let host: WindowsHookHost
+-    private let schedule: Schedule
+-    private let onMain: (@escaping () -> Void) -> Void
+-    private let installing = NSRecursiveLock()
+-    private var hooks: PlatformObservation?
+-    private let lock = NSLock()
+-    private var installation = 0
+-    private var session = 0
+-    private var lastID = 0
+-    private var subscribers: [Int: (PlatformShortcutEvent) -> Void] = [:]
+-    private var held: [Input: Press] = [:]
+-    private var check: PlatformObservation?
+-    private var isChecking = false
+-
+-    public init(host: WindowsHookHost, schedule: @escaping Schedule = WindowsLocation.scheduleOnBackgroundQueue,
+-                onMain: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
+-        self.host = host
+-        self.schedule = schedule
+-        self.onMain = onMain
+-    }
+-
+-    deinit {
+-        hooks?.cancel()
+-        check?.cancel()
+-    }
+-
+-    public func monitorShortcuts(_ handler: @escaping (PlatformShortcutEvent) -> Void) -> PlatformObservation? {
+-        installing.lock()
+-        defer { installing.unlock() }
+-        if hooks == nil { install() }
+-        guard hooks != nil else { return nil }
+-        let id: Int = lock.withLock {
+-            lastID += 1
+-            subscribers[lastID] = handler
+-            return lastID
+-        }
+-        return PlatformBlockObservation { [weak self] in self?.remove(id) }
+-    }
+-
+-    private func install() {
+-        let current: Int = lock.withLock {
+-            installation += 1
+-            return installation
+-        }
+-        hooks = host.installHooks { [weak self] in self?.receive($0, from: current) }
+-    }
+-
+-    private func remove(_ id: Int) {
+-        installing.lock()
+-        defer { installing.unlock() }
+-        let removed: (handler: ((PlatformShortcutEvent) -> Void)?, isLast: Bool, check: PlatformObservation?) = lock.withLock {
+-            let handler = subscribers.removeValue(forKey: id)
+-            guard handler != nil, subscribers.isEmpty else { return (handler, false, nil) }
+-            defer { check = nil }
+-            installation += 1
+-            session += 1
+-            held = [:]
+-            isChecking = false
+-            return (handler, true, check)
+-        }
+-        guard removed.isLast else { return }
+-        removed.check?.cancel()
+-        hooks?.cancel()
+-        hooks = nil
+-    }
+-
+-    private func receive(_ event: WindowsHookEvent, from source: Int) {
+-        guard let (input, virtualKey, isDown) = translate(event) else { return }
+-        let next: (event: PlatformShortcutEvent?, starts: Bool, session: Int) = lock.withLock {
+-            guard source == installation, !subscribers.isEmpty else { return (nil, false, session) }
+-            let wasHeld = held[input] != nil
+-            if isDown {
+-                if !wasHeld { held[input] = Press(virtualKey: virtualKey) }
+-            } else {
+-                held[input] = nil
+-            }
+-            defer { isChecking = isChecking || !held.isEmpty }
+-            return (change(input, isDown: isDown, wasHeld: wasHeld), !isChecking && !held.isEmpty, session)
+-        }
+-        if let event = next.event { send(event) }
+-        if next.starts { scheduleCheck(next.session) }
+-    }
+-
+-    private func change(_ input: Input, isDown: Bool, wasHeld: Bool) -> PlatformShortcutEvent? {
+-        switch input {
+-        case let .key(code):
+-            if isDown { return .keyDown(code, isRepeat: wasHeld) }
+-            return wasHeld ? .keyUp(code) : nil
+-        case let .modifier(code, _):
+-            guard isDown != wasHeld else { return nil }
+-            return .modifierChanged(keyCode: code, flags: held.keys.reduce(0) { $0 | $1.flag }, isPressed: isDown)
+-        case let .button(number):
+-            guard isDown != wasHeld else { return nil }
+-            return isDown ? .mouseDown(number) : .mouseUp(number)
+-        }
+-    }
+-
+-    private func translate(_ event: WindowsHookEvent) -> (Input, UInt32, Bool)? {
+-        switch event {
+-        case let .keyboard(virtualKey, scanCode, flags):
+-            let isAltGrControl = scanCode == 0x21D, isText = virtualKey == 0xE7
+-            guard !isAltGrControl, !isText else { return nil }
+-            let isDown = flags & 0x80 == 0
+-            if let modifier = WindowsShortcutKeys.modifier(virtualKey) {
+-                return (.modifier(modifier.keyCode, flag: modifier.flag), virtualKey, isDown)
+-            }
+-            let known = scanCode == 0 ? host.scanCode(forVirtualKey: virtualKey) : scanCode
+-            let isExtended = scanCode == 0 ? known & 0xFF00 == 0xE000 : flags & 0x01 != 0
+-            return WindowsShortcutKeys.keyCode(scanCode: known & 0xFF, isExtended: isExtended).map { (Input.key($0), virtualKey, isDown) }
+-        case let .mouse(message, data):
+-            switch (message, data >> 16) {
+-            case (0x207, _), (0x208, _): return (.button(2), 0x04, message == 0x207)
+-            case (0x20B, 1), (0x20C, 1): return (.button(3), 0x05, message == 0x20B)
+-            case (0x20B, 2), (0x20C, 2): return (.button(4), 0x06, message == 0x20B)
+-            default: return nil
+-            }
+-        }
+-    }
+-
+-    private func send(_ event: PlatformShortcutEvent) {
+-        let ids = lock.withLock { subscribers.keys.sorted() }
+-        onMain { [weak self] in
+-            for id in ids { self?.handler(id)?(event) }
+-        }
+-    }
+-
+-    private func handler(_ id: Int) -> ((PlatformShortcutEvent) -> Void)? { lock.withLock { subscribers[id] } }
+-
+-    private func scheduleCheck(_ current: Int) {
+-        let next = schedule(Self.checkInterval) { [weak self] in self?.checkHeldKeys(current) }
+-        let unused: PlatformObservation? = lock.withLock {
+-            guard session == current else { return next }
+-            defer { check = next }
+-            return check
+-        }
+-        unused?.cancel()
+-    }
+-
+-    private func checkHeldKeys(_ current: Int) {
+-        let settled = lock.withLock { session == current ? held.filter { $0.value.isSettled } : [:] }
+-        let lost = settled.filter { !host.isKeyDown($0.value.virtualKey) }.keys
+-        let result: (isLost: Bool, continues: Bool) = lock.withLock {
+-            guard session == current else { return (false, false) }
+-            let missed = lost.filter { held[$0]?.isSettled == true }
+-            missed.forEach { held[$0] = nil }
+-            Array(held.keys).forEach { held[$0]?.isSettled = true }
+-            isChecking = !held.isEmpty
+-            return (!missed.isEmpty, isChecking)
+-        }
+-        if result.isLost {
+-            send(.interrupted)
+-            reinstall(current)
+-        }
+-        if result.continues { scheduleCheck(current) }
+-    }
+-
+-    private func reinstall(_ current: Int) {
+-        installing.lock()
+-        defer { installing.unlock() }
+-        guard let previous = hooks, lock.withLock({ session == current }) else { return }
+-        previous.cancel()
+-        install()
+-    }
+-}
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsIdleTime.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsIdleTime.swift
+deleted file mode 100644
+index a66316fb9084ad699491ba59fdd33023ea4165c4..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsIdleTime.swift
++++ /dev/null
+@@ -1,29 +0,0 @@
+-import Foundation
+-import PlatformServices
+-
+-public final class WindowsIdleTime {
+-    private static let readingSkew: UInt32 = 60_000
+-
+-    private let lastInput: () -> UInt32?
+-    private let ticks: () -> UInt64
+-    private let clock: DesktopIdleClock
+-    private var known: (reading: UInt32, tick: UInt64)?
+-
+-    public init(lastInput: @escaping () -> UInt32?, ticks: @escaping () -> UInt64, clock: @escaping () -> TimeInterval = { PlatformClock.now }) {
+-        (self.lastInput, self.ticks, self.clock) = (lastInput, ticks, DesktopIdleClock(clock: clock))
+-    }
+-
+-    public var current: TimeInterval { clock.secondsLocked { systemIdleMilliseconds() } }
+-    public func inputReceived() { clock.inputReceived() }
+-
+-    private func systemIdleMilliseconds() -> UInt64? {
+-        guard let reading = lastInput() else { return nil }
+-        let now = ticks()
+-        if let known = known, known.reading == reading, known.tick <= now { return now - known.tick }
+-        let low = UInt32(truncatingIfNeeded: now)
+-        let elapsed = reading &- low < Self.readingSkew ? 0 : UInt64(low &- reading)
+-        guard elapsed <= now else { return nil }
+-        known = (reading, now - elapsed)
+-        return elapsed
+-    }
+-}
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsKeyboardLanguages.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsKeyboardLanguages.swift
+index 2d9a3693bf571be5e8e0bf4f880fe5431d97523f..b99d4f3a33215ffff28dd2db05ba642d5951e37a 100644
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsKeyboardLanguages.swift
++++ b/packages/PlatformServices/Sources/PlatformWindows/WindowsKeyboardLanguages.swift
+@@ -1,45 +1,7 @@
+-import Foundation
+-import PlatformServices
+-
+-public final class WindowsKeyboardLanguages {
+-    public struct Layout: Equatable {
+-        public let handle: UInt64
+-        public let language: String?
+-
+-        public init(handle: UInt64, languageTag: String? = nil) {
+-            self.handle = handle
+-            let id = UInt32(handle & 0xffff)
+-            let tag = handle == 0 ? nil : languageTag.flatMap(PlatformLanguageTag.languageCode)
+-            let locale = id & 0x3ff == 0 ? nil : NSLocale.localeIdentifier(fromWindowsLocaleCode: id)
+-            language = tag ?? locale.flatMap(PlatformLanguageTag.languageCode)
+-        }
+-    }
+-
+-    public let keyboardSelectionDidChange = Notification.Name("PlatformWindows.keyboardSelectionDidChange")
+-    private let center: NotificationCenter
+-    private let lock = NSLock()
+-    private var selection: (active: Layout?, languages: [String]) = (nil, [])
+-
+-    public init(center: NotificationCenter = .default) { self.center = center }
+-
+-    public var keyboardLanguages: [String] { lock.withLock { selection.languages } }
+-    public var keyboardLanguage: String? { lock.withLock { selection.active?.language } }
+-
+-    public func refresh(installed: [Layout], active: Layout?) {
+-        var seen = Set<String>()
+-        let languages = (installed + [active].compactMap { $0 }).compactMap {
+-            $0.handle == active?.handle ? active?.language : $0.language
+-        }.filter { seen.insert($0).inserted }
+-        let changed = lock.withLock {
+-            defer { selection = (active, languages) }
+-            return selection != (active, languages)
+-        }
+-        if changed { center.post(name: keyboardSelectionDidChange, object: self) }
+-    }
+-}
+-
+ #if os(Windows)
++import PlatformServices
+ import WinSDK
++
+ public extension DesktopKeyLayoutHost {
+     var keyLayouts: [DesktopKeyLayout] {
+         let layout = GetKeyboardLayout(0)
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsLocation.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsLocation.swift
+deleted file mode 100644
+index 5415ca69deb4c477b263d99830b31f7c0261df7e..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsLocation.swift
++++ /dev/null
+@@ -1,149 +0,0 @@
+-import Foundation
+-import PlatformServices
+-
+-public enum WindowsLocationAccess: Int32, Sendable {
+-    case unspecified = 0, allowed = 1, denied = 2
+-}
+-
+-public enum WindowsCapabilityAccess: Int32, Sendable {
+-    case deniedBySystem = 0, notDeclaredByApp = 1, deniedByUser = 2, userPromptRequired = 3, allowed = 4
+-}
+-
+-public struct WindowsLocationQuery: Equatable, Sendable {
+-    public let desiredAccuracyInMeters: UInt32
+-    public let maximumAge: TimeInterval
+-    public let timeout: TimeInterval
+-}
+-
+-public struct WindowsLocationReading: Equatable, Sendable {
+-    public static let ticksPerSecond = 10_000_000.0
+-    public static let secondsFrom1601To1970 = 11_644_473_600.0
+-
+-    public let latitude: Double
+-    public let longitude: Double
+-    public let accuracy: Double
+-    public let altitude: Double?
+-    public let altitudeAccuracy: Double?
+-    public let heading: Double?
+-    public let speed: Double?
+-    public let universalTime: Int64
+-
+-    public init(latitude: Double, longitude: Double, accuracy: Double, altitude: Double? = nil, altitudeAccuracy: Double? = nil, heading: Double? = nil, speed: Double? = nil, universalTime: Int64) {
+-        self.latitude = latitude
+-        self.longitude = longitude
+-        self.accuracy = accuracy
+-        self.altitude = altitude
+-        self.altitudeAccuracy = altitudeAccuracy
+-        self.heading = heading
+-        self.speed = speed
+-        self.universalTime = universalTime
+-    }
+-
+-    func fix(receivedAt received: Date) -> PlatformLocationFix? {
+-        let hasAltitude = altitudeAccuracy.map { $0.isFinite && $0 >= 0 } ?? false
+-        let measured = Date(timeIntervalSince1970: Double(universalTime) / Self.ticksPerSecond - Self.secondsFrom1601To1970)
+-        return PlatformLocationFix(latitude: latitude, longitude: longitude, accuracy: accuracy, altitude: hasAltitude ? altitude : nil,
+-                                   altitudeAccuracy: hasAltitude ? altitudeAccuracy : nil, course: heading, speed: speed,
+-                                   date: universalTime > 0 ? min(measured, received) : received)
+-    }
+-}
+-
+-public enum WindowsLocationReply: Equatable, Sendable {
+-    case reading(WindowsLocationReading)
+-    case failed(code: UInt32)
+-}
+-
+-public protocol WindowsLocationHost: AnyObject {
+-    func requestAccess(reply: @escaping (_ status: Int32) -> Void)
+-    func capabilityAccess() -> Int32?
+-    func requestReading(_ query: WindowsLocationQuery, reply: @escaping (WindowsLocationReply) -> Void) -> PlatformObservation
+-}
+-
+-public final class WindowsLocation: PlatformLocation {
+-    public typealias Schedule = (_ delay: TimeInterval, _ action: @escaping () -> Void) -> PlatformObservation
+-
+-    public static let timeout: TimeInterval = 30
+-    public static let maximumAge: TimeInterval = 60
+-    public static let accessDenied: UInt32 = 0x8007_0005
+-
+-    private let host: WindowsLocationHost
+-    private let schedule: Schedule
+-    private let onMain: (@escaping () -> Void) -> Void
+-
+-    public init(host: WindowsLocationHost, schedule: @escaping Schedule = WindowsLocation.scheduleOnBackgroundQueue, onMain: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
+-        self.host = host
+-        self.schedule = schedule
+-        self.onMain = onMain
+-    }
+-
+-    public static let scheduleOnBackgroundQueue: Schedule = PlatformBlockObservation.scheduleOnBackgroundQueue
+-
+-    public func requestFix(accuracy: PlatformLocationAccuracy, completion: @escaping (Result<PlatformLocationFix, PlatformLocationError>) -> Void) -> PlatformObservation {
+-        let query = WindowsLocationQuery(desiredAccuracyInMeters: Self.meters(accuracy), maximumAge: Self.maximumAge, timeout: Self.timeout)
+-        let request = WindowsLocationRequest(host: host, query: query, schedule: schedule, onMain: onMain, completion: completion)
+-        onMain { request.start() }
+-        return PlatformBlockObservation { request.cancel() }
+-    }
+-
+-    private static func meters(_ accuracy: PlatformLocationAccuracy) -> UInt32 {
+-        switch accuracy {
+-        case .neighborhood: return 3_000
+-        case .street: return 100
+-        }
+-    }
+-}
+-
+-private final class WindowsLocationRequest {
+-    typealias Completion = (Result<PlatformLocationFix, PlatformLocationError>) -> Void
+-
+-    private let host: WindowsLocationHost
+-    private let query: WindowsLocationQuery
+-    private let schedule: WindowsLocation.Schedule
+-    private let pending: PendingLocationRequest<Result<PlatformLocationFix, PlatformLocationError>>
+-    private let lock = NSLock()
+-    private var accessAnswered = false
+-
+-    init(host: WindowsLocationHost, query: WindowsLocationQuery, schedule: @escaping WindowsLocation.Schedule, onMain: @escaping (@escaping () -> Void) -> Void, completion: @escaping Completion) {
+-        self.host = host
+-        self.query = query
+-        self.schedule = schedule
+-        self.pending = PendingLocationRequest(onMain: onMain, completion: completion)
+-    }
+-
+-    func start() {
+-        guard pending.isActive else { return }
+-        host.requestAccess { [weak self] in self?.answered($0) }
+-    }
+-
+-    func cancel() {
+-        pending.cancel()
+-    }
+-
+-    private func answered(_ status: Int32) {
+-        let isFirst: Bool = lock.withLock {
+-            guard !accessAnswered else { return false }
+-            accessAnswered = true
+-            return true
+-        }
+-        guard isFirst, pending.isActive else { return }
+-        switch WindowsLocationAccess(rawValue: status) {
+-        case .allowed:
+-            guard pending.keep(schedule(query.timeout) { [weak pending] in pending?.finish(.failure(.unavailable)) }) else { return }
+-            pending.keep(host.requestReading(query) { [weak self] in self?.received($0) })
+-        case .denied: pending.finish(.failure(refusal()))
+-        case .unspecified, nil: pending.finish(.failure(.unavailable))
+-        }
+-    }
+-
+-    private func received(_ reply: WindowsLocationReply) {
+-        switch reply {
+-        case let .reading(reading): pending.finish(reading.fix(receivedAt: Date()).map(Result.success) ?? .failure(.unavailable))
+-        case .failed(code: WindowsLocation.accessDenied): pending.finish(.failure(refusal()))
+-        case .failed: pending.finish(.failure(.unavailable))
+-        }
+-    }
+-
+-    private func refusal() -> PlatformLocationError {
+-        host.capabilityAccess() == WindowsCapabilityAccess.deniedBySystem.rawValue ? .restricted : .denied
+-    }
+-}
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsMemoryPressure.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsMemoryPressure.swift
+deleted file mode 100644
+index b2df85d016eb62163e8e008667716e662e44d6ab..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsMemoryPressure.swift
++++ /dev/null
+@@ -1,49 +0,0 @@
+-import Foundation
+-import PlatformServices
+-
+-public struct WindowsMemoryStatus: Equatable {
+-    public let isPhysicalMemoryLow: Bool
+-    public let availableCommit: UInt64
+-    public let commitLimit: UInt64
+-
+-    public init(isPhysicalMemoryLow: Bool, availableCommit: UInt64, commitLimit: UInt64) {
+-        self.isPhysicalMemoryLow = isPhysicalMemoryLow
+-        self.availableCommit = availableCommit
+-        self.commitLimit = commitLimit
+-    }
+-
+-    var level: PlatformMemoryPressureLevel? {
+-        if availableCommit < commitLimit / 20 { return .critical }
+-        return isPhysicalMemoryLow || availableCommit < commitLimit / 10 ? .warning : nil
+-    }
+-}
+-
+-public protocol WindowsMemorySource: AnyObject {
+-    func currentMemoryStatus() -> WindowsMemoryStatus?
+-    func observeLowMemory(_ handler: @escaping () -> Void) -> PlatformObservation
+-}
+-
+-public final class WindowsMemoryPressure: PlatformMemoryPressure {
+-    private let source: WindowsMemorySource
+-    private let clock: () -> TimeInterval
+-    private let schedule: (@escaping () -> Void) -> PlatformObservation
+-
+-    public init(source: WindowsMemorySource, clock: @escaping () -> TimeInterval = { PlatformClock.now },
+-                schedule: @escaping (@escaping () -> Void) -> PlatformObservation = { PlatformBlockObservation.repeating(every: 10, $0) }) {
+-        (self.source, self.clock, self.schedule) = (source, clock, schedule)
+-    }
+-
+-    public func observe(on queue: DispatchQueue, _ handler: @escaping (PlatformMemoryPressureLevel) -> Void) -> PlatformObservation {
+-        let shortages = PlatformMemoryShortages(queue: queue, clock: clock, handler: handler)
+-        let read: () -> Void = { [weak shortages, source] in
+-            guard let shortages, shortages.isActive, let status = source.currentMemoryStatus() else { return }
+-            if status.isPhysicalMemoryLow || (status.commitLimit > 0 && status.availableCommit <= status.commitLimit) { shortages.report(status.level) }
+-        }
+-        let notifications = source.observeLowMemory(read), readings = schedule(read)
+-        shortages.follow(PlatformBlockObservation {
+-            notifications.cancel()
+-            readings.cancel()
+-        })
+-        return shortages
+-    }
+-}
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsNetwork.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsNetwork.swift
+deleted file mode 100644
+index ac030817663c649801492822ef2bbff73ef0ca11..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsNetwork.swift
++++ /dev/null
+@@ -1,57 +0,0 @@
+-import Foundation
+-import PlatformServices
+-
+-public struct WindowsConnectivity: OptionSet, Equatable {
+-    public let rawValue: UInt32
+-
+-    public init(rawValue: UInt32) { self.rawValue = rawValue }
+-
+-    public static let ipv4LocalNetwork = WindowsConnectivity(rawValue: 0x20)
+-    public static let ipv4Internet = WindowsConnectivity(rawValue: 0x40)
+-    public static let ipv6LocalNetwork = WindowsConnectivity(rawValue: 0x200)
+-    public static let ipv6Internet = WindowsConnectivity(rawValue: 0x400)
+-    static let routed: WindowsConnectivity = [.ipv4LocalNetwork, .ipv4Internet, .ipv6LocalNetwork, .ipv6Internet]
+-}
+-
+-public struct WindowsConnectionCost: OptionSet, Equatable {
+-    public let rawValue: UInt32
+-
+-    public init(rawValue: UInt32) { self.rawValue = rawValue }
+-
+-    public static let fixed = WindowsConnectionCost(rawValue: 0x2)
+-    public static let variable = WindowsConnectionCost(rawValue: 0x4)
+-    public static let overDataLimit = WindowsConnectionCost(rawValue: 0x10000)
+-    public static let roaming = WindowsConnectionCost(rawValue: 0x40000)
+-    static let metered: WindowsConnectionCost = [.fixed, .variable, .overDataLimit, .roaming]
+-}
+-
+-public struct WindowsNetworkState: Equatable {
+-    public let connectivity: WindowsConnectivity
+-    public let cost: WindowsConnectionCost
+-
+-    public init(connectivity: WindowsConnectivity, cost: WindowsConnectionCost) {
+-        self.connectivity = connectivity
+-        self.cost = cost
+-    }
+-}
+-
+-public protocol WindowsNetworkSource: AnyObject {
+-    func currentNetworkState() -> WindowsNetworkState?
+-    func observeNetworkChanges(_ handler: @escaping () -> Void) -> PlatformObservation
+-}
+-
+-public final class WindowsNetwork: PortableNetwork {
+-    private let source: WindowsNetworkSource
+-    private let address: () -> Data?
+-
+-    public init(source: WindowsNetworkSource, address: @escaping () -> Data? = { nil }) { (self.source, self.address) = (source, address) }
+-
+-    public override func observePath(on queue: DispatchQueue, _ handler: @escaping (PlatformNetworkPath) -> Void) -> PlatformObservation {
+-        PlatformWatch.observeOnQueue(on: queue, read: { [source, address] in
+-            let state = source.currentNetworkState()
+-            let connected = state.map { !$0.connectivity.isDisjoint(with: .routed) } ?? PlatformNetworkPath.unknown.isConnected
+-            let metered = state.map { !$0.cost.isDisjoint(with: .metered) } ?? PlatformNetworkPath.unknown.isMetered
+-            return PlatformNetworkPath(isConnected: connected, isMetered: metered, address: address())
+-        }, follow: source.observeNetworkChanges, handler)
+-    }
+-}
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsPower.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsPower.swift
+deleted file mode 100644
+index e0f4c88f93ef3e9a61152a2f390140d8a997e918..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsPower.swift
++++ /dev/null
+@@ -1,36 +0,0 @@
+-import Foundation
+-import PlatformServices
+-
+-public struct WindowsPowerStatus: Equatable {
+-    public static let noSystemBattery: UInt8 = 128
+-    public static let unknown: UInt8 = 255
+-
+-    public let batteryFlag: UInt8
+-    public let batteryLifePercent: UInt8
+-
+-    public init(batteryFlag: UInt8, batteryLifePercent: UInt8) {
+-        self.batteryFlag = batteryFlag
+-        self.batteryLifePercent = batteryLifePercent
+-    }
+-
+-    var battery: PlatformBattery? {
+-        guard batteryFlag != Self.unknown else { return nil }
+-        return batteryFlag & Self.noSystemBattery == 0 ? PlatformBattery(percent: Double(batteryLifePercent)) : .absent
+-    }
+-}
+-
+-public protocol WindowsPowerSource: AnyObject {
+-    func currentPowerStatus() -> WindowsPowerStatus?
+-    func observePowerChanges(_ handler: @escaping () -> Void) -> PlatformObservation
+-}
+-
+-public final class WindowsPower: PlatformPower {
+-    private let source: WindowsPowerSource
+-
+-    public init(source: WindowsPowerSource) { self.source = source }
+-
+-    public func observeBattery(on queue: DispatchQueue, _ handler: @escaping (PlatformBattery) -> Void) -> PlatformObservation {
+-        PlatformWatch.observeOnQueue(on: queue, read: { [source] in source.currentPowerStatus()?.battery },
+-                                     follow: source.observePowerChanges, PlatformBattery.ignoringRisesOfOnePercent(handler))
+-    }
+-}
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsSessionEvents.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsSessionEvents.swift
+index bc7d885f79e655c5494b9cb6878d61e12ae4ca6c..4e1f54fce54a94630c4e9aaa7df8fb9e7538d50e 100644
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsSessionEvents.swift
++++ b/packages/PlatformServices/Sources/PlatformWindows/WindowsSessionEvents.swift
+@@ -9,42 +9,6 @@ public enum WindowsSessionSignal: Equatable {
+     case sessionLocked(Bool)
+     case sessionConnected(Bool)
+     case notificationLost
+-
+-    public static func powerBroadcast(wParam: UInt32, displayPowerState: UInt32? = nil) -> WindowsSessionSignal? {
+-        switch wParam {
+-        case 0x0004:
+-            return .suspend
+-        case 0x0007, 0x0012:
+-            return .resume
+-        case 0x8013:
+-            guard let state = displayPowerState else { return nil }
+-            switch state {
+-            case 0:
+-                return .displayPower(on: false)
+-            case 1, 2:
+-                return .displayPower(on: true)
+-            default:
+-                return nil
+-            }
+-        default:
+-            return nil
+-        }
+-    }
+-
+-    public static func sessionChange(wParam: UInt32) -> WindowsSessionSignal? {
+-        switch wParam {
+-        case 0x1, 0x3:
+-            return .sessionConnected(true)
+-        case 0x2, 0x4:
+-            return .sessionConnected(false)
+-        case 0x7:
+-            return .sessionLocked(true)
+-        case 0x8:
+-            return .sessionLocked(false)
+-        default:
+-            return nil
+-        }
+-    }
+ }
+ 
+ public protocol WindowsSessionBus: AnyObject {
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsShortcutKeys.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsShortcutKeys.swift
+deleted file mode 100644
+index 0c6ba58475b53d5b0500b43ba4760470e5b4bcee..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsShortcutKeys.swift
++++ /dev/null
+@@ -1,28 +0,0 @@
+-import PlatformServices
+-
+-enum WindowsShortcutKeys {
+-    static func modifier(_ virtualKey: UInt32) -> (keyCode: UInt16, flag: UInt)? { modifiers[virtualKey] }
+-    static func keyCode(scanCode: UInt32, isExtended: Bool) -> UInt16? { keys[isExtended ? scanCode | 0xE000 : scanCode] }
+-
+-    private static let modifiers: [UInt32: (keyCode: UInt16, flag: UInt)] = [
+-        0x10: (56, PlatformModifierFlags.shift.rawValue), 0xA0: (56, PlatformModifierFlags.shift.rawValue), 0xA1: (60, PlatformModifierFlags.shift.rawValue),
+-        0x11: (59, PlatformModifierFlags.control.rawValue), 0xA2: (59, PlatformModifierFlags.control.rawValue), 0xA3: (62, PlatformModifierFlags.control.rawValue),
+-        0x12: (58, PlatformModifierFlags.option.rawValue), 0xA4: (58, PlatformModifierFlags.option.rawValue), 0xA5: (61, PlatformModifierFlags.option.rawValue),
+-        0x5B: (55, PlatformModifierFlags.command.rawValue), 0x5C: (54, PlatformModifierFlags.command.rawValue),
+-        0x14: (57, 1 << 16),
+-    ]
+-
+-    private static let keys: [UInt32: UInt16] = [
+-        0x01: 53, 0x02: 18, 0x03: 19, 0x04: 20, 0x05: 21, 0x06: 23, 0x07: 22, 0x08: 26, 0x09: 28, 0x0A: 25, 0x0B: 29, 0x0C: 27, 0x0D: 24, 0x0E: 51,
+-        0x0F: 48, 0x10: 12, 0x11: 13, 0x12: 14, 0x13: 15, 0x14: 17, 0x15: 16, 0x16: 32, 0x17: 34, 0x18: 31, 0x19: 35, 0x1A: 33, 0x1B: 30, 0x1C: 36,
+-        0x1E: 0, 0x1F: 1, 0x20: 2, 0x21: 3, 0x22: 5, 0x23: 4, 0x24: 38, 0x25: 40, 0x26: 37, 0x27: 41, 0x28: 39, 0x29: 50,
+-        0x2B: 42, 0x2C: 6, 0x2D: 7, 0x2E: 8, 0x2F: 9, 0x30: 11, 0x31: 45, 0x32: 46, 0x33: 43, 0x34: 47, 0x35: 44, 0x39: 49, 0x56: 10,
+-        0x3B: 122, 0x3C: 120, 0x3D: 99, 0x3E: 118, 0x3F: 96, 0x40: 97, 0x41: 98, 0x42: 100, 0x43: 101, 0x44: 109, 0x57: 103, 0x58: 111,
+-        0x64: 105, 0x65: 107, 0x66: 113, 0x67: 106, 0x68: 64, 0x69: 79, 0x6A: 80, 0x6B: 90,
+-        0x37: 67, 0x47: 89, 0x48: 91, 0x49: 92, 0x4A: 78, 0x4B: 86, 0x4C: 87, 0x4D: 88, 0x4E: 69, 0x4F: 83, 0x50: 84, 0x51: 85, 0x52: 82, 0x53: 65, 0x59: 81,
+-        0xE01C: 76, 0xE035: 75, 0xE045: 71,
+-        0xE047: 115, 0xE048: 126, 0xE049: 116, 0xE04B: 123, 0xE04D: 124, 0xE04F: 119, 0xE050: 125, 0xE051: 121, 0xE052: 114, 0xE053: 117, 0xE05D: 110,
+-        0x54: 105, 0xE037: 105, 0x46: 107, 0x45: 113, 0xE046: 113,
+-        0x73: 94, 0x7D: 93, 0x7E: 95,
+-    ]
+-}
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsExecutionStateTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsExecutionStateTests.swift
+deleted file mode 100644
+index a605433aac36f08cbf3dcd09d274929835d2a225..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsExecutionStateTests.swift
++++ /dev/null
+@@ -1,81 +0,0 @@
+-import Foundation
+-import PlatformServices
+-@testable import PlatformWindows
+-import XCTest
+-
+-final class WindowsExecutionStateTests: XCTestCase {
+-    private final class System {
+-        private let lock = NSLock()
+-        private var states: [ObjectIdentifier: [UInt32]] = [:]
+-        private var threads: [Thread] = []
+-        private var refused: UInt32 = 0
+-
+-        var log: [[UInt32]] { lock.withLock { threads.map { states[ObjectIdentifier($0)] ?? [] } } }
+-        func refuse(_ state: WindowsExecutionState) { lock.withLock { refused = state.rawValue } }
+-
+-        func apply(_ state: WindowsExecutionState) -> Bool {
+-            lock.withLock {
+-                let thread = Thread.current
+-                if !threads.contains(where: { $0 === thread }) { threads.append(thread) }
+-                states[ObjectIdentifier(thread), default: []].append(state.rawValue)
+-                return state.rawValue & refused == 0
+-            }
+-        }
+-    }
+-
+-    private let system = System()
+-    private lazy var awake = WindowsDisplayAwake { [system] _ in WindowsThreadPowerRequest(apply: system.apply) }
+-
+-    func testEveryCallOfARequestRunsOnItsOwnThread() throws {
+-        let video = try XCTUnwrap(awake.request(reason: "Video Playing"))
+-        let call = try XCTUnwrap(awake.request(reason: "Group Call"))
+-        XCTAssertEqual(system.log, [[0x8000_0001, 0x8000_0003], [0x8000_0001, 0x8000_0003]])
+-        DispatchQueue.global().sync { video.cancel() }
+-        XCTAssertEqual(system.log, [[0x8000_0001, 0x8000_0003, 0x8000_0001, 0x8000_0000], [0x8000_0001, 0x8000_0003]])
+-        call.cancel()
+-        XCTAssertEqual(system.log[1], [0x8000_0001, 0x8000_0003, 0x8000_0001, 0x8000_0000])
+-    }
+-
+-    func testARefusedDisplayReleasesTheSystem() {
+-        system.refuse(.display)
+-        XCTAssertNil(awake.request(reason: "Video Playing"))
+-        XCTAssertEqual(system.log, [[0x8000_0001, 0x8000_0003, 0x8000_0000]])
+-        system.refuse([])
+-        XCTAssertNotNil(awake.request(reason: "Video Playing"))
+-    }
+-
+-    func testAClosedRequestIgnoresLaterCalls() {
+-        let request = WindowsThreadPowerRequest(apply: system.apply)
+-        XCTAssertTrue(request.set(.display))
+-        request.close()
+-        request.close()
+-        XCTAssertFalse(request.set(.system))
+-        request.clear(.display)
+-        XCTAssertEqual(system.log, [[0x8000_0002]])
+-    }
+-
+-    func testConcurrentRequestsAllEnd() {
+-        DispatchQueue.concurrentPerform(iterations: 64) { _ in awakeRequest()?.cancel() }
+-        XCTAssertEqual(system.log.count, 64)
+-        XCTAssertTrue(system.log.allSatisfy { $0.last == 0x8000_0000 })
+-    }
+-
+-    private func awakeRequest() -> PlatformObservation? {
+-        WindowsDisplayAwake { [system] _ in WindowsThreadPowerRequest(apply: system.apply) }.request(reason: "Video Playing")
+-    }
+-
+-    #if os(Windows)
+-    func testWindowsAcceptsTheRequest() throws {
+-        let app = WindowsApplication(host: WindowsApplicationTests.Host())
+-        let video = try XCTUnwrap(app.keepDisplayAwake(reason: "Video Playing"))
+-        let call = try XCTUnwrap(app.keepDisplayAwake(reason: "Group Call"))
+-        video.cancel()
+-        call.cancel()
+-        XCTAssertNotNil(app.keepDisplayAwake(reason: "Video Playing"))
+-    }
+-    #else
+-    func testOtherSystemsHaveNoRequest() {
+-        XCTAssertNil(WindowsDisplayAwake.system)
+-    }
+-    #endif
+-}
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsGlobalShortcutsTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsGlobalShortcutsTests.swift
+deleted file mode 100644
+index 32e23c29772d573740acad289816f6531a9fdfc1..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsGlobalShortcutsTests.swift
++++ /dev/null
+@@ -1,258 +0,0 @@
+-import Foundation
+-import PlatformServices
+-import PlatformWindows
+-import XCTest
+-
+-final class WindowsGlobalShortcutsTests: XCTestCase {
+-    private final class FakeHost: WindowsHookHost {
+-        var refuses = false, down: Set<UInt32> = [], scanCodes: [UInt32: UInt32] = [:]
+-        var installed = 0, removed = 0, receivers: [(WindowsHookEvent) -> Void] = []
+-
+-        func installHooks(_ receive: @escaping (WindowsHookEvent) -> Void) -> PlatformObservation? {
+-            guard !refuses else { return nil }
+-            installed += 1
+-            receivers.append(receive)
+-            return PlatformBlockObservation { [weak self] in self?.removed += 1 }
+-        }
+-
+-        func scanCode(forVirtualKey virtualKey: UInt32) -> UInt32 { scanCodes[virtualKey] ?? 0 }
+-        func isKeyDown(_ virtualKey: UInt32) -> Bool { down.contains(virtualKey) }
+-    }
+-
+-    private let host = FakeHost()
+-    private var checks: [(delay: TimeInterval, action: () -> Void)] = []
+-    private var cancelledChecks = 0
+-    private var events: [PlatformShortcutEvent] = []
+-    private lazy var shortcuts = WindowsGlobalShortcuts(host: host, schedule: { [unowned self] delay, action in
+-        self.checks.append((delay, action))
+-        return PlatformBlockObservation { [weak self] in self?.cancelledChecks += 1 }
+-    }, onMain: { $0() })
+-
+-    private func monitor() throws -> PlatformObservation {
+-        try XCTUnwrap(shortcuts.monitorShortcuts { [unowned self] in self.events.append($0) })
+-    }
+-
+-    private func key(_ virtualKey: UInt32, _ scanCode: UInt32, up: Bool = false, extended: Bool = false) {
+-        if up { host.down.remove(virtualKey) } else { host.down.insert(virtualKey) }
+-        host.receivers.last?(.keyboard(virtualKey: virtualKey, scanCode: scanCode, flags: (up ? 0x80 : 0) | (extended ? 0x01 : 0)))
+-    }
+-
+-    private func runCheck() {
+-        let last = checks.removeLast()
+-        last.action()
+-    }
+-
+-    func testAKeyIsReportedOnceUntilItIsReleased() throws {
+-        let observation = try monitor()
+-        key(0x20, 0x39)
+-        key(0x20, 0x39)
+-        key(0x20, 0x39, up: true)
+-        key(0x20, 0x39, up: true)
+-        key(0x20, 0x39)
+-        XCTAssertEqual(events, [.keyDown(49, isRepeat: false), .keyDown(49, isRepeat: true), .keyUp(49), .keyDown(49, isRepeat: false)])
+-        observation.cancel()
+-    }
+-
+-    func testKeysKeepTheirPositionOnTheKeyboard() throws {
+-        let observation = try monitor()
+-        let cases: [(UInt32, UInt32, Bool, UInt16)] = [
+-            (0x41, 0x1E, false, 0), (0x51, 0x1E, false, 0), (0x5A, 0x2C, false, 6), (0x70, 0x3B, false, 122), (0x7B, 0x58, false, 111),
+-            (0x26, 0x48, true, 126), (0x68, 0x48, false, 91), (0x26, 0x48, false, 91), (0x0D, 0x1C, false, 36), (0x0D, 0x1C, true, 76),
+-            (0x13, 0x45, false, 113), (0x90, 0x45, true, 71), (0x2C, 0x37, true, 105), (0x6A, 0x37, false, 67), (0x2E, 0x53, true, 117),
+-        ]
+-        for (virtualKey, scanCode, isExtended, expected) in cases {
+-            events = []
+-            key(virtualKey, scanCode, extended: isExtended)
+-            key(virtualKey, scanCode, up: true, extended: isExtended)
+-            XCTAssertEqual(events, [.keyDown(expected, isRepeat: false), .keyUp(expected)], "\(virtualKey) \(scanCode) \(isExtended)")
+-        }
+-        observation.cancel()
+-    }
+-
+-    func testAKeyReleasedAsAnotherVirtualKeyIsTheSameKey() throws {
+-        let observation = try monitor()
+-        key(0x67, 0x47)
+-        key(0x24, 0x47, up: true)
+-        XCTAssertEqual(events, [.keyDown(89, isRepeat: false), .keyUp(89)])
+-        observation.cancel()
+-    }
+-
+-    func testModifiersReportTheirSideAndEverythingHeld() throws {
+-        let observation = try monitor()
+-        let control = PlatformModifierFlags.control.rawValue, shift = PlatformModifierFlags.shift.rawValue
+-        key(0xA2, 0x1D)
+-        key(0xA2, 0x1D)
+-        key(0xA1, 0x36, extended: true)
+-        key(0xA2, 0x1D, up: true)
+-        key(0xA1, 0x36, up: true, extended: true)
+-        XCTAssertEqual(events, [.modifierChanged(keyCode: 59, flags: control, isPressed: true),
+-                                .modifierChanged(keyCode: 60, flags: control | shift, isPressed: true),
+-                                .modifierChanged(keyCode: 59, flags: shift, isPressed: false),
+-                                .modifierChanged(keyCode: 60, flags: 0, isPressed: false)])
+-        for (virtualKey, code) in [(0xA0, 56), (0xA3, 62), (0xA4, 58), (0xA5, 61), (0x5B, 55), (0x5C, 54), (0x14, 57)] as [(UInt32, UInt16)] {
+-            events = []
+-            key(virtualKey, 0)
+-            key(virtualKey, 0, up: true)
+-            guard case let .modifierChanged(keyCode, flags, isPressed: true)? = events.first else { return XCTFail("\(virtualKey)") }
+-            XCTAssertEqual(keyCode, code)
+-            XCTAssertNotEqual(flags, 0)
+-        }
+-        observation.cancel()
+-    }
+-
+-    func testAltGrIsNotAlsoControlAndTypedTextIsNotAKey() throws {
+-        let observation = try monitor()
+-        key(0xA2, 0x21D)
+-        key(0xA5, 0x38, extended: true)
+-        key(0xE7, 0x1E)
+-        key(0xE7, 0x1E, up: true)
+-        key(0xA2, 0x21D, up: true)
+-        key(0xA5, 0x38, up: true, extended: true)
+-        XCTAssertEqual(events, [.modifierChanged(keyCode: 61, flags: PlatformModifierFlags.option.rawValue, isPressed: true),
+-                                .modifierChanged(keyCode: 61, flags: 0, isPressed: false)])
+-        observation.cancel()
+-    }
+-
+-    func testKeysSentWithoutAScanCodeAreLookedUp() throws {
+-        let observation = try monitor()
+-        host.scanCodes = [0x7C: 0x64, 0x25: 0xE04B]
+-        key(0x7C, 0)
+-        key(0x25, 0)
+-        key(0xFF, 0)
+-        XCTAssertEqual(events, [.keyDown(105, isRepeat: false), .keyDown(123, isRepeat: false)])
+-        observation.cancel()
+-    }
+-
+-    func testExtraMouseButtons() throws {
+-        let observation = try monitor()
+-        for (message, data) in [(0x201, 0), (0x207, 0), (0x208, 0), (0x20B, 1 << 16), (0x20C, 1 << 16), (0x20B, 2 << 16), (0x20B, 3 << 16), (0x20C, 2 << 16), (0x20A, 120 << 16)] as [(UInt32, UInt32)] {
+-            host.receivers.last?(.mouse(message: message, data: data))
+-        }
+-        XCTAssertEqual(events, [.mouseDown(2), .mouseUp(2), .mouseDown(3), .mouseUp(3), .mouseDown(4), .mouseUp(4)])
+-        observation.cancel()
+-    }
+-
+-    func testAMissedReleaseEndsTheHoldAndInstallsTheHooksAgain() throws {
+-        let observation = try monitor()
+-        key(0x20, 0x39)
+-        XCTAssertEqual(checks.map(\.delay), [WindowsGlobalShortcuts.checkInterval])
+-        runCheck()
+-        runCheck()
+-        XCTAssertEqual(events, [.keyDown(49, isRepeat: false)])
+-        host.down = []
+-        runCheck()
+-        XCTAssertEqual(events, [.keyDown(49, isRepeat: false), .interrupted])
+-        XCTAssertEqual([host.installed, host.removed], [2, 1])
+-        XCTAssertTrue(checks.isEmpty)
+-
+-        host.receivers[0](.keyboard(virtualKey: 0x20, scanCode: 0x39, flags: 0))
+-        XCTAssertEqual(events.count, 2)
+-        key(0x20, 0x39)
+-        XCTAssertEqual(events.last, .keyDown(49, isRepeat: false))
+-        XCTAssertEqual(checks.count, 1)
+-        observation.cancel()
+-    }
+-
+-    func testAPressThatWindowsHasNotCountedYetIsNotInterrupted() throws {
+-        let observation = try monitor()
+-        key(0x20, 0x39)
+-        host.down = []
+-        runCheck()
+-        XCTAssertEqual(events, [.keyDown(49, isRepeat: false)])
+-        host.down = [0x20]
+-        runCheck()
+-        XCTAssertEqual(events, [.keyDown(49, isRepeat: false)])
+-        observation.cancel()
+-    }
+-
+-    func testKeysStillHeldAfterAnInterruptionStayRepeats() throws {
+-        let observation = try monitor()
+-        key(0x20, 0x39)
+-        key(0x41, 0x1E)
+-        runCheck()
+-        host.down.remove(0x41)
+-        runCheck()
+-        key(0x20, 0x39)
+-        XCTAssertEqual(events, [.keyDown(49, isRepeat: false), .keyDown(0, isRepeat: false), .interrupted, .keyDown(49, isRepeat: true)])
+-        XCTAssertEqual(checks.count, 1)
+-        observation.cancel()
+-    }
+-
+-    func testChecksStopWhenNothingIsHeld() throws {
+-        let observation = try monitor()
+-        key(0x20, 0x39)
+-        key(0x20, 0x39, up: true)
+-        runCheck()
+-        XCTAssertTrue(checks.isEmpty)
+-        XCTAssertEqual(host.installed, 1)
+-        observation.cancel()
+-    }
+-
+-    func testMonitorsShareTheHooksAndTheLastOneRemovesThem() throws {
+-        let first = try monitor()
+-        var others: [PlatformShortcutEvent] = []
+-        var second = shortcuts.monitorShortcuts { others.append($0) }
+-        XCTAssertNotNil(second)
+-        XCTAssertEqual(host.installed, 1)
+-        key(0x20, 0x39)
+-        XCTAssertEqual(others, events)
+-        second = nil
+-        XCTAssertEqual(host.removed, 0)
+-        key(0x20, 0x39, up: true)
+-        XCTAssertEqual(others.count, 1)
+-        XCTAssertEqual(events.count, 2)
+-        key(0x20, 0x39)
+-        let pending = checks
+-        first.cancel()
+-        first.cancel()
+-        XCTAssertEqual(host.removed, 1)
+-        XCTAssertEqual(cancelledChecks, 1)
+-        key(0x41, 0x1E)
+-        pending.forEach { $0.action() }
+-        XCTAssertEqual(events.count, 3)
+-
+-        let again = try monitor()
+-        XCTAssertEqual(host.installed, 2)
+-        key(0x20, 0x39)
+-        XCTAssertEqual(events.last, .keyDown(49, isRepeat: false))
+-        again.cancel()
+-    }
+-
+-    func testAMonitorCanEndItselfAndRefusedHooksGiveNone() throws {
+-        var observation: PlatformObservation?
+-        var count = 0
+-        observation = shortcuts.monitorShortcuts { _ in
+-            count += 1
+-            observation?.cancel()
+-        }
+-        XCTAssertNotNil(observation)
+-        key(0x20, 0x39)
+-        key(0x20, 0x39, up: true)
+-        XCTAssertEqual([count, host.removed], [1, 1])
+-        host.refuses = true
+-        XCTAssertNil(shortcuts.monitorShortcuts { _ in })
+-        host.refuses = false
+-        try monitor().cancel()
+-        XCTAssertEqual(host.installed, 2)
+-    }
+-
+-    func testAnEventOnItsWayIsDroppedAfterTheMonitorEnds() throws {
+-        var pending: [() -> Void] = []
+-        shortcuts = WindowsGlobalShortcuts(host: host, schedule: { _, _ in PlatformBlockObservation {} }, onMain: { pending.append($0) })
+-        let observation = try monitor()
+-        key(0x20, 0x39)
+-        XCTAssertEqual(pending.count, 1)
+-        observation.cancel()
+-        pending.forEach { $0() }
+-        XCTAssertTrue(events.isEmpty)
+-    }
+-
+-    func testReleasingTheMonitorRemovesTheHooks() throws {
+-        var owner: WindowsGlobalShortcuts? = WindowsGlobalShortcuts(host: host, onMain: { $0() })
+-        let observation = try XCTUnwrap(owner?.monitorShortcuts { _ in })
+-        owner = nil
+-        XCTAssertEqual(host.removed, 1)
+-        observation.cancel()
+-        XCTAssertEqual(host.removed, 1)
+-    }
+-}
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsIdleTimeTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsIdleTimeTests.swift
+deleted file mode 100644
+index 1f0c1b05abb4eea1af03c68df8a18083b48cdf6a..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsIdleTimeTests.swift
++++ /dev/null
+@@ -1,86 +0,0 @@
+-import Foundation
+-import PlatformWindows
+-import XCTest
+-
+-final class WindowsIdleTimeTests: XCTestCase {
+-    private let wrap: UInt64 = 1 << 32
+-    private var now: TimeInterval = 100
+-    private var lastInput: UInt32?
+-    private var ticks: UInt64 = 0
+-
+-    private func makeIdle() -> WindowsIdleTime {
+-        WindowsIdleTime(lastInput: { self.lastInput }, ticks: { self.ticks }, clock: { self.now })
+-    }
+-
+-    func testIdleTimeIsTheTickDifferenceInSeconds() {
+-        lastInput = 10_000
+-        ticks = 71_500
+-        XCTAssertEqual(makeIdle().current, 61.5)
+-    }
+-
+-    func testInputBeforeTheTickCountWraps() {
+-        lastInput = UInt32.max - 999
+-        ticks = wrap + 4_000
+-        XCTAssertEqual(makeIdle().current, 5)
+-    }
+-
+-    func testInputAfterTheTickCountWraps() {
+-        lastInput = 1_000
+-        ticks = wrap + 31_000
+-        XCTAssertEqual(makeIdle().current, 30)
+-    }
+-
+-    func testInputNewerThanTheTickCountIsNotIdle() {
+-        lastInput = 10_016
+-        ticks = 10_000
+-        XCTAssertEqual(makeIdle().current, 0)
+-    }
+-
+-    func testInputNewerThanTheTickCountAcrossTheWrapIsNotIdle() {
+-        lastInput = 6
+-        ticks = wrap - 10
+-        XCTAssertEqual(makeIdle().current, 0)
+-    }
+-
+-    func testIdleTimeKeepsGrowingPastOneWrap() {
+-        lastInput = 1_000
+-        ticks = 61_000
+-        let idle = makeIdle()
+-        XCTAssertEqual(idle.current, 60)
+-        ticks += wrap
+-        XCTAssertEqual(idle.current, 60 + Double(wrap) / 1000)
+-        lastInput = 62_000
+-        ticks += 2_000
+-        XCTAssertEqual(idle.current, 1)
+-    }
+-
+-    func testInputReadBeforeTheTickCount() {
+-        lastInput = 1_000
+-        ticks = 5_000
+-        let idle = WindowsIdleTime(lastInput: {
+-            self.ticks = 9_000
+-            return self.lastInput
+-        }, ticks: { self.ticks }, clock: { self.now })
+-        XCTAssertEqual(idle.current, 8)
+-    }
+-
+-    func testOwnInputAnswersWhenTheSystemCallFails() {
+-        let idle = makeIdle()
+-        now = 130
+-        XCTAssertEqual(idle.current, 30)
+-        idle.inputReceived()
+-        now = 142
+-        XCTAssertEqual(idle.current, 12)
+-        lastInput = 1_000
+-        ticks = 3_000
+-        XCTAssertEqual(idle.current, 2)
+-    }
+-
+-    func testInputBeforeSystemStartFallsBackToOwnInput() {
+-        lastInput = 3_000_000_000
+-        ticks = 600_000
+-        let idle = makeIdle()
+-        now = 104
+-        XCTAssertEqual(idle.current, 4)
+-    }
+-}
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsKeyboardLanguagesTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsKeyboardLanguagesTests.swift
+deleted file mode 100644
+index 2cbe0d081e832957cb56263b6ec2b5de56480f25..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsKeyboardLanguagesTests.swift
++++ /dev/null
+@@ -1,77 +0,0 @@
+-import Foundation
+-import PlatformWindows
+-import XCTest
+-
+-final class WindowsKeyboardLanguagesTests: XCTestCase {
+-    private typealias Layout = WindowsKeyboardLanguages.Layout
+-    private let us = Layout(handle: 0x04090409)
+-    private let uk = Layout(handle: 0x08090809)
+-    private let ru = Layout(handle: 0x04190419)
+-    private let center = NotificationCenter()
+-
+-    func testLowWordSelectsLanguageEvenForSignExtendedIME() {
+-        XCTAssertEqual(us.language, "en")
+-        XCTAssertEqual(ru.language, "ru")
+-        XCTAssertEqual(Layout(handle: 0xffffffffe0010411).language, "ja")
+-        XCTAssertEqual(Layout(handle: 0x04090407).language, "de")
+-        XCTAssertNil(Layout(handle: 0, languageTag: "en-US").language)
+-        XCTAssertNil(Layout(handle: 0xffff).language)
+-    }
+-
+-    func testTransientIdentifiersRequireCurrentMetadata() {
+-        for id: UInt64 in [0x1000, 0x2000, 0x2400, 0x2800, 0x2c00] {
+-            XCTAssertNil(Layout(handle: id).language)
+-            XCTAssertEqual(Layout(handle: id, languageTag: "sr-Latn-RS").language, "sr")
+-        }
+-        for tag in ["", "en--US", "und", "root", "en\0US", "fr-💬", String(repeating: "a", count: 86)] {
+-            XCTAssertNil(Layout(handle: 0x2000, languageTag: tag).language)
+-            XCTAssertEqual(Layout(handle: us.handle, languageTag: tag).language, "en")
+-        }
+-    }
+-
+-    func testChangeAheadOfEnumerationAndRemoval() {
+-        let source = WindowsKeyboardLanguages(center: center)
+-        source.refresh(installed: [us, uk], active: uk)
+-        XCTAssertEqual(source.keyboardLanguages, ["en"])
+-        source.refresh(installed: [us, uk], active: ru)
+-        XCTAssertEqual(source.keyboardLanguage, "ru")
+-        XCTAssertEqual(source.keyboardLanguages, ["en", "ru"])
+-        source.refresh(installed: [ru, uk], active: ru)
+-        XCTAssertEqual(source.keyboardLanguages, ["ru", "en"])
+-        source.refresh(installed: [], active: nil)
+-        XCTAssertNil(source.keyboardLanguage)
+-        XCTAssertTrue(source.keyboardLanguages.isEmpty)
+-    }
+-
+-    func testReusedTransientHandleReplacesStaleLanguage() {
+-        let source = WindowsKeyboardLanguages(center: center)
+-        let french = Layout(handle: 0x2000, languageTag: "fr-FR")
+-        source.refresh(installed: [us, french], active: french)
+-        source.refresh(installed: [us, french], active: Layout(handle: 0x2000, languageTag: "it_IT"))
+-        XCTAssertEqual(source.keyboardLanguage, "it")
+-        XCTAssertEqual(source.keyboardLanguages, ["en", "it"])
+-        source.refresh(installed: [us, french], active: Layout(handle: 0x2000))
+-        XCTAssertNil(source.keyboardLanguage)
+-        XCTAssertEqual(source.keyboardLanguages, ["en"])
+-    }
+-
+-    func testObserverReadsCommittedStateAndOnlyMeaningfulChangesFire() {
+-        let source = WindowsKeyboardLanguages(center: center)
+-        let changes = expectation(description: "initial, different layout, changed languages")
+-        changes.expectedFulfillmentCount = 3
+-        changes.assertForOverFulfill = true
+-        let token = center.addObserver(forName: source.keyboardSelectionDidChange, object: nil, queue: nil) { note in
+-            let sender = note.object as? WindowsKeyboardLanguages
+-            XCTAssertEqual(sender?.keyboardLanguage, "en")
+-            XCTAssertEqual(sender?.keyboardLanguages.first, "en")
+-            changes.fulfill()
+-        }
+-        defer { center.removeObserver(token) }
+-        source.refresh(installed: [us], active: us)
+-        source.refresh(installed: [us, uk], active: us)
+-        source.refresh(installed: [us, uk], active: uk)
+-        source.refresh(installed: [us, uk], active: uk)
+-        source.refresh(installed: [us, uk, ru], active: uk)
+-        wait(for: [changes], timeout: 1)
+-    }
+-}
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsLocationTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsLocationTests.swift
+deleted file mode 100644
+index 0465eebf14bb28db32708f2cef68b91dea14b295..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsLocationTests.swift
++++ /dev/null
+@@ -1,224 +0,0 @@
+-import PlatformServices
+-import PlatformTestSupport
+-import PlatformWindows
+-import XCTest
+-
+-final class WindowsLocationTests: XCTestCase {
+-    private final class FakeHost: WindowsLocationHost {
+-        var accessReplies: [(Int32) -> Void] = []
+-        var capability: Int32? = WindowsCapabilityAccess.deniedByUser.rawValue
+-        var queries: [WindowsLocationQuery] = []
+-        var replies: [Int: (WindowsLocationReply) -> Void] = [:]
+-        var stopped: [Int] = []
+-        var immediateReply: WindowsLocationReply?
+-
+-        func requestAccess(reply: @escaping (Int32) -> Void) { accessReplies.append(reply) }
+-        func capabilityAccess() -> Int32? { capability }
+-
+-        func requestReading(_ query: WindowsLocationQuery, reply: @escaping (WindowsLocationReply) -> Void) -> PlatformObservation {
+-            let id = queries.count
+-            queries.append(query)
+-            replies[id] = reply
+-            if let immediate = immediateReply { reply(immediate) }
+-            return PlatformBlockObservation { [weak self] in self?.stopped.append(id) }
+-        }
+-    }
+-
+-    private let host = FakeHost()
+-    private let clock = StandInClock()
+-    private var results: [Result<PlatformLocationFix, PlatformLocationError>] = []
+-    private var request: PlatformObservation?
+-    private lazy var location = WindowsLocation(host: host, schedule: { [clock] in clock.schedule($0, $1) }, onMain: { $0() })
+-
+-    private static let ticks: Int64 = 116_444_736_000_000_000 + 10_005_000_000
+-    private let place = WindowsLocationReading(latitude: 50.45, longitude: 30.52, accuracy: 25, altitude: 120, altitudeAccuracy: 8, heading: 90, speed: 1.5, universalTime: ticks)
+-
+-    private func begin(_ accuracy: PlatformLocationAccuracy = .neighborhood) {
+-        results = []
+-        request = location.requestFix(accuracy: accuracy) { [unowned self] in self.results.append($0) }
+-    }
+-
+-    private func answer(_ access: WindowsLocationAccess) { host.accessReplies.removeFirst()(access.rawValue) }
+-
+-    private func assertFinished(_ expected: [Result<PlatformLocationFix, PlatformLocationError>], file: StaticString = #filePath, line: UInt = #line) {
+-        XCTAssertEqual(results, expected, file: file, line: line)
+-        XCTAssertTrue(clock.timers.isEmpty, file: file, line: line)
+-        XCTAssertEqual(host.stopped, Array(host.queries.indices), file: file, line: line)
+-    }
+-
+-    func testValuesMatchWindows() {
+-        XCTAssertEqual([WindowsLocationAccess.unspecified, .allowed, .denied].map(\.rawValue), [0, 1, 2])
+-        XCTAssertEqual([WindowsCapabilityAccess.deniedBySystem, .notDeclaredByApp, .deniedByUser, .userPromptRequired, .allowed].map(\.rawValue), [0, 1, 2, 3, 4])
+-    }
+-
+-    func testAnAllowedRequestReturnsOnePlaceAndStops() throws {
+-        begin()
+-        XCTAssertTrue(host.queries.isEmpty)
+-        XCTAssertTrue(clock.timers.isEmpty)
+-        answer(.allowed)
+-        XCTAssertEqual(host.queries.map(\.desiredAccuracyInMeters), [3_000])
+-        XCTAssertEqual(host.queries.map(\.maximumAge), [60])
+-        XCTAssertEqual(host.queries.map(\.timeout), [30])
+-        XCTAssertEqual(clock.delays, [WindowsLocation.timeout])
+-        let send = try XCTUnwrap(host.replies[0])
+-        send(.reading(place))
+-        send(.reading(place))
+-        let fix = try XCTUnwrap(PlatformLocationFix(latitude: 50.45, longitude: 30.52, accuracy: 25, altitude: 120, altitudeAccuracy: 8, course: 90, speed: 1.5, date: Date(timeIntervalSince1970: 1_000.5)))
+-        assertFinished([.success(fix)])
+-    }
+-
+-    func testStreetAccuracyIsAskedFor() {
+-        begin(.street)
+-        answer(.allowed)
+-        XCTAssertEqual(host.queries.map(\.desiredAccuracyInMeters), [100])
+-    }
+-
+-    func testUnknownValuesAreLeftOut() throws {
+-        for altitudeAccuracy in [nil, .nan, -1] as [Double?] {
+-            begin()
+-            answer(.allowed)
+-            let before = Date()
+-            host.replies[host.queries.count - 1]?(.reading(WindowsLocationReading(latitude: 1, longitude: 2, accuracy: 3, altitude: 0, altitudeAccuracy: altitudeAccuracy, heading: .nan, speed: .nan, universalTime: 0)))
+-            guard case let .success(fix)? = results.first else { return XCTFail("no place") }
+-            XCTAssertEqual([fix.altitude, fix.altitudeAccuracy, fix.course, fix.speed], [nil, nil, nil, nil])
+-            XCTAssertTrue((before ... Date()).contains(fix.date))
+-        }
+-    }
+-
+-    func testATimeInTheFutureBecomesTheTimeOfArrival() {
+-        begin()
+-        answer(.allowed)
+-        host.replies[0]?(.reading(WindowsLocationReading(latitude: 1, longitude: 2, accuracy: 3, universalTime: .max)))
+-        guard case let .success(fix)? = results.first else { return XCTFail("no place") }
+-        XCTAssertLessThanOrEqual(fix.date, Date())
+-    }
+-
+-    func testABrokenPlaceIsNotReturned() {
+-        begin()
+-        answer(.allowed)
+-        host.replies[0]?(.reading(WindowsLocationReading(latitude: 91, longitude: 2, accuracy: 3, universalTime: Self.ticks)))
+-        assertFinished([.failure(.unavailable)])
+-    }
+-
+-    func testARefusalNamesThePolicyOrTheUser() {
+-        for (capability, error) in [(0, .restricted), (1, .denied), (2, .denied), (nil, .denied)] as [(Int32?, PlatformLocationError)] {
+-            host.capability = capability
+-            begin()
+-            answer(.denied)
+-            assertFinished([.failure(error)])
+-            begin()
+-            answer(.allowed)
+-            host.replies[host.queries.count - 1]?(.failed(code: 0x8007_0005))
+-            assertFinished([.failure(error)])
+-        }
+-    }
+-
+-    func testOtherFailuresAreUnavailable() {
+-        for status in [0, 7] as [Int32] {
+-            begin()
+-            host.accessReplies.removeFirst()(status)
+-            assertFinished([.failure(.unavailable)])
+-        }
+-        begin()
+-        answer(.allowed)
+-        host.replies[0]?(.failed(code: 0x8007_05B4))
+-        assertFinished([.failure(.unavailable)])
+-    }
+-
+-    func testAPlaceThatNeverComesEndsWithTheTimeout() throws {
+-        begin()
+-        answer(.allowed)
+-        try XCTUnwrap(clock.timers.first).action()
+-        host.replies[0]?(.reading(place))
+-        assertFinished([.failure(.unavailable)])
+-    }
+-
+-    func testAnAnswerBeforeTheCallReturnsStillStops() {
+-        host.immediateReply = .failed(code: 1)
+-        begin()
+-        answer(.allowed)
+-        assertFinished([.failure(.unavailable)])
+-    }
+-
+-    func testARepeatedAccessAnswerStartsOnce() {
+-        begin()
+-        let reply = host.accessReplies.removeFirst()
+-        reply(1)
+-        reply(1)
+-        XCTAssertEqual(host.queries.count, 1)
+-        XCTAssertEqual(clock.timers.count, 1)
+-    }
+-
+-    func testCancellingWhileWaitingForAccessReleasesTheHost() {
+-        weak var waiting: FakeHost?
+-        do {
+-            let host = FakeHost()
+-            waiting = host
+-            let provider = WindowsLocation(host: host, onMain: { $0() })
+-            let token = provider.requestFix(accuracy: .street) { _ in XCTFail("Cancelled") }
+-            XCTAssertEqual(host.accessReplies.count, 1)
+-            token.cancel()
+-        }
+-        XCTAssertNil(waiting)
+-    }
+-
+-    func testLaterAccessAnswersCannotStopTheLocator() throws {
+-        begin()
+-        let reply = host.accessReplies.removeFirst()
+-        reply(WindowsLocationAccess.allowed.rawValue)
+-        reply(WindowsLocationAccess.denied.rawValue)
+-        reply(WindowsLocationAccess.unspecified.rawValue)
+-        try XCTUnwrap(host.replies[0])(.reading(place))
+-        XCTAssertEqual(results.count, 1)
+-        guard case .success? = results.first else { return XCTFail("Missing location") }
+-        XCTAssertTrue(clock.timers.isEmpty)
+-        XCTAssertEqual(host.stopped, [0])
+-    }
+-
+-    func testCancellingCanReleaseACaptureThatAnswersAccess() {
+-        let cancelled = expectation(description: "Cancellation returned")
+-        let host = FakeHost()
+-        let provider = WindowsLocation(host: host, onMain: { $0() })
+-        let token = provider.requestFix(accuracy: .street) { [pending = PlatformBlockObservation {
+-            host.accessReplies.removeFirst()(WindowsLocationAccess.unspecified.rawValue)
+-        }] _ in
+-            pending.cancel()
+-            XCTFail("Cancelled")
+-        }
+-        DispatchQueue.global().async {
+-            token.cancel()
+-            cancelled.fulfill()
+-        }
+-        wait(for: [cancelled], timeout: 2)
+-    }
+-
+-    func testCancellingStopsAtEveryStage() {
+-        begin()
+-        request?.cancel()
+-        answer(.allowed)
+-        assertFinished([])
+-        begin()
+-        answer(.allowed)
+-        request = nil
+-        host.replies[0]?(.reading(place))
+-        assertFinished([])
+-    }
+-
+-    func testAccessIsAskedForAndTheResultDeliveredOnTheMainQueue() {
+-        var pending: [() -> Void] = []
+-        let location = WindowsLocation(host: host, onMain: { pending.append($0) })
+-        let request = location.requestFix(accuracy: .street) { [unowned self] in self.results.append($0) }
+-        XCTAssertTrue(host.accessReplies.isEmpty)
+-        pending.removeFirst()()
+-        answer(.denied)
+-        XCTAssertEqual(results, [])
+-        XCTAssertEqual(pending.count, 1)
+-        request.cancel()
+-        pending.removeFirst()()
+-        assertFinished([])
+-        let early = location.requestFix(accuracy: .street) { [unowned self] in self.results.append($0) }
+-        early.cancel()
+-        pending.removeFirst()()
+-        XCTAssertTrue(host.accessReplies.isEmpty)
+-    }
+-}
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsMemoryPressureTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsMemoryPressureTests.swift
+deleted file mode 100644
+index 953ae3cc7c467d491fd4ec270700fd72bb45631c..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsMemoryPressureTests.swift
++++ /dev/null
+@@ -1,94 +0,0 @@
+-import PlatformServices
+-import PlatformWindows
+-import XCTest
+-
+-final class WindowsMemoryPressureTests: XCTestCase {
+-    private final class FakeSource: WindowsMemorySource {
+-        var status: WindowsMemoryStatus?
+-        var changed: (() -> Void)?
+-
+-        var reads = 0
+-        func currentMemoryStatus() -> WindowsMemoryStatus? { reads += 1; return status }
+-
+-        func observeLowMemory(_ handler: @escaping () -> Void) -> PlatformObservation {
+-            changed = handler
+-            return PlatformBlockObservation { [weak self] in self?.changed = nil }
+-        }
+-    }
+-
+-    private let source = FakeSource()
+-    private let queue = DispatchQueue(label: "windows-memory")
+-    private var now: TimeInterval = 0
+-    private var poll: (() -> Void)?
+-    private var levels: [PlatformMemoryPressureLevel] = []
+-    private var observation: PlatformObservation?
+-
+-    override func setUp() { observe() }
+-
+-    private func observe() {
+-        observation = nil
+-        levels = []
+-        observation = WindowsMemoryPressure(source: source, clock: { [unowned self] in self.now }) { [unowned self] action in
+-            self.poll = action
+-            return PlatformBlockObservation { self.poll = nil }
+-        }.observe(on: queue) { [unowned self] in self.levels.append($0) }
+-    }
+-
+-    private func reported() -> [PlatformMemoryPressureLevel] { queue.sync { levels } }
+-
+-    private func read(_ status: WindowsMemoryStatus?) -> [PlatformMemoryPressureLevel] {
+-        source.status = status
+-        now += 10
+-        poll?()
+-        return reported()
+-    }
+-
+-    private func memory(low: Bool = false, available: UInt64, of limit: UInt64 = 1000) -> WindowsMemoryStatus {
+-        WindowsMemoryStatus(isPhysicalMemoryLow: low, availableCommit: available, commitLimit: limit)
+-    }
+-
+-    func testLittleMemoryHasALevel() {
+-        for (status, expected) in [
+-            (memory(available: 1000), []), (memory(available: 100), []), (memory(available: 99), [.warning]), (memory(available: 50), [.warning]),
+-            (memory(available: 49), [.critical]), (memory(available: 0), [.critical]), (memory(low: true, available: 1000), [.warning]), (memory(low: true, available: 10), [.critical]),
+-            (memory(available: 0, of: 0), []), (memory(available: 11, of: 10), []),
+-            (memory(available: .max / 11, of: .max), [.warning]), (memory(available: .max, of: .max), []),
+-        ] as [(WindowsMemoryStatus, [PlatformMemoryPressureLevel])] {
+-            observe()
+-            XCTAssertEqual(read(status), expected, "\(status)")
+-        }
+-    }
+-
+-    func testAnImpossibleCommitLimitIsIgnored() {
+-        let low = memory(low: true, available: 0, of: 0)
+-        XCTAssertEqual(read(low), [.warning])
+-        for _ in 0 ..< 7 { XCTAssertEqual(read(memory(available: 11, of: 10)), [.warning]) }
+-        XCTAssertEqual(read(low), [.warning])
+-    }
+-
+-    func testTheNotificationOfWindowsIsReadAtOnce() {
+-        source.status = memory(low: true, available: 500)
+-        source.changed?()
+-        XCTAssertEqual(reported(), [.warning])
+-    }
+-
+-    func testALongShortageIsReportedOnceAndAnUnreadableStatusDoesNotEndIt() {
+-        for _ in 0 ..< 100 { XCTAssertEqual(read(memory(low: true, available: 500)), [.warning]) }
+-        for _ in 0 ..< 20 { XCTAssertEqual(read(nil), [.warning]) }
+-        XCTAssertEqual(read(memory(low: true, available: 500)), [.warning])
+-        for _ in 0 ..< 7 { XCTAssertEqual(read(memory(available: 500)), [.warning]) }
+-        XCTAssertEqual(read(memory(low: true, available: 500)), [.warning, .warning])
+-    }
+-
+-    func testCancellingStopsListening() {
+-        let changed = source.changed, poll = self.poll
+-        observation?.cancel()
+-        XCTAssertNil(source.changed)
+-        XCTAssertNil(self.poll)
+-        source.status = memory(low: true, available: 0)
+-        changed?()
+-        poll?()
+-        XCTAssertEqual(source.reads, 0)
+-        XCTAssertEqual(reported(), [])
+-    }
+-}
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsNetworkTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsNetworkTests.swift
+deleted file mode 100644
+index 98fc156a2ac901b317869bef3536907ea1bd983c..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsNetworkTests.swift
++++ /dev/null
+@@ -1,119 +0,0 @@
+-import PlatformServices
+-import PlatformWindows
+-import XCTest
+-
+-final class WindowsNetworkTests: XCTestCase {
+-    private final class FakeSource: WindowsNetworkSource {
+-        var state: WindowsNetworkState?
+-        var changed: (() -> Void)?
+-
+-        var reads = 0
+-        var duringRead: (() -> Void)?
+-
+-        func currentNetworkState() -> WindowsNetworkState? {
+-            reads += 1
+-            defer { duringRead?() }
+-            return state
+-        }
+-        func observeNetworkChanges(_ handler: @escaping () -> Void) -> PlatformObservation {
+-            changed = handler
+-            return PlatformBlockObservation { [weak self] in self?.changed = nil }
+-        }
+-    }
+-
+-    private let source = FakeSource()
+-    private let queue = DispatchQueue(label: "windows")
+-    private var paths: [PlatformNetworkPath] = []
+-    private var observation: PlatformObservation?
+-
+-    private func observe(address: @escaping () -> Data? = { nil }) {
+-        observation?.cancel()
+-        paths = []
+-        observation = WindowsNetwork(source: source, address: address).observePath(on: queue) { [weak self] in self?.paths.append($0) }
+-    }
+-
+-    private func reported() -> [PlatformNetworkPath] {
+-        queue.sync {}
+-        return queue.sync { paths }
+-    }
+-
+-    private func path(connectivity: UInt32, cost: UInt32) -> PlatformNetworkPath? {
+-        source.state = WindowsNetworkState(connectivity: .init(rawValue: connectivity), cost: .init(rawValue: cost))
+-        observe()
+-        return reported().last
+-    }
+-
+-    func testOnlyTheLastQueuedNetworkChangeNeedsARead() {
+-        queue.sync {
+-            observe()
+-            for _ in 0..<32 { source.changed?() }
+-            source.state = WindowsNetworkState(connectivity: .ipv4Internet, cost: .fixed)
+-        }
+-        XCTAssertEqual(reported(), [PlatformNetworkPath(isConnected: true, isMetered: true)])
+-        XCTAssertEqual(source.reads, 1)
+-        queue.sync {
+-            source.changed?()
+-            observation?.cancel()
+-        }
+-        XCTAssertEqual(reported().count, 1)
+-        XCTAssertEqual(source.reads, 1)
+-    }
+-
+-    func testANetworkChangeDuringTheReadReplacesItsAnswer() {
+-        source.duringRead = { [source] in
+-            source.duringRead = nil
+-            source.state = WindowsNetworkState(connectivity: .ipv6Internet, cost: [])
+-            source.changed?()
+-        }
+-        observe()
+-        queue.sync {}
+-        XCTAssertEqual(reported(), [PlatformNetworkPath(isConnected: true, isMetered: false)])
+-        XCTAssertEqual(source.reads, 2)
+-    }
+-
+-    func testARoutedNetworkIsAConnection() {
+-        for connected in [0x20, 0x40, 0x200, 0x400, 0x440, 0x41] as [UInt32] {
+-            XCTAssertEqual(path(connectivity: connected, cost: 1)?.isConnected, true, String(connected, radix: 16))
+-        }
+-        for alone in [0, 0x1, 0x2, 0x3, 0x10, 0x100, 0x110] as [UInt32] {
+-            XCTAssertEqual(path(connectivity: alone, cost: 1)?.isConnected, false, String(alone, radix: 16))
+-        }
+-    }
+-
+-    func testALimitedPlanRoamingOrAnExceededLimitCostsMoney() {
+-        for metered in [0x2, 0x4, 0x10000, 0x40000, 0x80002] as [UInt32] {
+-            XCTAssertEqual(path(connectivity: 0x40, cost: metered)?.isMetered, true, String(metered, radix: 16))
+-        }
+-        for free in [0, 0x1, 0x20001] as [UInt32] {
+-            XCTAssertEqual(path(connectivity: 0x40, cost: free)?.isMetered, false, String(free, radix: 16))
+-        }
+-    }
+-
+-    func testAnotherAddressIsAnotherNetwork() {
+-        let cable = Data([10, 0, 0, 2]), radio = Data([192, 168, 1, 7])
+-        for profile in [WindowsNetworkState(connectivity: .ipv4Internet, cost: []), nil] {
+-            source.state = profile
+-            var address = cable
+-            observe { address }
+-            for next in [cable, cable, radio] {
+-                queue.sync { address = next }
+-                source.changed?()
+-                _ = reported()
+-            }
+-            XCTAssertEqual(reported(), [cable, radio].map { PlatformNetworkPath(isConnected: true, isMetered: profile == nil, address: $0) })
+-        }
+-    }
+-
+-    func testChangesAreReadAgainAndOnlyDifferencesReported() {
+-        source.state = WindowsNetworkState(connectivity: .ipv4Internet, cost: [])
+-        observe()
+-        XCTAssertEqual(reported(), [PlatformNetworkPath(isConnected: true, isMetered: false)])
+-        source.changed?()
+-        XCTAssertEqual(reported().count, 1)
+-        source.state = nil
+-        source.changed?()
+-        XCTAssertEqual(reported().last, .unknown)
+-        observation?.cancel()
+-        XCTAssertNil(source.changed)
+-    }
+-}
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsPowerTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsPowerTests.swift
+deleted file mode 100644
+index 8eadafe0390cf137b90451571a6f735a73f00d22..0000000000000000000000000000000000000000
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsPowerTests.swift
++++ /dev/null
+@@ -1,114 +0,0 @@
+-import PlatformServices
+-import PlatformWindows
+-import XCTest
+-
+-final class WindowsPowerTests: XCTestCase {
+-    private final class FakeSource: WindowsPowerSource {
+-        let queue = DispatchQueue(label: "windows")
+-        var reads = 0
+-        var status: WindowsPowerStatus?
+-        var changed: (() -> Void)?
+-
+-        func currentPowerStatus() -> WindowsPowerStatus? {
+-            dispatchPrecondition(condition: .onQueue(queue))
+-            reads += 1
+-            return status
+-        }
+-
+-        func observePowerChanges(_ handler: @escaping () -> Void) -> PlatformObservation {
+-            changed = handler
+-            return PlatformBlockObservation { [weak self] in self?.changed = nil }
+-        }
+-    }
+-
+-    private let source = FakeSource()
+-    private var percents: [Int?] = []
+-
+-    private func observe() -> PlatformObservation {
+-        WindowsPower(source: source).observeBattery(on: source.queue) { [unowned self] in self.percents.append($0.percent) }
+-    }
+-
+-    private func reported() -> [Int?] {
+-        source.queue.sync {}
+-        return source.queue.sync { percents }
+-    }
+-
+-    private func change(to flag: UInt8, _ percent: UInt8) -> [Int?] {
+-        source.status = WindowsPowerStatus(batteryFlag: flag, batteryLifePercent: percent)
+-        source.changed?()
+-        return reported()
+-    }
+-
+-    private func reports(flag: UInt8, percent: UInt8) -> [Int?] {
+-        percents = []
+-        source.status = WindowsPowerStatus(batteryFlag: flag, batteryLifePercent: percent)
+-        let observation = observe()
+-        defer { observation.cancel() }
+-        return reported()
+-    }
+-
+-    func testOnlyTheLastQueuedPowerChangeNeedsARead() {
+-        let observation = source.queue.sync {
+-            let observation = observe()
+-            for _ in 0..<32 { source.changed?() }
+-            source.status = WindowsPowerStatus(batteryFlag: 1, batteryLifePercent: 80)
+-            return observation
+-        }
+-        XCTAssertEqual(reported(), [80])
+-        XCTAssertEqual(source.reads, 1)
+-        source.queue.sync {
+-            source.changed?()
+-            observation.cancel()
+-        }
+-        XCTAssertEqual(reported(), [80])
+-        XCTAssertEqual(source.reads, 1)
+-    }
+-
+-    func testABatteryHasALevelWhateverItsChargeFlagsSay() {
+-        for (flag, percent) in [(0, 50), (1, 100), (2, 20), (6, 4), (6, 0), (8, 40), (9, 90), (10, 15)] as [(UInt8, UInt8)] {
+-            XCTAssertEqual(reports(flag: flag, percent: percent), [Int(percent)], "\(flag) \(percent)")
+-        }
+-    }
+-
+-    func testAComputerWithoutABatteryReportsThat() {
+-        for percent in [0, 15, 100, 255] as [UInt8] { XCTAssertEqual(reports(flag: 128, percent: percent), [nil], "\(percent)") }
+-    }
+-
+-    func testAnUnknownStatusIsNoReading() {
+-        for (flag, percent) in [(255, 255), (255, 0), (255, 50), (0, 255), (8, 255), (1, 101)] as [(UInt8, UInt8)] {
+-            XCTAssertEqual(reports(flag: flag, percent: percent), [], "\(flag) \(percent)")
+-        }
+-    }
+-
+-    func testChangesAreReadAgainAndAnUnknownStatusKeepsTheLevel() {
+-        source.status = WindowsPowerStatus(batteryFlag: 2, batteryLifePercent: 15)
+-        let observation = observe()
+-        XCTAssertEqual(reported(), [15])
+-        XCTAssertEqual(change(to: 2, 15), [15])
+-        XCTAssertEqual(change(to: 255, 255), [15])
+-        source.status = nil
+-        source.changed?()
+-        XCTAssertEqual(reported(), [15])
+-        XCTAssertEqual(change(to: 128, 255), [15, nil])
+-        XCTAssertEqual(change(to: 10, 16), [15, nil, 16])
+-        observation.cancel()
+-        XCTAssertNil(source.changed)
+-    }
+-
+-    func testALevelThatFlipsBetweenTwoPercentsIsReportedOnce() {
+-        source.status = WindowsPowerStatus(batteryFlag: 0, batteryLifePercent: 21)
+-        let observation = observe()
+-        for percent in [21, 20, 21, 20, 21] as [UInt8] { _ = change(to: 0, percent) }
+-        XCTAssertEqual(reported(), [21, 20])
+-        XCTAssertEqual(change(to: 8, 22), [21, 20, 22])
+-        observation.cancel()
+-    }
+-
+-    func testAStatusReadAfterCancellingIsNotReported() {
+-        source.status = WindowsPowerStatus(batteryFlag: 0, batteryLifePercent: 21)
+-        source.queue.suspend()
+-        observe().cancel()
+-        source.queue.resume()
+-        XCTAssertEqual(reported(), [])
+-    }
+-}
+diff --git a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSessionEventsTests.swift b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSessionEventsTests.swift
+index 906d53a6a00d3c84aa52c3a9f57797eca1a8af6b..6edde07421bcda30b7972c53b52758cbf3a215e8 100644
+--- a/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSessionEventsTests.swift
++++ b/packages/PlatformServices/Tests/PlatformWindowsTests/WindowsSessionEventsTests.swift
+@@ -17,26 +17,6 @@ final class WindowsSessionEventsTests: XCTestCase {
+         }
+     }
+ 
+-    func testWin32MessageDecodingMatchesPowerAndSessionConstants() {
+-        XCTAssertEqual(WindowsSessionSignal.powerBroadcast(wParam: 0x0004), .suspend)
+-        XCTAssertEqual(WindowsSessionSignal.powerBroadcast(wParam: 0x0007), .resume)
+-        XCTAssertEqual(WindowsSessionSignal.powerBroadcast(wParam: 0x0012), .resume)
+-        XCTAssertEqual(WindowsSessionSignal.powerBroadcast(wParam: 0x8013, displayPowerState: 0), .displayPower(on: false))
+-        XCTAssertEqual(WindowsSessionSignal.powerBroadcast(wParam: 0x8013, displayPowerState: 1), .displayPower(on: true))
+-        XCTAssertEqual(WindowsSessionSignal.powerBroadcast(wParam: 0x8013, displayPowerState: 2), .displayPower(on: true))
+-        XCTAssertNil(WindowsSessionSignal.powerBroadcast(wParam: 0x8013, displayPowerState: nil))
+-        XCTAssertNil(WindowsSessionSignal.powerBroadcast(wParam: 0x8013, displayPowerState: 3))
+-        XCTAssertNil(WindowsSessionSignal.powerBroadcast(wParam: 0x000A))
+-
+-        XCTAssertEqual(WindowsSessionSignal.sessionChange(wParam: 0x1), .sessionConnected(true))
+-        XCTAssertEqual(WindowsSessionSignal.sessionChange(wParam: 0x2), .sessionConnected(false))
+-        XCTAssertEqual(WindowsSessionSignal.sessionChange(wParam: 0x3), .sessionConnected(true))
+-        XCTAssertEqual(WindowsSessionSignal.sessionChange(wParam: 0x4), .sessionConnected(false))
+-        XCTAssertEqual(WindowsSessionSignal.sessionChange(wParam: 0x7), .sessionLocked(true))
+-        XCTAssertEqual(WindowsSessionSignal.sessionChange(wParam: 0x8), .sessionLocked(false))
+-        XCTAssertNil(WindowsSessionSignal.sessionChange(wParam: 0x5))
+-    }
+-
+     func testWindowsSessionSignalsAndNotificationLossMapThroughBus() {
+         XCTAssertNil(events.isScreenLocked)
+         send(.suspend, .displayPower(on: false), .sessionLocked(true), .sessionConnected(false), .notificationLost)
+diff --git a/tools/lint-swift-size.baseline.json b/tools/lint-swift-size.baseline.json
+index fc8b4f9adcf1ae006b54c25a73fd2d5b6e7a96bf..985930a10ebbfdc1d46aeba51d70bbe7338f5335 100644
+--- a/tools/lint-swift-size.baseline.json
++++ b/tools/lint-swift-size.baseline.json
+@@ -1,6 +1,6 @@
+ {
+  "policy": "Owner rule (2026-12-19): Swift only shrinks. Every unit (a package's sources, a package's tests, the app target, a tool) keeps at most its recorded line count, and the total keeps shrinking. Moving code to another package grows that package and fails; delete the old code instead. A unit that has to grow needs a reason in tools/lint-swift-size.allow.json. Since 2026-12-26 the total never rises, whatever the reason: a change that adds Swift removes at least as much elsewhere, and the same tests keep passing. --update-baseline only lowers ceilings, drops deleted units and records new ones.",
+- "total": 958363,
++ "total": 956596,
+  "units": {
+   "Telegram-Mac": 10703,
+   "TelegramShare": 1906,
+@@ -154,8 +154,8 @@
+   "packages/PlatformIsolation:tests": 389,
+   "packages/PlatformMac:sources": 14763,
+   "packages/PlatformMac:tests": 6544,
+-  "packages/PlatformServices:sources": 37693,
+-  "packages/PlatformServices:tests": 48085,
++  "packages/PlatformServices:sources": 36999,
++  "packages/PlatformServices:tests": 47012,
+   "packages/PollResultsUI:sources": 1006,
+   "packages/PollResultsUI:tests": 461,
+   "packages/PremiumUI:sources": 854,
