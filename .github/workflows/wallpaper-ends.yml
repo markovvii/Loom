@@ -1,0 +1,107 @@
+name: Compare the Rust wallpaper tests with and without the Swift endpoints
+on:
+  push:
+    branches: [codex/qa28-wallpaper-ends]
+permissions:
+  contents: read
+env:
+  SOURCE: 17aed35f3022e8d69730b4c8038606443a05d3fa
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    if: github.repository == 'markovvii/Loom' && github.event.created && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: engine
+          persist-credentials: false
+      - name: Verify the base, all uses and bridge budget
+        run: |
+          set -euo pipefail
+          mkdir -p ../logs
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          rustup default stable
+          rustc -Vv | tee ../logs/compiler.txt
+          echo '0b53f07a441915f363cf7608423e3670e08ad4e584c0366569defe06cb995351  ../checks/wallpaper-ends.patch' | sha256sum --check
+          git grep -n -E 'LoomWallpaperLayout|loom_wallpaper_ends' -- '*.swift' '*.h' '*.m' '*.c' '*.rs' '*.cpp' '*.json' '*.py' | tee ../logs/callers.txt
+          python3 -B tools/lint-bridges --ci | tee ../logs/before-bridges.txt
+          if [[ "$RUNNER_OS" == Linux ]]; then python3 -B tools/test_lint_bridges.py; fi
+      - name: Compare runtime, bridge and renderer-facing tests with and without the Swift entry points
+        run: |
+          set -euo pipefail
+          for phase in before after; do
+            if [[ "$phase" == after ]]; then
+              git apply --whitespace=error ../checks/wallpaper-ends.patch
+              git diff --check
+              git diff --stat | tee ../logs/stat.txt
+              git diff --shortstat -- '*.swift' | tee ../logs/swift.txt
+              if git grep -nE 'LoomWallpaperLayout|loom_wallpaper_ends' -- '*.swift' '*.h' '*.m' '*.c' '*.rs' '*.cpp' '*.json' '*.py' > ../logs/remaining.txt ;then cat ../logs/remaining.txt;exit 1;fi
+              if [[ "$RUNNER_OS" == Linux ]]; then git diff |bash scripts/unsafe-diff.sh -; fi
+              python3 -B tools/lint-bridges --ci | tee ../logs/after-bridges.txt
+              if [[ "$RUNNER_OS" == Linux ]]; then
+                cp tools/lint-bridges.baseline.json ../logs/submitted.json
+                python3 -B tools/lint-bridges --update-baseline
+                diff -u ../logs/submitted.json tools/lint-bridges.baseline.json > ../logs/upstream-budget.diff || { head -45 ../logs/upstream-budget.diff; }
+                cp ../logs/submitted.json tools/lint-bridges.baseline.json
+              fi
+            fi
+            for group in runtime bridge; do
+              log="../logs/$phase-$group.log"
+              if [[ "$group" == runtime ]];then extra=(--test wallpaper_gradient_pixels_migrated --test surface_looks);else extra=(--test border);fi
+              rc=0
+              cargo test --locked --manifest-path rust/Cargo.toml -j 3 -p "loom-$group" --lib "${extra[@]}" --no-fail-fast -- --test-threads=1 > "$log" 2>&1 || rc=$?
+              echo "$phase-$group=$rc"
+              if [[ "$rc" != "0" ]]; then tail -29 "$log"; fi
+              grep 'test result:' "$log" || { tail -28 "$log";exit 1; }
+            done
+          done
+          git diff --exit-code -- rust/Cargo.lock
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import json,re
+          report={}
+          for group in ('runtime','bridge'):
+              for phase in ('before','after'):
+                  name=phase+'-'+group
+                  log=Path('../logs/'+name+'.log').read_text(errors='replace')
+                  assert 'error[E' not in log and 'could not compile' not in log
+                  v=dict(re.findall(r'^test (.+?) \.\.\. (ok|FAILED|ignored)',log,re.M))
+                  assert v and len(re.findall(r'^test result:',log,re.M))==(3 if group=='runtime' else 2)
+                  report[name]={k:sum(r==k for r in v.values()) for k in ('ok','ignored','FAILED')}
+                  report[name]['failures']=sorted(n for n,vv in v.items() if vv=='FAILED')
+                  if phase=='before':prior=v
+                  else:
+                      assert all(v.get(k)==a or v.get(k)=='ok' for k,a in prior.items())
+                      assert all(a=='ok' for k,a in v.items() if k not in prior)
+                      assert len(v)==len(prior)+(1 if group=='runtime' else 0)
+          Path('../logs/results.json').write_text(json.dumps(report,indent=2))
+          print(report)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: wallpaper-ends-${{ matrix.os }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: warn

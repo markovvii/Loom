@@ -1,0 +1,119 @@
+diff --git a/Sources/LoomCore/WallpaperGradient.swift b/Sources/LoomCore/WallpaperGradient.swift
+index 9ba5a9e1a..0eef0c2b9 100644
+--- a/Sources/LoomCore/WallpaperGradient.swift
++++ b/Sources/LoomCore/WallpaperGradient.swift
+@@ -23,10 +23,3 @@ public enum LoomWallpaperGradient {
+         return bytes
+     }
+ }
+-
+-public enum LoomWallpaperLayout {
+-    public static func points(size: CGSize, rotation: CGFloat) -> (CGPoint, CGPoint) {
+-        let line = loom_wallpaper_ends(size.width, size.height, rotation)
+-        return (CGPoint(x: line.x, y: line.y), CGPoint(x: line.width, y: line.height))
+-    }
+-}
+diff --git a/Tests/LoomTests/NumericBoundsHardeningTests.swift b/Tests/LoomTests/NumericBoundsHardeningTests.swift
+index 4d5dff0a6..c411652dc 100644
+--- a/Tests/LoomTests/NumericBoundsHardeningTests.swift
++++ b/Tests/LoomTests/NumericBoundsHardeningTests.swift
+@@ -3,23 +3,6 @@ import XCTest
+ @testable import LoomCore
+ 
+ final class NumericBoundsHardeningTests: XCTestCase {
+-    func testWallpaperLayoutPointsStayFiniteForDegenerateSizesAndRotations() {
+-        let sizes = [
+-            CGSize.zero,
+-            CGSize(width: 100, height: 0),
+-            CGSize(width: 0, height: 100),
+-            CGSize(width: CGFloat.nan, height: 10),
+-            CGSize(width: 10, height: CGFloat.infinity),
+-        ]
+-        for size in sizes {
+-            for angle in [CGFloat(0), 45, 90, 180, CGFloat.nan, CGFloat.infinity] {
+-                let (start, end) = LoomWallpaperLayout.points(size: size, rotation: angle)
+-                XCTAssertTrue(start.x.isFinite && start.y.isFinite)
+-                XCTAssertTrue(end.x.isFinite && end.y.isFinite)
+-            }
+-        }
+-    }
+-
+     func testFormatFileSizeHandlesNonFiniteInputSafely() {
+         for size in [Double.infinity, .nan] { XCTAssertEqual(VM.call(.formatFileSize, [.double(size)], nil), .null) }
+     }
+diff --git a/rust/bridge/include/loom_wallpaper.h b/rust/bridge/include/loom_wallpaper.h
+index cff7f0ff5..8b4cb9d83 100644
+--- a/rust/bridge/include/loom_wallpaper.h
++++ b/rust/bridge/include/loom_wallpaper.h
+@@ -1,10 +1,8 @@
+ #ifndef LOOM_WALLPAPER_H
+ #define LOOM_WALLPAPER_H
+-#include "loom_scroll.h"
+ #include "loom_vectors.h"
+ 
+ typedef struct { float red, green, blue; } LoomWallpaperRGB;
+-LoomControlRect loom_wallpaper_ends(double width, double height, double rotation);
+ void loom_wallpaper_phase(int64_t phase, LoomVectorPoint *_Nonnull points, size_t count);
+ void loom_wallpaper_pixels(size_t width, size_t height, size_t stride, bool padded, bool flip, const LoomWallpaperRGB *_Nonnull colors,
+                            const LoomVectorPoint *_Nonnull points, size_t length, uint8_t *_Nonnull bytes, size_t count);
+diff --git a/rust/bridge/src/border/frame_clock/painting/wallpaper.rs b/rust/bridge/src/border/frame_clock/painting/wallpaper.rs
+index a833e1eda..3bbab78d7 100644
+--- a/rust/bridge/src/border/frame_clock/painting/wallpaper.rs
++++ b/rust/bridge/src/border/frame_clock/painting/wallpaper.rs
+@@ -1,15 +1,10 @@
+ use crate::border::{Number, guard, lend, lend_written, overlaps};
+ use crate::vectors::LoomVectorPoint as Point;
+-use loom_motion::Rect;
+ use loom_runtime::display::Pixels;
+ 
+ impl Number for [f32; 3] {}
+ 
+ control_calls! {
+-    fn loom_wallpaper_ends(width:f64,height:f64,rotation:f64) -> Rect = Rect::ZERO, {
+-        let ([x, y], [u, v]) = Pixels::endpoints([width, height], rotation);
+-        Rect::new(x, y, u, v)
+-    };
+     fn loom_wallpaper_phase(phase:i64,points:*mut Point,count:usize) -> () = (), lend_written(points, count, |out| {
+         if let Some(out) = out {
+             for (dst, [x, y]) in out.iter_mut().zip(Pixels::phase(phase)) { *dst = Point { x, y }; }
+diff --git a/rust/runtime/src/display/wallpaper_tests.rs b/rust/runtime/src/display/wallpaper_tests.rs
+index e49dea169..733d2bf32 100644
+--- a/rust/runtime/src/display/wallpaper_tests.rs
++++ b/rust/runtime/src/display/wallpaper_tests.rs
+@@ -35,6 +35,16 @@ fn turning_rises_to_the_end_and_short_turns_have_no_steps() {
+     assert!(all.is_sorted());
+ }
+ 
++#[test]
++fn the_line_stays_finite_for_degenerate_sizes_and_rotations() {
++    for size in [[0.0, 0.0], [100.0, 0.0], [0.0, 100.0], [f64::NAN, 10.0], [10.0, f64::INFINITY]] {
++        for rotation in [0.0, 45.0, 90.0, 180.0, f64::NAN, f64::INFINITY] {
++            let (start, end) = ends(size, rotation);
++            assert!(start.into_iter().chain(end).all(f64::is_finite));
++        }
++    }
++}
++
+ #[test]
+ fn a_line_starts_at_the_bottom_and_corrects_its_angle_for_the_shape() {
+     let slant = 0.5f64.sqrt() / 2.0;
+diff --git a/tools/lint-bridges.baseline.json b/tools/lint-bridges.baseline.json
+index a091cbf3a..d0af3f90b 100644
+--- a/tools/lint-bridges.baseline.json
++++ b/tools/lint-bridges.baseline.json
+@@ -703,7 +703,6 @@
+     "loom_vector_table_names",
+     "loom_vector_table_open",
+     "loom_view_swipe",
+-    "loom_wallpaper_ends",
+     "loom_wallpaper_phase",
+     "loom_wallpaper_pixels",
+     "loom_wheel_activity",
+@@ -1397,7 +1396,6 @@
+     "loom_vector_table_names",
+     "loom_vector_table_open",
+     "loom_view_swipe",
+-    "loom_wallpaper_ends",
+     "loom_wallpaper_phase",
+     "loom_wallpaper_pixels",
+     "loom_wheel_activity",
