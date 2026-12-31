@@ -1,0 +1,64 @@
+name: Menu probe
+on:
+  push:
+    branches: [codex/qa28-menu-probe-6]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: a9bf0e19599447c2327be14c26b71f18da9ffeaf
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  KIT_RUN: '53045060113'
+  CARGO_TERM_COLOR: never
+  PACKAGES: libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb xauth imagemagick x11-utils python3-pil fonts-dejavu-core
+defaults:
+  run:
+    shell: bash
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: ['menu,now', 'now,now,menu', 'now,now,now,now,menu', 'menu,now,now,now,menu']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - name: Packages
+        run: |
+          for try in 1 2 3; do
+            timeout 300 sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update && timeout 600 sudo apt-get -q -o Acquire::Retries=3 install -y $PACKAGES && break
+            test "$try" != 3
+          done
+      - name: Fetch the program built by the second try
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$KIT_RUN" --repo "$GITHUB_REPOSITORY" -n kit -D kit
+          chmod +x kit/HostedEditorInput
+          curl --retry 3 --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: Show the menus in a window
+        run: |
+          bash check/docs.sh docs
+          mkdir -p shots run
+          chmod 700 run
+          libs=$(dirname "$(find "$(dirname "$(readlink -f "$(command -v swift)")")/.." /tmp/swiftly-* -name libswiftCore.so 2>/dev/null | head -1)")
+          export XDG_RUNTIME_DIR="$PWD/run" LD_LIBRARY_PATH="$PWD/kit:$libs"
+          ldd kit/HostedEditorInput | grep 'not found' && exit 1
+          timeout 900 xvfb-run -a -s '-screen 0 1080x680x24' python3 -Bu check/pairs.py "$PWD/kit/HostedEditorInput" "$PWD/docs" "$PWD/shots" "${{ matrix.kind }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.kind }}
+          path: shots
+          if-no-files-found: warn
+          retention-days: 5
