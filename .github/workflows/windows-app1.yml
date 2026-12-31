@@ -1,0 +1,92 @@
+name: Windows services of the app
+on:
+  push:
+    branches: [codex/qa28-windows-app-1]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: 79db30ca2c8bc48c65e24b896c58c5039ae1a014
+  APP: 60fd3fedb50886170a28160749dc92e4955fbf21
+defaults:
+  run:
+    shell: bash
+jobs:
+  package:
+    name: package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Sources
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          git -C app fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git -C app checkout --quiet "$APP"
+          cat check/app1-*.patch | tr -d '\r' > app.patch
+          git -C app apply --index ../app.patch
+      - name: Tests of the packages
+        run: |
+          cd app
+          suites="PlatformWindowsTests"
+          if [ "$RUNNER_OS" = Windows ]; then suites="PlatformWindowsTests WindowsServicesTests"; python=python; else python=python3; sudo apt-get update -q; sudo apt-get install -y -q libasound2-dev libfontconfig-dev; fi
+          $python tools/test-linux-parsers $suites
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - name: Sources
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          git -C loom checkout --quiet "$BASE"
+          cat check/th4-*.patch | tr -d '\r' > change.patch
+          git -C loom apply --index ../change.patch
+          sed -i 's/^        prepareWrite(fileURLs: fileURLs, images: images)()$/        let publish = prepareWrite(fileURLs: fileURLs, images: images)\n        return publish()/' loom/Devkit/desktop/Sources/HostInput/HostPasteboard.swift
+          cp loom/Devkit/desktop/Package.swift Package.full
+          python3 check/host_tests_only.py loom/Devkit/desktop/Package.swift
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          git -C app fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git -C app checkout --quiet "$APP"
+          cat check/app1-*.patch | tr -d '\r' > app.patch
+          git -C app apply --index ../app.patch
+      - uses: actions/download-artifact@v4
+        with: {name: bridge, path: bridge, run-id: 52900283123, github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {name: 'window-el4', path: window, run-id: 52900283123, github-token: '${{ github.token }}'}
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Desktop tests
+        env:
+          LOOM_IDLE_SMOKE: '1'
+          LOOM_KEYBOARD_SMOKE: '1'
+        run: |
+          python check/window_imports.py bridge/loom_bridge.lib window
+          root=$(cygpath -m "$PWD")
+          export LOOM_PLATFORM_SERVICES="$root/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$root/bridge" LOOM_HOST_LIBRARY="$root/window" LOOM_HOST_CAPTURE=0
+          bash loom/Devkit/desktop/windows/test.sh --filter 'CapabilityTests|ResourceTests|NetworkTests|IdleTests|PlatformTests|HostInputTests|WorkspaceTests|WindowsClipboardTests.ShortcutTests|WindowsClipboardTests.KeyboardTests|InteropTests|DropTests'
+      - name: Desktop program
+        if: success() || failure()
+        run: |
+          root=$(cygpath -m "$PWD")
+          export LOOM_PLATFORM_SERVICES="$root/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$root/bridge" LOOM_HOST_LIBRARY="$root/window" LOOM_HOST_CAPTURE=0
+          cp Package.full loom/Devkit/desktop/Package.swift
+          cd loom/Devkit/desktop
+          swift build -j 2 --target LoomDesktop > ../../../build.log 2>&1 || { grep -anE '(^|[^n] )error:|Assertion|Stack dump|While |memory' ../../../build.log | cut -c1-600 | tail -60; tail -5 ../../../build.log; exit 1; }
+          tail -3 ../../../build.log
