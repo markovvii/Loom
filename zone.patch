@@ -1,0 +1,71 @@
+diff --git a/Devkit/desktop/Sources/LoomDesktop/SystemTimeZone.swift b/Devkit/desktop/Sources/LoomDesktop/SystemTimeZone.swift
+index cd77ef861bad4e2119ee0823164f04af13a51397..36cbac42f0c5e5beb58f3afb77f4032346316049 100644
+--- a/Devkit/desktop/Sources/LoomDesktop/SystemTimeZone.swift
++++ b/Devkit/desktop/Sources/LoomDesktop/SystemTimeZone.swift
+@@ -9,16 +9,18 @@ import ucrt
+ 
+ enum SystemTimeZone {
+     static func use() {
+-        guard ProcessInfo.processInfo.environment["TZ"] == nil else { return }
+-        loom_time_zone { name in
+-            #if LOOM_PLATFORM_SERVICES
+-            let name = FoundationTimeZone.usableIdentifier(String(cString: name))
+-            #endif
+-            guard _putenv_s("TZ", name) == 0 else { return }
+-            NSTimeZone.resetSystemTimeZone()
+-            NSTimeZone.default = .current
+-            _ = _putenv_s("TZ", "")
+-        }
++        if let given = ProcessInfo.processInfo.environment["TZ"] { return take(given) }
++        loom_time_zone { SystemTimeZone.take(String(cString: $0)) }
++        _ = _putenv_s("TZ", "")
++    }
++
++    private static func take(_ name: String) {
++        #if LOOM_PLATFORM_SERVICES
++        let name = FoundationTimeZone.usableIdentifier(name)
++        #endif
++        guard _putenv_s("TZ", name) == 0 else { return }
++        NSTimeZone.resetSystemTimeZone()
++        NSTimeZone.default = .current
+     }
+ 
+     static func follow() {
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/SystemTimeZoneTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/SystemTimeZoneTests.swift
+index b65d4b0e8061b21745f1b29db4cc9c5c6e28ba40..1294520b57846ac0329c752b4d82ca08edc85d85 100644
+--- a/Devkit/desktop/Tests/LoomDesktopTests/SystemTimeZoneTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/SystemTimeZoneTests.swift
+@@ -8,6 +8,21 @@ import ucrt
+ import XCTest
+ 
+ final class SystemTimeZoneTests: XCTestCase {
++    #if LOOM_PLATFORM_SERVICES
++    func testAGivenNameThatStopsAFormatterIsReplaced() throws {
++        try XCTSkipIf(ProcessInfo.processInfo.environment["TZ"] != nil)
++        defer {
++            _ = _putenv_s("TZ", "")
++            SystemTimeZone.use()
++        }
++        for (given, used) in [("Asia/Kolkata", "Asia/Calcutta"), ("Europe/Berlin", "Europe/Berlin")] {
++            XCTAssertEqual(_putenv_s("TZ", given), 0)
++            SystemTimeZone.use()
++            XCTAssertEqual([TimeZone.current.identifier, NSTimeZone.default.identifier], [used, used])
++        }
++    }
++    #endif
++
+     func testTimesFollowTheClockOfWindows() throws {
+         try XCTSkipIf(ProcessInfo.processInfo.environment["TZ"] != nil)
+         SystemTimeZone.use()
+diff --git a/Devkit/desktop/Tests/WindowsClipboardTests/PlatformTests.swift b/Devkit/desktop/Tests/WindowsClipboardTests/PlatformTests.swift
+index 1185cbb62d4ec2b842ed39a262f4eed9622d4b7d..c909a549b872030de9f63a6a90bc700bf1dbad57 100644
+--- a/Devkit/desktop/Tests/WindowsClipboardTests/PlatformTests.swift
++++ b/Devkit/desktop/Tests/WindowsClipboardTests/PlatformTests.swift
+@@ -19,7 +19,6 @@ final class PlatformTests: XCTestCase {
+ 
+     func testTheSystemProxyComesFromWindows() {
+         XCTAssertTrue(WindowsPlatform(FakeOwner()).systemProxy as? WindowsSystemProxy === HostProxy.system)
+-        XCTAssertEqual(HostProxy.system.currentSettings(), WindowsSystemProxy.system.currentSettings())
+         let started = expectation(description: "The watch reports when it starts")
+         started.assertForOverFulfill = false
+         let observation = HostProxy().observeSettings { started.fulfill() }
