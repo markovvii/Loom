@@ -1,0 +1,113 @@
+name: Build and test Loom without the Swift glTF writer and matrices
+on:
+  push:
+    branches: [codex/qa28-gltf-writer-2]
+permissions:
+  contents: read
+env:
+  SOURCE: 601ecc38ca808048aa215e736ab840c0bc1bef4f
+  APP: b6694cb06f06eed8be34055cb7fbe9d9aa90f7b2
+  SUM: ca999c98339df62d096df4b7b564794f48aa3c534dd98aa19298e84826c8295d
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  cases:
+    if: github.repository == 'markovvii/Loom' && github.event.created && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 130
+    defaults:
+      run:
+        shell: bash
+        working-directory: app/packages/Loom
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {path: checks, persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: runner.os == 'macOS'
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.APP }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.SOURCE }}
+          path: app/packages/Loom
+          persist-credentials: false
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libxml2-dev libicu-dev libasound2-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libwayland-dev pkg-config clang lld nasm
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: runner.os == 'Linux' && env.SYSTEM_SWIFT != 'yes'
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Apply the change and run the Rust tests
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"; mkdir -p "$out"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(shasum -a 256 "$GITHUB_WORKSPACE/checks/gltf-writer.patch" | cut -d' ' -f1)" = "$SUM"
+          rustup default stable
+          { uname -a; swift --version; rustc --version; } 2>&1 | tee "$out/metadata.txt"
+          python3 -B tools/lint-bridges --ci | tee "$out/bridges-before.txt"
+          git apply --index --whitespace=error "$GITHUB_WORKSPACE/checks/gltf-writer.patch"
+          python3 -B tools/lint-bridges --ci | tee "$out/bridges-after.txt"
+          python3 -B tools/test_lint_bridges.py
+          git diff --cached | bash scripts/unsafe-diff.sh -
+          git diff --cached --shortstat -- '*.swift' | tee "$out/swift.txt"
+          if git grep -nE 'LoomSIMD|LoomPortableSIMD|GLTFWriter\(|loom_gltf_(write|bounds|components)' -- ':!rust/*.py' ':!rust/scene-3d/reference.txt' ':!rust/gltf/src/testing.rs'; then exit 1; fi
+          (cd rust && RUSTFLAGS='-D warnings' cargo check --locked -p loom-gltf --lib)
+          (cd rust && cargo test --locked -j 3 -p loom-gltf --no-fail-fast) > "$out/gltf.log" 2>&1 || { grep -E 'FAILED|error|panicked' "$out/gltf.log" | head -30; exit 1; }
+          grep 'test result:' "$out/gltf.log"
+      - name: Compare the tile reader with its last Swift, whose matrices now come from history
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          git fetch -q --depth 1 origin 5b47eb3698988b82f804ce632301d5c0b0b18c5d
+          git fetch -q --depth 1 origin 79d6e31c53c6c19395f18864341fc646c05f76b2
+          python3 -B rust/tiled-import/reference.py "$RUNNER_TEMP/tiled" > "$out/tiled.log" 2>&1 || { tail -30 "$out/tiled.log"; echo "TILED REFERENCE FAILED"; exit 1; }
+          python3 -B rust/tiled-import/compare.py "$RUNNER_TEMP/tiled" --iterations 500 2>&1 | tail -4
+      - name: Build Loom and run the Swift tests that stay
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          bash Scripts/build-rust.sh
+          flags=(-j 3)
+          if [[ "$RUNNER_OS" == macOS ]]; then flags+=(-Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types); else export LOOM_PORTABLE=1; fi
+          filter='LoomGLTFTests|ModelWireTests|ModelPayloadTests|PortablePNGTests|DeformablePhysicsTests'
+          swift test --disable-sandbox "${flags[@]}" --filter "$filter" > "$out/swift.log" 2>&1 || { grep -aE 'error:|failed' "$out/swift.log" | head -40; tail -15 "$out/swift.log"; exit 1; }
+          grep -aE "Test Case .*(passed|failed)|Executed [0-9]+ test" "$out/swift.log" | sort -u | tail -60
+          grep -q 'testASliceOfDataIsReadFromItsOwnStart.* passed' "$out/swift.log"
+      - name: Build and test the app's model packages on this Loom
+        if: runner.os == 'macOS'
+        working-directory: app
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          export LOOM_RUST_LIBRARY="$PWD/rust/app/build" DYLD_LIBRARY_PATH="$PWD/rust/app/build"
+          sed -i '' 's/ --locked --offline//' rust/app/build.sh
+          bash rust/app/build.sh
+          code=0
+          swift test --disable-swift-testing -j 3 -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --package-path packages/ModelPreviewUI --filter 'ModelPreviewCoreTests' > "$out/app.log" 2>&1 || code=$?
+          grep -aE "error:|Test Case .*(passed|failed)|Executed [0-9]+ test" "$out/app.log" | sort -u | head -60
+          tail -8 "$out/app.log"
+          exit $code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: gltf-writer-${{ matrix.os }}
+          path: ${{ runner.temp }}/records/
+          retention-days: 7
+          if-no-files-found: warn

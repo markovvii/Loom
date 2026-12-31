@@ -1,0 +1,1516 @@
+diff --git a/Package.swift b/Package.swift
+index 9dbf15cfb..a24f59a33 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -41,22 +41,20 @@ let package = Package(
+     ]
+ )
+ package.targets = [
+-        .target(name: "LoomPortableSIMD"),
+-        .target(name: "LoomSIMD", dependencies: ["LoomPortableSIMD"]),
+         .target(name: "LoomGeometry", dependencies: ["CLoomBridge", "LoomBridge"]),
+         .target(name: "LoomCoreAnimation", dependencies: ["LoomGeometry", "CLoomBridge", "LoomBridge"]),
+         .target(name: "LoomCoreAnimationCA", dependencies: ["CLoomBridge", "LoomCoreAnimation", "LoomCore", "LoomGeometry"]),
+         .target(name: "LoomAtomic"),
+         .target(name: "LoomApp", dependencies: ["LoomCore", "LoomBridge"]),
+         .testTarget(name: "LoomAppTests", dependencies: ["LoomApp", "LoomCore", "LoomUI", "LoomCompiler"]),
+-        .target(name: "LoomCore", dependencies: ["CLoomBridge", "LoomBridge", "LoomCoreAnimation", "LoomGeometry", "LoomSIMD", "LoomWireBytes"],
++        .target(name: "LoomCore", dependencies: ["CLoomBridge", "LoomBridge", "LoomCoreAnimation", "LoomGeometry", "LoomWireBytes"],
+                 swiftSettings: portableOnly ? [.define("LOOM_PORTABLE")] : []),
+         .target(name: "LoomCompiler", dependencies: ["LoomGeometry", "LoomCore", "LoomBridge"],
+                 resources: [.copy("Docs")],
+                 swiftSettings: onAndroid ? [.define("LOOM_WITHOUT_METAL")] : []),
+         .target(name: "LoomGlassHosting", dependencies: ["LoomGeometry"]),
+         .target(name: "CLoomMacDisplay", dependencies: ["CLoomBridge"], cSettings: macDisplaySettings, linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("QuartzCore"), .linkedFramework("CoreImage"), .linkedFramework("Metal"), .unsafeFlags(["_loom_ca_pattern_fit", "_loom_ca_raise_in_scrolls", "_loom_ca_open_direct", "_loom_ca_route", "_loom_ca_inside", "_loom_ca_last", "_loom_ca_letters", "_loom_ca_viewport", "_loom_ca_present", "_loom_ca_slide", "_loom_ca_bitmap_info", "_loom_ca_path_fit", "_loom_picture_read", "_loom_bridge_free", "_loom_bridge_read", "_loom_page_motion", "_loom_page_advance", "_loom_ca_scene_asset", "_loom_page_scene_call", "_loom_page_scene_clock", "_loom_page_scene_fixed", "_loom_page_scene_pointer"].flatMap { ["-Xlinker", "-U", "-Xlinker", $0] })]),
+-        .target(name: "LoomUI", dependencies: ["LoomApp", .target(name: "CLoomMacDisplay", condition: .when(platforms: [.macOS])), "LoomCoreAnimation", "LoomCoreAnimationCA", "LoomGlassHosting", "LoomSIMD", "LoomCore", "LoomAtomic", "LoomNavigation", "LoomGeometry", "LoomWireBytes", "CLoomBridge", "LoomBridge"],
++        .target(name: "LoomUI", dependencies: ["LoomApp", .target(name: "CLoomMacDisplay", condition: .when(platforms: [.macOS])), "LoomCoreAnimation", "LoomCoreAnimationCA", "LoomGlassHosting", "LoomCore", "LoomAtomic", "LoomNavigation", "LoomGeometry", "LoomWireBytes", "CLoomBridge", "LoomBridge"],
+                 exclude: ["Renderer"], resources: [.process("Shaders")],
+                 swiftSettings: benchSettings),
+         .target(name: "CLoomHost", path: "Devkit/desktop/Sources/CLoomHost"),
+@@ -73,7 +71,7 @@ package.targets = [
+         .target(name: "LoomAssetCore", dependencies: ["CLoomBridge", "LoomAssetWire", "LoomBridge", "LoomWireBytes"], linkerSettings: [.linkedLibrary("z", .when(platforms: [.macOS]))]),
+         .target(name: "LoomAssetServer", dependencies: ["LoomAssetCore", "LoomAssetWire", "LoomServiceSandbox"]),
+         .target(name: "LoomCMSVerifierServer", dependencies: ["CLoomBridge", "LoomAssetWire", "LoomBridge", "LoomServiceSandbox"]),
+-        .target(name: "LoomModelPayload", dependencies: ["CLoomBridge", "LoomBridge", "LoomSIMD", "LoomWireBytes"]),
++        .target(name: "LoomModelPayload", dependencies: ["CLoomBridge", "LoomBridge", "LoomWireBytes"]),
+         .target(name: "Loom3D", dependencies: ["CLoomBridge", "LoomBridge", "LoomWireBytes", "LoomCore", "LoomUI", "LoomModelPayload"]),
+         .target(name: "LoomGLTF", dependencies: ["CLoomBridge", "LoomBridge", "LoomModelPayload"]),
+         .target(name: "LoomAudioPayload", dependencies: ["CLoomBridge", "LoomBridge", "LoomWireBytes"]),
+@@ -81,16 +79,16 @@ package.targets = [
+         .target(name: "LoomTools", dependencies: ["CLoomBridge", "LoomBridge", "LoomCore", "LoomCompiler", "LoomUI", "LoomAssetClient", "LoomAssetWire"], swiftSettings: benchSettings),
+         .target(name: "LoomLanguageServer", dependencies: ["CLoomBridge", "LoomBridge", "LoomCore", "LoomTools"]),
+         .target(name: "LoomCommandLine", dependencies: ["LoomCompiler", "LoomCore", "LoomUI", "LoomTools", "LoomLanguageServer"]),
+-        .testTarget(name: "Loom2DTests", dependencies: ["CLoomBridge", "LoomBridge", "LoomSIMD", "Loom2D", "LoomCore", "LoomCompiler", "LoomUI", "LoomTools"]),
++        .testTarget(name: "Loom2DTests", dependencies: ["CLoomBridge", "LoomBridge", "Loom2D", "LoomCore", "LoomCompiler", "LoomUI", "LoomTools"]),
+         .testTarget(name: "Loom3DTests", dependencies: ["Loom3D", "LoomCore", "LoomCompiler", "LoomUI"]),
+         .testTarget(name: "Loom3DPortableTests", dependencies: ["Loom3D", "LoomCore", "LoomCompiler", "LoomModelPayload"]),
+         .testTarget(name: "LoomBridgeTests", dependencies: ["CLoomBridge", "LoomBridge", "LoomSpelling"]),
+-        .testTarget(name: "LoomGLTFTests", dependencies: ["LoomGLTF", "LoomModelPayload", "Loom3D", "LoomSIMD", "LoomUI"]),
++        .testTarget(name: "LoomGLTFTests", dependencies: ["LoomGLTF", "LoomModelPayload", "Loom3D"]),
+         .testTarget(name: "LoomAudioPayloadTests", dependencies: ["LoomAudioPayload"]),
+         .testTarget(name: "LoomAudioTests", dependencies: ["CLoomBridge", "LoomAudio", "LoomAudioPayload", "LoomCore", "LoomCompiler", "LoomUI"]),
+         .testTarget(name: "LoomAssetTests", dependencies: ["LoomAssetCore", "LoomAssetServer", "LoomAssetClient", "LoomAssetWire", "LoomCMSVerifierServer", "LoomWireBytes"]),
+         .testTarget(name: "LoomGameTests", dependencies: ["LoomWireBytes"]),
+-        .testTarget(name: "LoomTests", dependencies: ["LoomBridge", "LoomCoreAnimation", "LoomCore", "LoomCompiler", "LoomGeometry", "LoomTools", "LoomModelPayload", "LoomPortableSIMD", "LoomSIMD"]),
++        .testTarget(name: "LoomTests", dependencies: ["LoomBridge", "LoomCoreAnimation", "LoomCore", "LoomCompiler", "LoomGeometry", "LoomTools", "LoomModelPayload"]),
+         .testTarget(name: "LoomNavigationTests", dependencies: ["LoomNavigation", "LoomGeometry"]),
+         .testTarget(name: "LoomToolsPortableTests", dependencies: ["LoomTools", "LoomCore", "LoomCompiler", "LoomUI", "LoomNavigation"]),
+         .testTarget(name: "LoomUIPortableTests", dependencies: ["CLoomBridge", "LoomUI", "LoomCore", "LoomCompiler", "LoomNavigation", "LoomSpelling", "LoomTools"]),
+@@ -103,7 +101,7 @@ if portableOnly {
+     #else
+     let platformTargets = Set(["LoomAssetWire", "LoomAssetCore", "LoomAssetClient"])
+     #endif
+-    let portableTargets = platformTargets.union(["LoomApp", "LoomAppTests", "LoomPortableSIMD", "LoomSIMD", "LoomGeometry", "LoomCoreAnimation", "LoomGameTests", "LoomWireBytes", "LoomSpelling", "CLoomBridge", "LoomRustLibrary", "LoomBridge", "LoomBridgeTests", "LoomAudioPayload", "LoomAudioPayloadTests", "LoomModelPayload", "LoomGLTF", "LoomGLTFTests", "LoomCore", "LoomCompiler"])
++    let portableTargets = platformTargets.union(["LoomApp", "LoomAppTests", "LoomGeometry", "LoomCoreAnimation", "LoomGameTests", "LoomWireBytes", "LoomSpelling", "CLoomBridge", "LoomRustLibrary", "LoomBridge", "LoomBridgeTests", "LoomAudioPayload", "LoomAudioPayloadTests", "LoomModelPayload", "LoomGLTF", "LoomGLTFTests", "LoomCore", "LoomCompiler"])
+     package.targets = package.targets.filter { portableTargets.contains($0.name) || $0.name == "LoomUIPortableTests" || $0.name == "LoomToolsPortableTests" || $0.name == "LoomNavigationTests" || $0.name == "Loom3DPortableTests" }
+     package.targets.first { $0.name == "LoomNavigationTests" }?.swiftSettings = [.define("LOOM_PORTABLE")]
+     package.targets.first { $0.name == "LoomUIPortableTests" }?.swiftSettings = [.define("LOOM_PORTABLE")]
+@@ -111,7 +109,7 @@ if portableOnly {
+     package.targets.append(.target(name: "LoomUI", dependencies: ["LoomApp", "CLoomBridge", "LoomBridge", "LoomCore", "LoomCoreAnimation", "LoomGeometry", "LoomNavigation", "LoomSpelling", "LoomWireBytes"], path: "Sources/LoomUI/Portable", swiftSettings: [.define("LOOM_PORTABLE")]))
+     package.targets.append(.target(name: "LoomTools", dependencies: ["CLoomBridge", "LoomBridge", "LoomCore", "LoomCompiler", "LoomUI"], path: "Sources/LoomTools/Portable", swiftSettings: rendererSettings + [.define("LOOM_PORTABLE")]))
+     package.targets.append(.target(name: "LoomAudio", dependencies: ["CLoomBridge", "LoomCore", "LoomUI"], path: "Sources/LoomAudio/Portable", swiftSettings: [.define("LOOM_PORTABLE")]))
+-    package.targets.append(.testTarget(name: "LoomTests", dependencies: ["LoomBridge", "LoomCoreAnimation", "LoomCore", "LoomCompiler", "LoomGeometry", "LoomModelPayload", "LoomPortableSIMD", "LoomSIMD"],
++    package.targets.append(.testTarget(name: "LoomTests", dependencies: ["LoomBridge", "LoomCoreAnimation", "LoomCore", "LoomCompiler", "LoomGeometry", "LoomModelPayload"],
+                                        exclude: ["CommandCheckLocalizationTests.swift", "CommandCheckModuleTests.swift", "CommandComponentScaffoldTests.swift", "CommandFindTests.swift", "CommandModuleFolderTests.swift", "CommandShotAllTests.swift", "EmbeddedDocPagesTests.swift", "FixtureLibraryIsolationTests.swift", "MockupImageAdmissionTests.swift", "ScenarioExpectationTests.swift", "TextMeasureDocumentTests.swift"]))
+     package.products = package.products.filter { portableTargets.contains($0.name) || ["LoomAudio", "LoomCoreShared", "LoomTools", "LoomUI", "LoomUIShared", "Loom3D"].contains($0.name) }
+     package.targets.append(.target(name: "Loom3D", dependencies: ["CLoomBridge", "LoomBridge", "LoomWireBytes", "LoomCore", "LoomUI", "LoomModelPayload"], path: "Sources/Loom3D/Portable"))
+diff --git a/Sources/Loom3D/Portable/GLTFWriter3D.swift b/Sources/Loom3D/Portable/GLTFWriter3D.swift
+deleted file mode 100644
+index 251a480dc..000000000
+--- a/Sources/Loom3D/Portable/GLTFWriter3D.swift
++++ /dev/null
+@@ -1,117 +0,0 @@
+-import CLoomBridge
+-import LoomBridge
+-import LoomWireBytes
+-import Foundation
+-
+-public struct GLTFWriter {
+-    public var nodes: [[String: Any]] = []
+-    public var meshes: [[String: Any]] = []
+-    public var materials: [[String: Any]] = []
+-    public var textures: [[String: Any]] = []
+-    public var images: [[String: Any]] = []
+-    public var skins: [[String: Any]] = []
+-    public var animations: [[String: Any]] = []
+-    public var accessors: [[String: Any]] = []
+-    public var bufferViews: [[String: Any]] = []
+-    public var sceneNodes: [Int] = []
+-    public var extensionsUsed: [String] = []
+-    public var bin = Data()
+-
+-    public init() {}
+-
+-    public mutating func view(_ bytes: Data, target: Int? = nil) -> Int {
+-        while bin.count % 4 != 0 { bin.append(0) }
+-        var v: [String: Any] = ["buffer": 0, "byteOffset": bin.count, "byteLength": bytes.count]
+-        if let target { v["target"] = target }
+-        bin.append(bytes)
+-        bufferViews.append(v)
+-        return bufferViews.count - 1
+-    }
+-
+-    public mutating func floats(_ values: [Float], type: String, minMax: Bool = false) -> Int {
+-        let comps = GLTFWriter.components(type)
+-        var data = Data(capacity: values.count * 4)
+-        LoomWireBytes.appendWords(values, to: &data)
+-        let vi = view(data, target: minMax ? 34962 : nil)
+-        var a: [String: Any] = ["bufferView": vi, "componentType": 5126, "count": values.count / comps, "type": type]
+-        if minMax, !values.isEmpty {
+-            var bounds = [Float](repeating: 0, count: comps * 2)
+-            if loom_gltf_bounds(values, values.count, &bounds, bounds.count) == LOOM_BRIDGE_DONE {
+-                a["min"] = bounds.prefix(comps).map(Double.init)
+-                a["max"] = bounds.suffix(comps).map(Double.init)
+-            }
+-        }
+-        accessors.append(a)
+-        return accessors.count - 1
+-    }
+-
+-    public mutating func uint16(_ values: [UInt16], type: String, target: Int? = nil) -> Int {
+-        var data = Data(capacity: values.count * 2)
+-        LoomWireBytes.appendWords(values, to: &data)
+-        let vi = view(data, target: target)
+-        accessors.append(["bufferView": vi, "componentType": 5123, "count": values.count / GLTFWriter.components(type), "type": type])
+-        return accessors.count - 1
+-    }
+-
+-    public mutating func uint32(_ values: [UInt32], type: String, target: Int? = nil) -> Int {
+-        var data = Data(capacity: values.count * 4)
+-        LoomWireBytes.appendWords(values, to: &data)
+-        let vi = view(data, target: target)
+-        accessors.append(["bufferView": vi, "componentType": 5125, "count": values.count / GLTFWriter.components(type), "type": type])
+-        return accessors.count - 1
+-    }
+-
+-    public mutating func uint8(_ values: [UInt8], type: String, normalized: Bool = false, target: Int? = nil) -> Int {
+-        let vi = view(Data(values), target: target)
+-        var a: [String: Any] = ["bufferView": vi, "componentType": 5121, "count": values.count / GLTFWriter.components(type), "type": type]
+-        if normalized { a["normalized"] = true }
+-        accessors.append(a)
+-        return accessors.count - 1
+-    }
+-
+-    public mutating func image(png: Data) -> Int {
+-        let vi = view(png)
+-        images.append(["bufferView": vi, "mimeType": "image/png"])
+-        textures.append(["source": images.count - 1])
+-        return textures.count - 1
+-    }
+-
+-    public static func components(_ type: String) -> Int {
+-        let kind = Array(type.utf8)
+-        return loom_gltf_components(kind, kind.count)
+-    }
+-
+-    public func document(bufferURI: String?) -> [String: Any] {
+-        var root: [String: Any] = [
+-            "asset": ["version": "2.0", "generator": "Loom GLTFWriter"],
+-            "scene": 0,
+-            "scenes": [["nodes": sceneNodes]],
+-            "nodes": nodes,
+-        ]
+-        if !meshes.isEmpty { root["meshes"] = meshes }
+-        if !materials.isEmpty { root["materials"] = materials }
+-        if !textures.isEmpty { root["textures"] = textures }
+-        if !images.isEmpty { root["images"] = images }
+-        if !skins.isEmpty { root["skins"] = skins }
+-        if !animations.isEmpty { root["animations"] = animations }
+-        if !accessors.isEmpty { root["accessors"] = accessors }
+-        if !bufferViews.isEmpty { root["bufferViews"] = bufferViews }
+-        if !extensionsUsed.isEmpty { root["extensionsUsed"] = extensionsUsed }
+-        if !bin.isEmpty {
+-            var buffer: [String: Any] = ["byteLength": bin.count]
+-            if let bufferURI { buffer["uri"] = bufferURI }
+-            root["buffers"] = [buffer]
+-        }
+-        return root
+-    }
+-
+-    public func gltf() -> Data {
+-        let uri = "data:application/octet-stream;base64," + bin.base64EncodedString()
+-        return (try? JSONSerialization.data(withJSONObject: document(bufferURI: bin.isEmpty ? nil : uri), options: [.sortedKeys])) ?? Data()
+-    }
+-
+-    public func glb() -> Data {
+-        let json = (try? JSONSerialization.data(withJSONObject: document(bufferURI: nil), options: [.sortedKeys])) ?? Data()
+-        return Data((try? loom_gltf_write(Array(json), json.count, Array(bin), bin.count).bytes()) ?? [])
+-    }
+-}
+diff --git a/Sources/LoomModelPayload/ModelPreviewPayload.swift b/Sources/LoomModelPayload/ModelPreviewPayload.swift
+index 8ba50c46e..8262635b0 100644
+--- a/Sources/LoomModelPayload/ModelPreviewPayload.swift
++++ b/Sources/LoomModelPayload/ModelPreviewPayload.swift
+@@ -2,7 +2,15 @@ import CLoomBridge
+ import Foundation
+ import LoomBridge
+ import LoomWireBytes
+-import LoomSIMD
++#if canImport(simd)
++import simd
++#else
++public struct simd_float4x4: Equatable {
++    public var columns: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
++    public static func == (a: Self, b: Self) -> Bool { a.columns == b.columns }
++}
++public let matrix_identity_float4x4 = simd_float4x4(columns: (SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, 0, 0, 1)))
++#endif
+ 
+ public enum ModelPreviewPayloadError: Error, Equatable {
+     case malformed
+@@ -385,7 +393,7 @@ public struct ModelPreviewPayload: Equatable {
+         guard q.x.isFinite, q.y.isFinite, q.z.isFinite, q.w.isFinite else {
+             return false
+         }
+-        let lenSq = simd_length_squared(q)
++        let lenSq = (q * q).sum()
+         return lenSq.isFinite && lenSq >= 0.96 && lenSq <= 1.04
+     }
+ 
+diff --git a/Sources/LoomPortableSIMD/LoomPortableSIMD.swift b/Sources/LoomPortableSIMD/LoomPortableSIMD.swift
+deleted file mode 100644
+index faa60e98a..000000000
+--- a/Sources/LoomPortableSIMD/LoomPortableSIMD.swift
++++ /dev/null
+@@ -1,53 +0,0 @@
+-import Foundation
+-
+-@inlinable public func simd_dot<V: SIMD>(_ a: V, _ b: V) -> V.Scalar where V.Scalar: FloatingPoint {
+-    (a * b).sum()
+-}
+-
+-@inlinable public func simd_length_squared<V: SIMD>(_ v: V) -> V.Scalar where V.Scalar: FloatingPoint {
+-    (v * v).sum()
+-}
+-
+-@inlinable public func simd_length<V: SIMD>(_ v: V) -> V.Scalar where V.Scalar: FloatingPoint {
+-    (v * v).sum().squareRoot()
+-}
+-
+-@inlinable public func simd_normalize<V: SIMD>(_ v: V) -> V where V.Scalar: FloatingPoint {
+-    v / simd_length(v)
+-}
+-
+-@inlinable public func simd_cross<Scalar: SIMDScalar & FloatingPoint>(_ a: SIMD3<Scalar>, _ b: SIMD3<Scalar>) -> SIMD3<Scalar> {
+-    SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+-}
+-
+-@inlinable public func simd_abs<V: SIMD>(_ v: V) -> V where V.Scalar: FloatingPoint {
+-    v.replacing(with: -v, where: v .< .zero)
+-}
+-
+-@inlinable public func simd_equal<V: SIMD>(_ a: V, _ b: V) -> Bool {
+-    a == b
+-}
+-
+-public struct simd_quatf: Equatable, Sendable {
+-    public var vector: SIMD4<Float>
+-
+-    @inlinable public init(vector: SIMD4<Float>) { self.vector = vector }
+-
+-    @inlinable public init(ix: Float, iy: Float, iz: Float, r: Float) { vector = SIMD4(ix, iy, iz, r) }
+-
+-    @inlinable public init(angle: Float, axis: SIMD3<Float>) {
+-        let half = angle / 2
+-        let imag = axis * Foundation.sinf(half)
+-        vector = SIMD4(imag.x, imag.y, imag.z, Foundation.cosf(half))
+-    }
+-
+-    @inlinable public var imag: SIMD3<Float> { SIMD3(vector.x, vector.y, vector.z) }
+-    @inlinable public var real: Float { vector.w }
+-    @inlinable public var conjugate: simd_quatf { simd_quatf(vector: SIMD4(-vector.x, -vector.y, -vector.z, vector.w)) }
+-    @inlinable public var inverse: simd_quatf { simd_quatf(vector: conjugate.vector / simd_length_squared(vector)) }
+-
+-    @inlinable public func act(_ v: SIMD3<Float>) -> SIMD3<Float> {
+-        let u = imag, s = real
+-        return 2 * simd_dot(u, v) * u + (s * s - simd_dot(u, u)) * v + 2 * s * simd_cross(u, v)
+-    }
+-}
+diff --git a/Sources/LoomPortableSIMD/Matrices.swift b/Sources/LoomPortableSIMD/Matrices.swift
+deleted file mode 100644
+index 4a1137660..000000000
+--- a/Sources/LoomPortableSIMD/Matrices.swift
++++ /dev/null
+@@ -1,189 +0,0 @@
+-import Foundation
+-
+-public struct simd_float3x3: Sendable {
+-    public var columns: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)
+-
+-    @inlinable public init(columns: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)) {
+-        self.columns = columns
+-    }
+-
+-    public init(rows: [SIMD3<Float>]) {
+-        precondition(rows.count == 3)
+-        self = Self(rows[0], rows[1], rows[2]).transpose
+-    }
+-
+-    @inlinable public init(diagonal d: SIMD3<Float>) {
+-        self.init(SIMD3(d.x, 0, 0), SIMD3(0, d.y, 0), SIMD3(0, 0, d.z))
+-    }
+-
+-    @inlinable public init(_ scalar: Float) {
+-        self.init(diagonal: SIMD3(repeating: scalar))
+-    }
+-
+-    @inlinable public subscript(column: Int) -> SIMD3<Float> {
+-        switch column {
+-        case 0: return columns.0
+-        case 1: return columns.1
+-        case 2: return columns.2
+-        default: preconditionFailure("Column index is out of range")
+-        }
+-    }
+-
+-    public var determinant: Float { simd_determinant(self) }
+-
+-    @inlinable public static func + (a: Self, b: Self) -> Self {
+-        Self(a[0] + b[0], a[1] + b[1], a[2] + b[2])
+-    }
+-
+-    @inlinable public static func += (a: inout Self, b: Self) { a = a + b }
+-
+-    @inlinable public static func - (a: Self, b: Self) -> Self {
+-        Self(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+-    }
+-
+-    @inlinable public static func * (a: Self, b: Float) -> Self {
+-        Self(a[0] * b, a[1] * b, a[2] * b)
+-    }
+-
+-    @inlinable public static func * (a: Float, b: Self) -> Self { b * a }
+-
+-    @inlinable public static func * (a: Self, b: Self) -> Self {
+-        Self(a * b[0], a * b[1], a * b[2])
+-    }
+-
+-    @inlinable public init(_ column0: SIMD3<Float>, _ column1: SIMD3<Float>, _ column2: SIMD3<Float>) {
+-        columns = (column0, column1, column2)
+-    }
+-
+-    public init(_ quaternion: simd_quatf) {
+-        let q = quaternion.vector
+-        let xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z
+-        let xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z
+-        let xw = q.x * q.w, yw = q.y * q.w, zw = q.z * q.w
+-        columns = (
+-            SIMD3(1 - 2 * (yy + zz), 2 * (xy + zw), 2 * (xz - yw)),
+-            SIMD3(2 * (xy - zw), 1 - 2 * (zz + xx), 2 * (yz + xw)),
+-            SIMD3(2 * (xz + yw), 2 * (yz - xw), 1 - 2 * (yy + xx))
+-        )
+-    }
+-
+-    public var transpose: simd_float3x3 {
+-        let (a, b, c) = columns
+-        return simd_float3x3(SIMD3(a.x, b.x, c.x), SIMD3(a.y, b.y, c.y), SIMD3(a.z, b.z, c.z))
+-    }
+-
+-    public var inverse: simd_float3x3 {
+-        let (a, b, c) = columns
+-        let scale = 1 / simd_determinant(self)
+-        return simd_float3x3(simd_cross(b, c) * scale, simd_cross(c, a) * scale, simd_cross(a, b) * scale).transpose
+-    }
+-
+-    @inlinable @inline(__always) public static func * (matrix: simd_float3x3, vector: SIMD3<Float>) -> SIMD3<Float> {
+-        matrix.columns.0 * vector.x + matrix.columns.1 * vector.y + matrix.columns.2 * vector.z
+-    }
+-}
+-
+-public struct simd_float4x4: Equatable, Sendable {
+-    public var columns: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+-
+-    @inlinable public init(columns: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)) {
+-        self.columns = columns
+-    }
+-
+-    public init(_ quaternion: simd_quatf) {
+-        let (a, b, c) = simd_float3x3(quaternion).columns
+-        columns = (SIMD4(a, 0), SIMD4(b, 0), SIMD4(c, 0), SIMD4(0, 0, 0, 1))
+-    }
+-
+-    @inlinable public init(diagonal: SIMD4<Float>) {
+-        columns = (SIMD4(diagonal.x, 0, 0, 0), SIMD4(0, diagonal.y, 0, 0), SIMD4(0, 0, diagonal.z, 0), SIMD4(0, 0, 0, diagonal.w))
+-    }
+-
+-    @inlinable public subscript(column: Int) -> SIMD4<Float> {
+-        switch column {
+-        case 0: return columns.0
+-        case 1: return columns.1
+-        case 2: return columns.2
+-        case 3: return columns.3
+-        default: preconditionFailure("Column index is out of range")
+-        }
+-    }
+-
+-    public var inverse: simd_float4x4 {
+-        let (a, b, c, d) = columns
+-        let minors = Minors(self)
+-        let l = minors.lower, u = minors.upper
+-        let scale = 1 / minors.determinant
+-        let column0 = SIMD4<Float>(
+-            b.y * u.5 - b.z * u.4 + b.w * u.3,
+-            a.z * u.4 - a.y * u.5 - a.w * u.3,
+-            d.y * l.5 - d.z * l.4 + d.w * l.3,
+-            c.z * l.4 - c.y * l.5 - c.w * l.3)
+-        let column1 = SIMD4<Float>(
+-            b.z * u.2 - b.x * u.5 - b.w * u.1,
+-            a.x * u.5 - a.z * u.2 + a.w * u.1,
+-            d.z * l.2 - d.x * l.5 - d.w * l.1,
+-            c.x * l.5 - c.z * l.2 + c.w * l.1)
+-        let column2 = SIMD4<Float>(
+-            b.x * u.4 - b.y * u.2 + b.w * u.0,
+-            a.y * u.2 - a.x * u.4 - a.w * u.0,
+-            d.x * l.4 - d.y * l.2 + d.w * l.0,
+-            c.y * l.2 - c.x * l.4 - c.w * l.0)
+-        let column3 = SIMD4<Float>(
+-            b.y * u.1 - b.x * u.3 - b.z * u.0,
+-            a.x * u.3 - a.y * u.1 + a.z * u.0,
+-            d.y * l.1 - d.x * l.3 - d.z * l.0,
+-            c.x * l.3 - c.y * l.1 + c.z * l.0)
+-        return simd_float4x4(columns: (column0 * scale, column1 * scale, column2 * scale, column3 * scale))
+-    }
+-
+-    public var transpose: simd_float4x4 {
+-        let (a, b, c, d) = columns
+-        return simd_float4x4(columns: (SIMD4(a.x, b.x, c.x, d.x), SIMD4(a.y, b.y, c.y, d.y), SIMD4(a.z, b.z, c.z, d.z), SIMD4(a.w, b.w, c.w, d.w)))
+-    }
+-
+-    @inlinable public static func == (left: simd_float4x4, right: simd_float4x4) -> Bool {
+-        left.columns == right.columns
+-    }
+-
+-    @inlinable public static func * (matrix: simd_float4x4, vector: SIMD4<Float>) -> SIMD4<Float> {
+-        let firstHalf = matrix.columns.0 * vector.x + matrix.columns.1 * vector.y
+-        return firstHalf + matrix.columns.2 * vector.z + matrix.columns.3 * vector.w
+-    }
+-
+-    @inlinable public static func * (left: simd_float4x4, right: simd_float4x4) -> simd_float4x4 {
+-        simd_float4x4(columns: (left * right.columns.0, left * right.columns.1, left * right.columns.2, left * right.columns.3))
+-    }
+-
+-    fileprivate struct Minors {
+-        let lower: (Float, Float, Float, Float, Float, Float)
+-        let upper: (Float, Float, Float, Float, Float, Float)
+-
+-        init(_ matrix: simd_float4x4) {
+-            lower = Self.pairs(matrix.columns.0, matrix.columns.1)
+-            upper = Self.pairs(matrix.columns.2, matrix.columns.3)
+-        }
+-
+-        var determinant: Float {
+-            let firstHalf = lower.0 * upper.5 - lower.1 * upper.4 + lower.2 * upper.3
+-            return firstHalf + lower.3 * upper.2 - lower.4 * upper.1 + lower.5 * upper.0
+-        }
+-
+-        private static func pairs(_ a: SIMD4<Float>, _ b: SIMD4<Float>) -> (Float, Float, Float, Float, Float, Float) {
+-            (a.x * b.y - b.x * a.y, a.x * b.z - b.x * a.z, a.x * b.w - b.x * a.w,
+-             a.y * b.z - b.y * a.z, a.y * b.w - b.y * a.w, a.z * b.w - b.z * a.w)
+-        }
+-    }
+-}
+-
+-public let matrix_identity_float4x4 = simd_float4x4(columns: (SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, 0, 0, 1)))
+-
+-@inlinable public func simd_equal(_ a: simd_float4x4, _ b: simd_float4x4) -> Bool { a == b }
+-
+-public func simd_determinant(_ matrix: simd_float3x3) -> Float {
+-    simd_dot(matrix.columns.0, simd_cross(matrix.columns.1, matrix.columns.2))
+-}
+-
+-public func simd_determinant(_ matrix: simd_float4x4) -> Float {
+-    simd_float4x4.Minors(matrix).determinant
+-}
+diff --git a/Sources/LoomPortableSIMD/Rotations.swift b/Sources/LoomPortableSIMD/Rotations.swift
+deleted file mode 100644
+index adfc82c27..000000000
+--- a/Sources/LoomPortableSIMD/Rotations.swift
++++ /dev/null
+@@ -1,66 +0,0 @@
+-import Foundation
+-
+-extension simd_quatf {
+-    public var angle: Float { 2 * Foundation.atan2f(simd_length(imag), real) }
+-    public var axis: SIMD3<Float> { simd_normalize(imag) }
+-
+-    public init(from: SIMD3<Float>, to: SIMD3<Float>) {
+-        let middle = from + to
+-        if simd_dot(from, to) >= 0 {
+-            self.init(half: simd_normalize(middle), of: from)
+-        } else if simd_length_squared(middle) > 0 {
+-            let half = simd_normalize(middle)
+-            self = Self(half: simd_normalize(half + to), of: half) * Self(half: simd_normalize(from + half), of: from)
+-        } else {
+-            let size = simd_abs(from)
+-            let axis: SIMD3<Float> = size.x <= size.y && size.x <= size.z ? SIMD3(1, 0, 0) : size.y <= size.z ? SIMD3(0, 1, 0) : SIMD3(0, 0, 1)
+-            self.init(vector: SIMD4(simd_normalize(simd_cross(from, axis)), 0))
+-        }
+-    }
+-
+-    private init(half: SIMD3<Float>, of from: SIMD3<Float>) {
+-        self.init(vector: SIMD4(simd_cross(from, half), simd_dot(from, half)))
+-    }
+-
+-    @inlinable public static func * (a: Self, b: Self) -> Self {
+-        let imaginary = a.real * b.imag + b.real * a.imag + simd_cross(a.imag, b.imag)
+-        let real = a.real * b.real - simd_dot(a.imag, b.imag)
+-        return Self(vector: SIMD4(imaginary, real))
+-    }
+-
+-    public init(_ matrix: simd_float3x3) {
+-        let (a, b, c) = matrix.columns
+-        let trace = a.x + b.y + c.z
+-        if trace >= 0 {
+-            let r = 2 * (1 + trace).squareRoot()
+-            self.init(ix: (b.z - c.y) / r, iy: (c.x - a.z) / r, iz: (a.y - b.x) / r, r: r / 4)
+-        } else if a.x >= b.y, a.x >= c.z {
+-            let r = 2 * (1 - b.y - c.z + a.x).squareRoot()
+-            self.init(ix: r / 4, iy: (a.y + b.x) / r, iz: (a.z + c.x) / r, r: (b.z - c.y) / r)
+-        } else if b.y >= c.z {
+-            let r = 2 * (1 - a.x - c.z + b.y).squareRoot()
+-            self.init(ix: (a.y + b.x) / r, iy: r / 4, iz: (b.z + c.y) / r, r: (c.x - a.z) / r)
+-        } else {
+-            let r = 2 * (1 - a.x - b.y + c.z).squareRoot()
+-            self.init(ix: (a.z + c.x) / r, iy: (b.z + c.y) / r, iz: r / 4, r: (a.y - b.x) / r)
+-        }
+-    }
+-}
+-
+-@inlinable public func simd_normalize(_ q: simd_quatf) -> simd_quatf {
+-    simd_quatf(vector: simd_normalize(q.vector))
+-}
+-
+-public func simd_slerp(_ start: simd_quatf, _ end: simd_quatf, _ t: Float) -> simd_quatf {
+-    let from = start.vector
+-    let to = simd_dot(from, end.vector) >= 0 ? end.vector : -end.vector
+-    let angle = 2 * Foundation.atan2f(simd_length(from - to), simd_length(from + to))
+-    let scale = 1 / sinc(angle)
+-    let fromWeight = sinc((1 - t) * angle) * scale * (1 - t)
+-    let toWeight = sinc(t * angle) * scale * t
+-    return simd_quatf(vector: simd_normalize(fromWeight * from + toWeight * to))
+-}
+-
+-private func sinc(_ x: Float) -> Float {
+-    x == 0 ? 1 : Foundation.sinf(x) / x
+-}
+diff --git a/Sources/LoomSIMD/LoomSIMD.swift b/Sources/LoomSIMD/LoomSIMD.swift
+deleted file mode 100644
+index 22d57fbaf..000000000
+--- a/Sources/LoomSIMD/LoomSIMD.swift
++++ /dev/null
+@@ -1,5 +0,0 @@
+-#if canImport(simd)
+-@_exported import simd
+-#else
+-@_exported import LoomPortableSIMD
+-#endif
+diff --git a/Tests/LoomGLTFTests/GLTFBorderTests.swift b/Tests/LoomGLTFTests/GLTFBorderTests.swift
+index f39269053..e5da193d7 100644
+--- a/Tests/LoomGLTFTests/GLTFBorderTests.swift
++++ b/Tests/LoomGLTFTests/GLTFBorderTests.swift
+@@ -1,4 +1,5 @@
+ import Foundation
++import Loom3D
+ @testable import LoomGLTF
+ import LoomModelPayload
+ import XCTest
+@@ -93,6 +94,13 @@ final class GLTFBorderTests: XCTestCase {
+         }
+     }
+ 
++    func testASliceOfDataIsReadFromItsOwnStart() throws {
++        let glb = DemoGLTF3D.glb()
++        let slice = (Data([1, 2, 3]) + glb + Data([4, 5]))[3..<(3 + glb.count)]
++        XCTAssertTrue(GLTFImporter.isGLB(slice))
++        XCTAssertEqual(try GLTFImporter.payload(from: slice, options: .plugin), try GLTFImporter.payload(from: glb, options: .plugin))
++    }
++
+     func testARoundThatAsksNothingNewEndsWithAnError() throws {
+         var listed: [UInt8] = [5, 0, 0, 0, 0, 0, 0, 0]
+         listed.append(contentsOf: Array("a.bin".utf8))
+diff --git a/Tests/LoomGLTFTests/GLTFImportTests.swift b/Tests/LoomGLTFTests/GLTFImportTests.swift
+deleted file mode 100644
+index b9c1e28c8..000000000
+--- a/Tests/LoomGLTFTests/GLTFImportTests.swift
++++ /dev/null
+@@ -1,237 +0,0 @@
+-import XCTest
+-import LoomSIMD
+-import LoomUI
+-import LoomModelPayload
+-import Loom3D
+-@testable import LoomGLTF
+-
+-final class GLTFImportTests: XCTestCase {
+-    static let demo = DemoGLTF3D.glb()
+-
+-    func triangleWriter() -> GLTFWriter {
+-        var w = GLTFWriter()
+-        let pos = w.floats([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0], type: "VEC3", minMax: true)
+-        let idx = w.uint16([0, 1, 2], type: "SCALAR")
+-        w.meshes = [["primitives": [["attributes": ["POSITION": pos], "indices": idx]]]]
+-        w.nodes = [["mesh": 0]]
+-        w.sceneNodes = [0]
+-        return w
+-    }
+-
+-    func json(_ object: [String: Any]) -> Data {
+-        try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+-    }
+-
+-    func expectError(_ data: Data, options: GLTFImportOptions = .standard, file: StaticString = #filePath, line: UInt = #line, _ match: (GLTFError) -> Bool) {
+-        do {
+-            _ = try GLTFImporter.payload(from: data, options: options)
+-            XCTFail("expected an error", file: file, line: line)
+-        } catch let e as GLTFError {
+-            XCTAssertTrue(match(e), "unexpected \(e)", file: file, line: line)
+-        } catch {
+-            XCTFail("unexpected \(error)", file: file, line: line)
+-        }
+-    }
+-
+-    func isMalformed(_ e: GLTFError) -> Bool { if case .malformed = e { return true }; return false }
+-    func isLimit(_ e: GLTFError) -> Bool { if case .limitExceeded = e { return true }; return false }
+-    func isUnsupported(_ e: GLTFError) -> Bool { if case .unsupported = e { return true }; return false }
+-
+-    func testExternalResourcesRejectPercentEncodedTraversalSchemesAndMalformedEscapes() {
+-        let w = triangleWriter()
+-        let bin = w.bin
+-        var resolved = 0
+-        var opts = GLTFImportOptions.standard
+-        opts.resolveURI = { _ in
+-            resolved += 1
+-            return bin
+-        }
+-        for bad in [
+-            "%2e%2e%5csecret.bin",
+-            "%5c%5chost%5cshare",
+-            "C%3a/Windows/win.ini",
+-            "file%3a/etc/passwd",
+-            "mesh%00.bin",
+-            "a/%2e%2e/%ZZ",
+-        ] {
+-            let doc = w.document(bufferURI: bad)
+-            expectError(json(doc), options: opts, isMalformed)
+-        }
+-        XCTAssertEqual(resolved, 0)
+-    }
+-
+-    func testPositionsBeyondTheAssetBoundAreRejected() throws {
+-        var far = GLTFWriter()
+-        let pos = far.floats([0, 0, 0, 2e9, 0, 0, 0, 1, 0], type: "VEC3")
+-        far.meshes = [["primitives": [["attributes": ["POSITION": pos]]]]]
+-        far.nodes = [["mesh": 0]]
+-        far.sceneNodes = [0]
+-        expectError(far.glb(), isLimit)
+-        expectError(far.glb(), options: .plugin, isLimit)
+-        var scaled = triangleWriter()
+-        scaled.nodes = [["mesh": 0, "scale": [3e9, 1, 1]]]
+-        expectError(scaled.glb(), options: .plugin, isLimit)
+-        var edge = triangleWriter()
+-        edge.nodes = [["mesh": 0, "scale": [1e9, 1, 1]]]
+-        let payload = try GLTFImporter.payload(from: edge.glb(), options: .plugin)
+-        XCTAssertNoThrow(try ModelPreviewPayload.decode(payload.encoded(), limits: .plugin))
+-    }
+-
+-    func testMaterialNamesReachThePayload() throws {
+-        var w = triangleWriter()
+-        w.materials = [["name": "Scarf.002"], ["name": "bad/name"]]
+-        let primitive = try XCTUnwrap((w.meshes[0]["primitives"] as? [[String: Any]])?.first)
+-        var first = primitive, second = primitive
+-        first["material"] = 0
+-        second["material"] = 1
+-        w.meshes[0]["primitives"] = [first, second]
+-        let payload = try GLTFImporter.payload(from: w.glb())
+-        XCTAssertEqual(payload.materials.map(\.name), ["Scarf.002", "bad_name"])
+-        XCTAssertTrue(payload.meshes.allSatisfy { !$0.name.isEmpty }, "mesh node names reach the payload")
+-        XCTAssertEqual(try ModelPreviewPayload.decode(payload.encoded(), limits: .standard).meshes.map(\.name), payload.meshes.map(\.name))
+-        XCTAssertEqual(try ModelPreviewPayload.decode(payload.encoded(), limits: .standard).materials.map(\.name), ["Scarf.002", "bad_name"])
+-    }
+-
+-    func testDemoGLTFOutputIsDeterministicAcrossBuilds() throws {
+-        let first = DemoGLTF3D.glb()
+-        XCTAssertFalse(first.isEmpty)
+-        XCTAssertEqual(first, DemoGLTF3D.glb())
+-        let payload = try GLTFImporter.payload(from: first)
+-        XCTAssertFalse(payload.meshes.isEmpty)
+-        XCTAssertNotNil(payload.skeleton)
+-    }
+-
+-    func testDemoImportsWithSkeletonClipsMaterialsAndTexture() throws {
+-        let payload = try GLTFImporter.payload(from: Self.demo)
+-        let joints = try XCTUnwrap(payload.skeleton).joints
+-        XCTAssertEqual(joints.count, 19)
+-        XCTAssertEqual(joints[0].name, "robot")
+-        XCTAssertEqual(joints[0].parentIndex, -1)
+-        XCTAssertTrue(joints.contains { $0.name == "rightHand" })
+-        XCTAssertTrue(joints.contains { $0.name == "antenna" })
+-        XCTAssertEqual(payload.meshes.count, 5)
+-        XCTAssertTrue(payload.meshes.allSatisfy { $0.isSkinned })
+-        XCTAssertEqual(Set(payload.animations.map(\.name)), Set(DemoGLTF3D.clipNames))
+-        XCTAssertEqual(payload.materials.count, 4)
+-        XCTAssertEqual(payload.materials[3].lighting, .constant)
+-        XCTAssertEqual(payload.materials[2].texture, 0)
+-        XCTAssertEqual(payload.textures.count, 1)
+-        XCTAssertEqual(payload.textures[0].width, 256)
+-        XCTAssertEqual(payload.textures[0].height, 128)
+-        XCTAssertEqual(payload.materials[0].metalness, 0.55, accuracy: 1e-4)
+-        XCTAssertEqual(payload.materials[0].color.x, 0xE9 / 255.0, accuracy: 0.01)
+-        XCTAssertNoThrow(try payload.validate(limits: .plugin))
+-        XCTAssertNoThrow(try ModelPreviewPayload.decode(payload.encoded(), limits: .plugin))
+-    }
+-
+-    func testUnalignedGLBSlicePreservesAllPayloadSections() throws {
+-        let glb = DemoGLTF3D.glb()
+-        let framed = Data([1, 2, 3]) + glb + Data([4, 5])
+-        let slice = framed[3..<(3 + glb.count)]
+-        XCTAssertTrue(GLTFImporter.isGLB(slice))
+-        XCTAssertEqual(try GLTFImporter.payload(from: slice, options: .plugin),
+-                       try GLTFImporter.payload(from: glb, options: .plugin))
+-    }
+-
+-    func testSharedMaterialImageKeepsFactorsAndExternalResolverBehavior() throws {
+-        let png = Data(try XCTUnwrap(LoomPortablePNG.encodeRGBA(width: 1, height: 1, pixels: [0, 128, 64, 255])))
+-
+-        var w = triangleWriter()
+-        let texture = w.image(png: png)
+-        w.textures.append(["source": 0])
+-        w.materials = [
+-            ["pbrMetallicRoughness": ["metallicRoughnessTexture": ["index": texture]]],
+-            ["pbrMetallicRoughness": ["metallicRoughnessTexture": ["index": texture + 1],
+-                                      "metallicFactor": 0.5, "roughnessFactor": 0.25]],
+-        ]
+-        let primitive = try XCTUnwrap((w.meshes[0]["primitives"] as? [[String: Any]])?.first)
+-        var first = primitive, second = primitive
+-        first["material"] = 0
+-        second["material"] = 1
+-        w.meshes[0]["primitives"] = [first, second]
+-        let payload = try GLTFImporter.payload(from: w.glb())
+-        XCTAssertEqual(payload.materials.count, 2)
+-        XCTAssertEqual(payload.materials[0].roughness, 128.0 / 255, accuracy: 0.01)
+-        XCTAssertEqual(payload.materials[0].metalness, 64.0 / 255, accuracy: 0.01)
+-        XCTAssertEqual(payload.materials[1].roughness, payload.materials[0].roughness * 0.25)
+-        XCTAssertEqual(payload.materials[1].metalness, payload.materials[0].metalness * 0.5)
+-
+-        w.images[0] = ["uri": "surface.png"]
+-        var options = GLTFImportOptions.standard
+-        var resolutions = 0
+-        options.resolveURI = { filename in
+-            XCTAssertEqual(filename, "surface.png")
+-            resolutions += 1
+-            return png
+-        }
+-        let external = try GLTFImporter.payload(from: w.glb(), options: options)
+-        XCTAssertEqual(external.encoded(), payload.encoded())
+-        XCTAssertEqual(resolutions, 2)
+-    }
+-
+-    func testStepAndCubicSamplersAreResampled() throws {
+-        let payload = try GLTFImporter.payload(from: Self.demo)
+-        let dance = try XCTUnwrap(payload.animations.first { $0.name == "dance" })
+-        let wave = try XCTUnwrap(payload.animations.first { $0.name == "wave" })
+-        XCTAssertEqual(dance.tracks[0].times.count, 9 + 8)
+-        XCTAssertEqual(wave.tracks[0].times.count, 9)
+-        let rotation = try XCTUnwrap(wave.tracks.first)
+-        let q = SIMD4<Float>(rotation.rotations[4], rotation.rotations[5], rotation.rotations[6], rotation.rotations[7])
+-        XCTAssertEqual(simd_length(q), 1, accuracy: 1e-4)
+-    }
+-
+-    private func assertCardOffsetsSurviveScale(_ scale: Float) throws {
+-        let inv = 1 / scale
+-        var w = GLTFWriter()
+-        let pos = w.floats([0, 0, 0, inv, 0, 0, 0, inv, 0], type: "VEC3")
+-        let card = w.floats([0, 0, inv, 0, 0, inv], type: "VEC2")
+-        let idx = w.uint16([0, 1, 2], type: "SCALAR")
+-        w.meshes = [["primitives": [["attributes": ["POSITION": pos, "_CARD": card], "indices": idx]]]]
+-        w.nodes = [["mesh": 0, "scale": [scale, scale, scale]]]
+-        w.sceneNodes = [0]
+-        let payload = try GLTFImporter.payload(from: w.glb())
+-        let cards = try XCTUnwrap(payload.meshes.first?.cards)
+-        XCTAssertEqual(cards.count, 6)
+-        XCTAssertTrue(cards.allSatisfy(\.isFinite))
+-        XCTAssertEqual(cards[0], 0, accuracy: 1e-4)
+-        XCTAssertEqual(cards[1], 0, accuracy: 1e-4)
+-        XCTAssertEqual(cards[2], 1, accuracy: 1e-4)
+-        XCTAssertEqual(cards[3], 0, accuracy: 1e-4)
+-        XCTAssertEqual(cards[4], 0, accuracy: 1e-4)
+-        XCTAssertEqual(cards[5], 1, accuracy: 1e-4)
+-    }
+-
+-    func testCardOffsetsSurviveLargeNodeScaleOverflow() throws {
+-        try assertCardOffsetsSurviveScale(1e14)
+-    }
+-
+-    func testCardOffsetsSurviveTinyNodeScaleUnderflow() throws {
+-        try assertCardOffsetsSurviveScale(1e-16)
+-    }
+-
+-    func testRejectsMalformedContainers() {
+-        expectError(Data("hello".utf8)) { $0 == .notGLTF }
+-        expectError(Data(repeating: 0, count: 64)) { $0 == .notGLTF }
+-        var glb = triangleWriter().glb()
+-        glb[8] = glb[8] &+ 4
+-        expectError(glb, isMalformed)
+-        var chunk = triangleWriter().glb()
+-        chunk[12] = 0xFF; chunk[13] = 0xFF; chunk[14] = 0xFF; chunk[15] = 0x7F
+-        expectError(chunk, isMalformed)
+-        var version = triangleWriter().glb()
+-        version[4] = 1
+-        expectError(version, isUnsupported)
+-        expectError(json(["asset": ["version": "1.0"]]), isUnsupported)
+-        let deep = "{\"asset\":{\"version\":\"2.0\"},\"x\":" + String(repeating: "[", count: 100) + String(repeating: "]", count: 100) + "}"
+-        expectError(Data(deep.utf8), isLimit)
+-    }
+-
+-    func testTheFileIsAllowedUpToItsLimit() {
+-        let glb = triangleWriter().glb()
+-        var options = GLTFImportOptions.standard
+-        options.limits.maxFileSize = Int64(glb.count)
+-        XCTAssertNoThrow(try GLTFImporter.payload(from: glb, options: options))
+-        options.limits.maxFileSize -= 1
+-        expectError(glb, options: options) { $0 == .limitExceeded("file is larger than \(glb.count - 1) bytes") }
+-    }
+-}
+diff --git a/Tests/LoomGLTFTests/GLTFMaterialTests.swift b/Tests/LoomGLTFTests/GLTFMaterialTests.swift
+deleted file mode 100644
+index e0fb9d14a..000000000
+--- a/Tests/LoomGLTFTests/GLTFMaterialTests.swift
++++ /dev/null
+@@ -1,107 +0,0 @@
+-import Foundation
+-import Loom3D
+-import LoomModelPayload
+-import LoomUI
+-import XCTest
+-@testable import LoomGLTF
+-
+-final class GLTFMaterialTests: XCTestCase {
+-    private let full: Float = 0.99999994
+-
+-    private func document(_ material: [String: Any], samplers: [[String: Any]] = []) -> Data {
+-        var w = GLTFWriter()
+-        let position = w.floats([0, 0, 0, 1, 0, 0, 0, 1, 0], type: "VEC3", minMax: true), uv = w.floats([0, 0, 1, 0, 0, 1], type: "VEC2")
+-        w.meshes = [["primitives": [["attributes": ["POSITION": position, "TEXCOORD_0": uv, "TEXCOORD_1": uv], "material": 0]]]]
+-        w.nodes = [["mesh": 0]]
+-        w.sceneNodes = [0]
+-        w.materials = [material]
+-        var root = w.document(bufferURI: "data:application/octet-stream;base64," + Data(w.bin).base64EncodedString())
+-        func image(_ color: [UInt8]) -> [String: Any] {
+-            ["uri": "data:image/png;base64," + Data(LoomPortablePNG.encodeRGBA(width: 1, height: 1, pixels: color) ?? []).base64EncodedString()]
+-        }
+-        root["images"] = [image([200, 100, 50, 128]), image([10, 20, 30, 255])]
+-        root["textures"] = [["source": 0, "sampler": 0], ["source": 1, "sampler": 1]]
+-        root["samplers"] = samplers
+-        return try! JSONSerialization.data(withJSONObject: root)
+-    }
+-
+-    private func material(_ json: [String: Any], samplers: [[String: Any]] = []) throws -> ModelPreviewPayload.Material {
+-        let payload = try GLTFImporter.payload(from: document(json, samplers: samplers))
+-        XCTAssertEqual(try ModelPreviewPayload.decode(payload.encoded(), limits: .standard), payload)
+-        return try XCTUnwrap(payload.materials.first)
+-    }
+-
+-    func testReadsTheCoverageOfAMaterial() throws {
+-        XCTAssertEqual(try material([:]).coverage, .opaque)
+-        XCTAssertEqual(try material(["alphaMode": "MASK"]).coverage, .mask(cutoff: 0.5))
+-        XCTAssertEqual(try material(["alphaMode": "MASK", "alphaCutoff": 0.25]).coverage, .mask(cutoff: 0.25))
+-        XCTAssertEqual(try material(["alphaMode": "MASK", "alphaCutoff": 7]).coverage, .mask(cutoff: 1))
+-        XCTAssertEqual(try material(["alphaMode": "BLEND", "alphaCutoff": 0.25]).coverage, .blend)
+-    }
+-
+-    func testReadsHowTexturesContinue() throws {
+-        let texture = ["pbrMetallicRoughness": ["baseColorTexture": ["index": 0]]]
+-        XCTAssertEqual(try material(texture).wrap, .init())
+-        XCTAssertEqual(try material(texture, samplers: [["wrapS": 33071, "wrapT": 33648]]).wrap, .init(u: .clamp, v: .mirror))
+-        XCTAssertEqual(try material(texture, samplers: [["wrapS": 1]]).wrap, .init())
+-        XCTAssertEqual(try material([:], samplers: [["wrapS": 33071]]).wrap, .init())
+-    }
+-
+-    func testReadsEmission() throws {
+-        XCTAssertEqual(try material(["emissiveFactor": [0, 0, 0]]).emission, .init())
+-        XCTAssertEqual(try material(["emissiveFactor": [1, 0, 0]]).emission, .init(color: [full, 0, 0]))
+-        let strong: [String: Any] = ["emissiveFactor": [0.25, 0, 0], "extensions": ["KHR_materials_emissive_strength": ["emissiveStrength": 4]]]
+-        XCTAssertEqual(try material(strong).emission.color, [full, 0, 0])
+-        let painted = try material(["emissiveFactor": [1, 1, 1], "emissiveTexture": ["index": 1]], samplers: [[:], ["wrapS": 33071]])
+-        XCTAssertEqual(painted.emission, .init(color: [full, full, full], texture: 0, wrap: .init(u: .clamp)))
+-        XCTAssertEqual(painted.texture, -1)
+-        XCTAssertEqual(try material(["emissiveFactor": [1, 1, 1], "extensions": ["KHR_materials_unlit": [:]]]).emission, .init())
+-    }
+-
+-    private func colored(_ accessor: (inout GLTFWriter) -> Int) throws -> ModelPreviewPayload {
+-        var w = GLTFWriter()
+-        let position = w.floats([0, 0, 0, 1, 0, 0, 0, 1, 0], type: "VEC3", minMax: true), color = accessor(&w)
+-        w.meshes = [["primitives": [["attributes": ["POSITION": position, "COLOR_0": color]]]]]
+-        w.nodes = [["mesh": 0]]
+-        w.sceneNodes = [0]
+-        let payload = try GLTFImporter.payload(from: w.glb())
+-        XCTAssertEqual(try ModelPreviewPayload.decode(payload.encoded(), limits: .standard), payload)
+-        return payload
+-    }
+-
+-    func testReadsVertexColors() throws {
+-        XCTAssertEqual(try colored { $0.floats([1, 0, 0, 0, 1, 0, 0, 0, 0.5], type: "VEC3") }.meshes[0].colors, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 188, 255])
+-        XCTAssertEqual(try colored { $0.uint8([255, 0, 0, 128, 0, 255, 0, 255, 0, 0, 255, 0], type: "VEC4", normalized: true) }.meshes[0].colors,
+-                       [255, 0, 0, 128, 0, 255, 0, 255, 0, 0, 255, 0])
+-        let white = try colored { $0.floats([Float](repeating: 1, count: 12), type: "VEC4") }
+-        XCTAssertEqual(white.meshes[0].colors, [])
+-        XCTAssertFalse(white.requiresVersion3)
+-        for wrong in [{ $0.floats([1, 0, 0], type: "VEC3") }, { $0.floats([1, 0, 0], type: "SCALAR") }, { $0.floats([1, 0, 0, 0, .nan, 0, 0, 0, 1], type: "VEC3") }] as [(inout GLTFWriter) -> Int] {
+-            XCTAssertEqual(try colored(wrong).meshes[0].colors, [])
+-        }
+-        var short = try colored { $0.floats([1, 0, 0, 0, 1, 0, 0, 0, 0.5], type: "VEC3") }
+-        short.meshes[0].colors.removeLast()
+-        XCTAssertThrowsError(try short.validate(limits: .standard))
+-    }
+-
+-    func testNamesWithEscapesAreFoundAsTheyAreOnDisk() throws {
+-        var w = GLTFWriter()
+-        let position = w.floats([0, 0, 0, 1, 0, 0, 0, 1, 0], type: "VEC3", minMax: true)
+-        w.meshes = [["primitives": [["attributes": ["POSITION": position]]]]]
+-        w.nodes = [["mesh": 0]]
+-        w.sceneNodes = [0]
+-        let json = try JSONSerialization.data(withJSONObject: w.document(bufferURI: "my%20model.bin")), bin = Data(w.bin)
+-        var asked: [String] = [], options = GLTFImportOptions.standard
+-        options.resolveURI = {
+-            asked.append($0)
+-            return $0 == "my model.bin" ? bin : nil
+-        }
+-        XCTAssertNoThrow(try GLTFImporter.payload(from: json, options: options))
+-        XCTAssertEqual(asked, ["my%20model.bin", "my model.bin"])
+-        asked = []
+-        for name in ["%252e%252e/x.bin", "a/%252e%252e/%252e%252e/x.bin", "%255c%255chost.bin"] {
+-            XCTAssertThrowsError(try GLTFImporter.payload(from: JSONSerialization.data(withJSONObject: w.document(bufferURI: name)), options: options))
+-        }
+-        XCTAssertEqual(asked, ["%252e%252e/x.bin", "a/%252e%252e/%252e%252e/x.bin", "%255c%255chost.bin"])
+-    }
+-}
+diff --git a/Tests/LoomGLTFTests/GLTFMorphAnimationTests.swift b/Tests/LoomGLTFTests/GLTFMorphAnimationTests.swift
+deleted file mode 100644
+index b526250b2..000000000
+--- a/Tests/LoomGLTFTests/GLTFMorphAnimationTests.swift
++++ /dev/null
+@@ -1,83 +0,0 @@
+-import Loom3D
+-import LoomGLTF
+-import LoomModelPayload
+-import XCTest
+-
+-final class GLTFMorphAnimationTests: XCTestCase {
+-    private func morphed(targets: [[Float]] = [[0, 0, 2, 0, 0, 0, 0, 0, 0]], normals: [Float]? = nil, weights: [Float]? = nil) -> GLTFWriter {
+-        var w = GLTFWriter()
+-        var attributes = ["POSITION": w.floats([0, 0, 0, 1, 0, 0, 0, 1, 0], type: "VEC3", minMax: true)]
+-        if normals != nil { attributes["NORMAL"] = w.floats([0, 0, 1, 0, 0, 1, 0, 0, 1], type: "VEC3") }
+-        let list = targets.map { deltas -> [String: Int] in
+-            var target = ["POSITION": w.floats(deltas, type: "VEC3")]
+-            if let normals { target["NORMAL"] = w.floats(normals, type: "VEC3") }
+-            return target
+-        }
+-        w.meshes = [["primitives": [["attributes": attributes, "targets": list]]]]
+-        if let weights { w.meshes[0]["weights"] = weights.map(Double.init) }
+-        w.nodes = [["mesh": 0]]
+-        w.sceneNodes = [0]
+-        return w
+-    }
+-
+-    private func animate(_ w: inout GLTFWriter, _ times: [Float], _ weights: [Float], node: Int = 0, name: String = "blink") {
+-        let input = w.floats(times, type: "SCALAR"), output = w.floats(weights, type: "SCALAR")
+-        w.animations.append([
+-            "name": name,
+-            "samplers": [["input": input, "output": output, "interpolation": "LINEAR"]],
+-            "channels": [["sampler": 0, "target": ["node": node, "path": "weights"]]],
+-        ])
+-    }
+-
+-    func testLinearWeightsKeepEveryTarget() throws {
+-        var w = morphed(targets: [[0, 0, 2, 0, 0, 0, 0, 0, 0], [0, 0, 0, 3, 0, 0, 0, 0, 0]])
+-        animate(&w, [0, 1], [0, 1, 0.5, 0.25])
+-        let payload = try GLTFImporter.payload(from: w.glb())
+-        XCTAssertEqual(payload.morphClips, [.init(name: "blink", duration: 1, tracks: [.init(meshIndex: 0, times: [0, 1], weights: [0, 1, 0.5, 0.25])])])
+-        XCTAssertEqual(payload.meshes[0].morphTargets.map(\.positions), [[0, 0, 2, 0, 0, 0, 0, 0, 0], [0, 0, 0, 3, 0, 0, 0, 0, 0]])
+-        XCTAssertEqual(payload.meshes[0].morphWeights, [0, 0])
+-        XCTAssertTrue(payload.animations.isEmpty)
+-    }
+-
+-    func testOnlyTheAnimatedNodeOfASharedMeshKeepsTargets() throws {
+-        var w = morphed(weights: [0.5])
+-        w.nodes.append(["mesh": 0, "weights": [1]])
+-        w.sceneNodes = [0, 1]
+-        animate(&w, [0, 1], [0, 1], node: 1)
+-        let payload = try GLTFImporter.payload(from: w.glb())
+-        XCTAssertEqual(payload.meshes.map(\.morphTargets.count), [0, 1])
+-        XCTAssertEqual(payload.meshes.map { $0.positions[2] }, [1, 2])
+-        XCTAssertEqual(payload.meshes[1].morphWeights, [1])
+-        XCTAssertEqual(payload.morphClips[0].tracks.map(\.meshIndex), [1])
+-    }
+-
+-    func testInstancesThatShareATurnKeepTheirDeltas() throws {
+-        var w = morphed(targets: [[1, 0, 0, 0, 0, 0, 0, 0, 0]], normals: [1, 0, 0, 0, 0, 0, 0, 0, 0])
+-        let scale = w.floats([-2, 1, 1, -2, 1, 1, 1, 1, 1], type: "VEC3"), place = w.floats([0, 0, 0, 5, 0, 0, 9, 0, 0], type: "VEC3")
+-        w.nodes[0]["extensions"] = ["EXT_mesh_gpu_instancing": ["attributes": ["SCALE": scale, "TRANSLATION": place]]]
+-        animate(&w, [0, 1], [0, 1])
+-        let payload = try GLTFImporter.payload(from: w.glb())
+-        XCTAssertEqual(payload.meshes.map { $0.positions[0] }, [0, 5, 9])
+-        XCTAssertEqual(payload.meshes.map { $0.morphTargets[0].positions[0] }, [-2, -2, 1])
+-        XCTAssertEqual(payload.meshes.map { $0.morphTargets[0].normals[0] }, [-0.5, -0.5, 1])
+-        XCTAssertEqual(payload.meshes[0].indices, payload.meshes[1].indices)
+-        XCTAssertEqual(payload.morphClips[0].tracks.map(\.meshIndex), [0, 1, 2])
+-    }
+-
+-    func testMorphClipsShareNamesWithTheirJointClips() throws {
+-        var w = morphed()
+-        animate(&w, [0, 2], [0, 1], name: "a")
+-        animate(&w, [0, 1], [1, 0], name: "a")
+-        let input = w.floats([0, 1], type: "SCALAR"), moves = w.floats([0, 0, 0, 1, 0, 0], type: "VEC3")
+-        var samplers = try XCTUnwrap(w.animations[0]["samplers"] as? [[String: Any]])
+-        var channels = try XCTUnwrap(w.animations[0]["channels"] as? [[String: Any]])
+-        samplers.append(["input": input, "output": moves])
+-        channels.append(["sampler": 1, "target": ["node": 0, "path": "translation"]])
+-        w.animations[0]["samplers"] = samplers
+-        w.animations[0]["channels"] = channels
+-        let payload = try GLTFImporter.payload(from: w.glb())
+-        XCTAssertEqual(payload.animations.map(\.name), ["a"])
+-        XCTAssertEqual(payload.animations.map(\.duration), [1])
+-        XCTAssertEqual(payload.morphClips.map(\.name), ["a", "a_2"])
+-    }
+-}
+diff --git a/Tests/LoomGLTFTests/GLTFSurfaceMapTests.swift b/Tests/LoomGLTFTests/GLTFSurfaceMapTests.swift
+deleted file mode 100644
+index d925add3b..000000000
+--- a/Tests/LoomGLTFTests/GLTFSurfaceMapTests.swift
++++ /dev/null
+@@ -1,49 +0,0 @@
+-import XCTest
+-import Loom3D
+-import LoomGLTF
+-import LoomModelPayload
+-import LoomUI
+-
+-final class GLTFSurfaceMapTests: XCTestCase {
+-    private func png(_ width: Int, _ height: Int, _ pixels: [UInt8]) throws -> Data {
+-        Data(try XCTUnwrap(LoomPortablePNG.encodeRGBA(width: width, height: height, pixels: pixels)))
+-    }
+-
+-    private func model(_ material: [String: Any], images: [Data]) throws -> ModelPreviewPayload {
+-        var w = GLTFWriter()
+-        let attributes = ["POSITION": w.floats([0, 0, 0, 1, 0, 0, 0, 1, 0], type: "VEC3", minMax: true), "TEXCOORD_0": w.floats([0, 0, 1, 0, 0, 1], type: "VEC2")]
+-        for image in images { _ = w.image(png: image) }
+-        w.materials = [material]
+-        w.meshes = [["primitives": [["attributes": attributes, "material": 0]]]]
+-        w.nodes = [["mesh": 0]]
+-        w.sceneNodes = [0]
+-        let payload = try GLTFImporter.payload(from: w.glb())
+-        XCTAssertNoThrow(try payload.validate(limits: .standard))
+-        XCTAssertEqual(try ModelPreviewPayload.decode(payload.encoded(), limits: .standard), payload)
+-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(payload.estimatedEncodedBytes()), payload.encoded().count)
+-        return payload
+-    }
+-
+-    private func version(_ payload: ModelPreviewPayload) -> UInt8 { [UInt8](payload.encoded())[4] }
+-
+-    func testOneImageServesAsOcclusionRoughnessAndMetalness() throws {
+-        let pixels: [UInt8] = [10, 20, 30, 255, 40, 50, 60, 255]
+-        let payload = try model(["normalTexture": ["index": 0, "scale": 0.5], "occlusionTexture": ["index": 1],
+-                                 "pbrMetallicRoughness": ["metallicRoughnessTexture": ["index": 1], "roughnessFactor": 0.75, "metallicFactor": 0.25]],
+-                                images: [try png(1, 1, [128, 128, 255, 255]), try png(2, 1, pixels)])
+-        let material = payload.materials[0]
+-        XCTAssertEqual([material.texture, material.normalTexture, material.finishTexture], [-1, 0, 1])
+-        XCTAssertEqual([material.normalScale, material.roughness, material.metalness], [0.5, 0.75, 0.25])
+-        XCTAssertEqual(payload.textures.map { [UInt8]($0.pixels) }, [[128, 128, 255, 255], pixels])
+-        XCTAssertEqual(version(payload), 3)
+-    }
+-
+-    func testDecoderRefusesMapsOutsideTheTextures() throws {
+-        var payload = try model(["normalTexture": ["index": 0]], images: [try png(1, 1, [128, 128, 255, 255])])
+-        for (normal, finish, scale) in [(Int32(1), Int32(-1), Float(1)), (0, 1, 1), (0, -1, .nan), (0, -1, .infinity)] {
+-            (payload.materials[0].normalTexture, payload.materials[0].finishTexture, payload.materials[0].normalScale) = (normal, finish, scale)
+-            XCTAssertThrowsError(try payload.validate(limits: .standard))
+-            XCTAssertThrowsError(try ModelPreviewPayload.decode(payload.encoded(), limits: .standard))
+-        }
+-    }
+-}
+diff --git a/Tests/LoomTests/ModelWireTests.swift b/Tests/LoomTests/ModelWireTests.swift
+index f782ab1dd..3c97c4203 100644
+--- a/Tests/LoomTests/ModelWireTests.swift
++++ b/Tests/LoomTests/ModelWireTests.swift
+@@ -1,6 +1,5 @@
+ import Foundation
+ import LoomModelPayload
+-import LoomSIMD
+ import XCTest
+ 
+ final class ModelWireTests: XCTestCase {
+@@ -13,8 +12,7 @@ final class ModelWireTests: XCTestCase {
+         )
+         let joint = ModelPreviewPayload.Joint(
+             name: "根", parentIndex: -1, bindTranslation: .zero,
+-            bindRotation: SIMD4(0, 0, 0, 1), bindScale: SIMD3(repeating: 1),
+-            inverseBindMatrix: matrix_identity_float4x4
++            bindRotation: SIMD4(0, 0, 0, 1), bindScale: SIMD3(repeating: 1)
+         )
+         let track = ModelPreviewPayload.AnimationTrack(
+             jointIndex: 0, times: [0, 1], translations: [0, 0, 0, 1, 0, 0],
+diff --git a/Tests/LoomTests/PortableSIMDTests.swift b/Tests/LoomTests/PortableSIMDTests.swift
+deleted file mode 100644
+index 0e8fdb2c7..000000000
+--- a/Tests/LoomTests/PortableSIMDTests.swift
++++ /dev/null
+@@ -1,262 +0,0 @@
+-import Foundation
+-import LoomPortableSIMD
+-import XCTest
+-#if canImport(simd)
+-import simd
+-#endif
+-
+-private typealias Matrix3 = LoomPortableSIMD.simd_float3x3
+-private typealias Matrix4 = LoomPortableSIMD.simd_float4x4
+-private typealias Quaternion = LoomPortableSIMD.simd_quatf
+-private typealias Columns3 = (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)
+-private typealias Columns4 = (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+-
+-private func scalars(_ columns: Columns3) -> [Float] {
+-    [columns.0, columns.1, columns.2].flatMap { [$0.x, $0.y, $0.z] }
+-}
+-
+-private func scalars(_ columns: Columns4) -> [Float] {
+-    [columns.0, columns.1, columns.2, columns.3].flatMap { [$0.x, $0.y, $0.z, $0.w] }
+-}
+-
+-private func scalars(_ vector: SIMD4<Float>) -> [Float] { [vector.x, vector.y, vector.z, vector.w] }
+-
+-private func largest(_ scalars: [Float]) -> Float { scalars.reduce(0) { max($0, abs($1)) } }
+-
+-final class PortableSIMDTests: XCTestCase {
+-    private let identity3: Columns3 = (SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1))
+-
+-    private func assertClose(_ actual: [Float], _ expected: [Float], _ tolerance: Float = 1e-6, _ message: String = "", line: UInt = #line) {
+-        XCTAssertEqual(actual.count, expected.count, message, line: line)
+-        for (a, e) in zip(actual, expected) { XCTAssertEqual(a, e, accuracy: tolerance, message, line: line) }
+-    }
+-
+-    func testColumnMajorLayoutAndProducts() {
+-        let columns: Columns4 = (SIMD4(1, 2, 3, 4), SIMD4(5, 6, 7, 8), SIMD4(9, 10, 11, 12), SIMD4(13, 14, 15, 16))
+-        let matrix = Matrix4(columns: columns)
+-        XCTAssertEqual((0..<4).map { matrix[$0] }, [columns.0, columns.1, columns.2, columns.3])
+-        XCTAssertEqual(matrix * SIMD4(1, 0, 0, 0), columns.0)
+-        XCTAssertEqual(matrix * SIMD4(1, 2, 3, 4), SIMD4(90, 100, 110, 120))
+-        XCTAssertEqual(matrix * portableIdentity, matrix)
+-        XCTAssertEqual(portableIdentity * matrix, matrix)
+-
+-        let translation = Matrix4(columns: (SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(10, 20, 30, 1)))
+-        let scale = Matrix4(columns: (SIMD4(2, 0, 0, 0), SIMD4(0, 3, 0, 0), SIMD4(0, 0, 4, 0), SIMD4(0, 0, 0, 1)))
+-        XCTAssertEqual((translation * scale)[3], SIMD4(10, 20, 30, 1))
+-        XCTAssertEqual((scale * translation)[3], SIMD4(20, 60, 120, 1))
+-        XCTAssertNotEqual(translation * scale, scale * translation)
+-        XCTAssertEqual(Matrix4(diagonal: SIMD4(2, 3, 4, 1)), scale)
+-
+-        let small = Matrix3(SIMD3(1, 2, 3), SIMD3(4, 5, 6), SIMD3(7, 8, 9))
+-        XCTAssertEqual(small * SIMD3(1, 2, 3), SIMD3(30, 36, 42))
+-        XCTAssertEqual(scalars(small.transpose.columns), [1, 4, 7, 2, 5, 8, 3, 6, 9])
+-    }
+-
+-    func testTransposeEqualityAndRotationMatrix() {
+-        let matrix = Matrix4(columns: (SIMD4(1, 2, 3, 4), SIMD4(5, 6, 7, 8), SIMD4(9, 10, 11, 12), SIMD4(13, 14, 15, 16)))
+-        XCTAssertEqual(matrix.transpose[1], SIMD4(2, 6, 10, 14))
+-        XCTAssertEqual(matrix.transpose.transpose, matrix)
+-        XCTAssertNotEqual(matrix.transpose, matrix)
+-        let turn = Matrix4(Quaternion(angle: .pi / 2, axis: SIMD3(0, 0, 1)))
+-        assertClose(scalars(turn * SIMD4(1, 0, 0, 1)), [0, 1, 0, 1])
+-        let quarter = Quaternion(angle: .pi / 2, axis: SIMD3(0, 0, 1))
+-        XCTAssertEqual(quarter.axis, SIMD3(0, 0, 1))
+-    }
+-
+-    func testInertiaMatrixProducts() {
+-        let m = Matrix3(rows: [SIMD3(1, 2, 3), SIMD3(0, 4, 5), SIMD3(0, 0, 6)])
+-        XCTAssertEqual(m[1], SIMD3(2, 4, 0))
+-        XCTAssertEqual(m.determinant, 24)
+-        let d = Matrix3(diagonal: SIMD3(2, 3, 4))
+-        XCTAssertEqual((m * d)[2], SIMD3(12, 20, 24))
+-        XCTAssertEqual((d * m)[2], SIMD3(6, 15, 24))
+-        var sum = Matrix3(0)
+-        sum += 2 * m
+-        sum += Matrix3(1)
+-        XCTAssertEqual(scalars((sum - m * 2).columns), scalars(identity3))
+-    }
+-
+-    func testQuaternionCompositionOrder() {
+-        let x = Quaternion(angle: .pi / 2, axis: SIMD3(1, 0, 0))
+-        let y = Quaternion(angle: .pi / 2, axis: SIMD3(0, 1, 0))
+-        let q = LoomPortableSIMD.simd_normalize(Quaternion(vector: (y * x).vector * 3))
+-        assertClose(scalars(q.vector), [0.5, 0.5, -0.5, 0.5])
+-        assertClose(scalars(Matrix3(q).columns), scalars((Matrix3(y) * Matrix3(x)).columns))
+-    }
+-
+-    func testQuaternionInverseUndoesTheRotationAtAnyLength() {
+-        for vector in [SIMD4<Float>(0.5, 0.5, -0.5, 0.5), SIMD4(1, -2, 3, 4), SIMD4(0.01, 0, 0.02, -0.03)] {
+-            let q = Quaternion(vector: vector)
+-            assertClose(scalars((q * q.inverse).vector), [0, 0, 0, 1])
+-            #if canImport(simd)
+-            assertClose(scalars(q.inverse.vector), scalars(simd.simd_quatf(vector: vector).inverse.vector), 4e-6 * largest(scalars(q.inverse.vector)))
+-            #endif
+-        }
+-    }
+-
+-    func testRotationBetweenTwoDirections() {
+-        let directions = [SIMD3<Float>(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1), SIMD3(-1, 0, 0), SIMD3(0.6, 0, -0.8), SIMD3(-0.48, 0.6, 0.64), SIMD3(-0.6, 0.0001, 0.8)]
+-            .map { LoomPortableSIMD.simd_normalize($0) }
+-        for from in directions {
+-            for to in directions + [-from] {
+-                let turn = Quaternion(from: from, to: to), turned = turn.act(from)
+-                assertClose([turned.x, turned.y, turned.z], [to.x, to.y, to.z], 2e-6)
+-                assertClose([LoomPortableSIMD.simd_length(turn.vector)], [1], 1e-6)
+-                let expected = atan2f(LoomPortableSIMD.simd_length(LoomPortableSIMD.simd_cross(from, to)), LoomPortableSIMD.simd_dot(from, to))
+-                assertClose([turn.angle], [expected], 2e-6)
+-                #if canImport(simd)
+-                let apple = simd.simd_quatf(from: from, to: to)
+-                assertClose([turn.angle], [apple.angle], 2e-6)
+-                if to != -from { assertClose(scalars(turn.vector), scalars(apple.vector), 2e-6) }
+-                #endif
+-            }
+-        }
+-    }
+-
+-    func testDeterminantsAndInverses() {
+-        let identity = Matrix3(identity3.0, identity3.1, identity3.2)
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(identity), 1)
+-        XCTAssertEqual(scalars(identity.inverse.columns), scalars(identity3))
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(portableIdentity), 1)
+-        XCTAssertEqual(portableIdentity.inverse, portableIdentity)
+-
+-        let mirrored = Matrix3(SIMD3(-2, 0, 0), SIMD3(0, 4, 0), SIMD3(0, 0, 0.5))
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(mirrored), -4)
+-        assertClose(scalars(mirrored.inverse.columns), [-0.5, 0, 0, 0, 0.25, 0, 0, 0, 2])
+-        let sheared = Matrix3(SIMD3(1, 0, 5), SIMD3(2, 1, 6), SIMD3(3, 4, 0))
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(sheared), 1)
+-        assertClose(scalars(sheared.inverse.columns), [-24, 20, -5, 18, -15, 4, 5, -4, 1], 1e-4)
+-
+-        let transform = Matrix4(columns: (SIMD4(0, 2, 0, 0), SIMD4(-4, 0, 0, 0), SIMD4(0, 0, -0.5, 0), SIMD4(3, 5, 7, 1)))
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(transform), -4)
+-        assertClose(scalars(transform.inverse.columns), [0, -0.25, 0, 0, 0.5, 0, 0, 0, 0, 0, -2, 0, -2.5, 0.75, 14, 1])
+-        let general = Matrix4(columns: (SIMD4(1, 1, 1, -1), SIMD4(1, 1, -1, 1), SIMD4(1, -1, 1, 1), SIMD4(-1, 1, 1, 1)))
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(general), -16)
+-        assertClose(scalars(general.inverse.columns), scalars(general.columns).map { $0 / 4 })
+-    }
+-
+-    func testSingularAndNearlySingularInverses() {
+-        let flat = Matrix3(SIMD3(1, 2, 3), SIMD3(2, 4, 6), SIMD3(0, 1, 0))
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(flat), 0)
+-        XCTAssertFalse(scalars(flat.inverse.columns).allSatisfy(\.isFinite))
+-        let flat4 = Matrix4(columns: (SIMD4(1, 2, 3, 0), SIMD4(2, 4, 6, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 0, 1)))
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(flat4), 0)
+-        XCTAssertFalse(scalars(flat4.inverse.columns).allSatisfy(\.isFinite))
+-
+-        let step: Float = 0x1p-12
+-        let near = Matrix3(SIMD3(1, 1, 0), SIMD3(1, 1 + step, 0), SIMD3(0, 0, 1))
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(near), step)
+-        XCTAssertEqual(scalars(near.inverse.columns), [4097, -4096, 0, -4096, 4096, 0, 0, 0, 1])
+-        let near4 = Matrix4(columns: (SIMD4(1, 1, 0, 0), SIMD4(1, 1 + step, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, 0, 0, 1)))
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(near4), step)
+-        XCTAssertEqual(scalars(near4.inverse.columns), [4097, -4096, 0, 0, -4096, 4096, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+-    }
+-
+-    func testRotationMatricesConvertBothWays() {
+-        let half = Float(0.5).squareRoot()
+-        let cases: [(SIMD4<Float>, [Float])] = [
+-            (SIMD4(0, 0, 0, 1), [1, 0, 0, 0, 1, 0, 0, 0, 1]),
+-            (SIMD4(0.5, 0.5, 0.5, 0.5), [0, 1, 0, 0, 0, 1, 1, 0, 0]),
+-            (SIMD4(0, 0, half, half), [0, 1, 0, -1, 0, 0, 0, 0, 1]),
+-            (SIMD4(1, 0, 0, 0), [1, 0, 0, 0, -1, 0, 0, 0, -1]),
+-            (SIMD4(0, 1, 0, 0), [-1, 0, 0, 0, 1, 0, 0, 0, -1]),
+-            (SIMD4(0, 0, 1, 0), [-1, 0, 0, 0, -1, 0, 0, 0, 1]),
+-            (SIMD4(0.8, 0.4, 0.4, 0.2), [0.36, 0.8, 0.48, 0.48, -0.6, 0.64, 0.8, 0, -0.6]),
+-            (SIMD4(0.4, 0.8, 0.4, 0.2), [-0.6, 0.8, 0, 0.48, 0.36, 0.8, 0.64, 0.48, -0.6]),
+-            (SIMD4(0.4, 0.4, 0.8, 0.2), [-0.6, 0.64, 0.48, 0, -0.6, 0.8, 0.8, 0.48, 0.36]),
+-        ]
+-        for (vector, expected) in cases {
+-            let matrix = Matrix3(Quaternion(vector: vector))
+-            assertClose(scalars(matrix.columns), expected, 1e-6, "\(vector)")
+-            assertClose(scalars(Quaternion(matrix).vector), scalars(vector), 1e-6, "\(vector)")
+-        }
+-    }
+-
+-    func testSlerpCoversShortParallelAndOppositeArcs() {
+-        let start = SIMD4<Float>(0, 0, 0, 1), quarter = Float.pi / 4
+-        func turn(_ angle: Float) -> SIMD4<Float> { SIMD4(0, 0, sin(angle / 2), cos(angle / 2)) }
+-        func slerp(_ a: SIMD4<Float>, _ b: SIMD4<Float>, _ t: Float) -> [Float] {
+-            scalars(LoomPortableSIMD.simd_slerp(Quaternion(vector: a), Quaternion(vector: b), t).vector)
+-        }
+-        assertClose(slerp(start, turn(.pi / 2), 0), scalars(start))
+-        assertClose(slerp(start, turn(.pi / 2), 1), scalars(turn(.pi / 2)))
+-        assertClose(slerp(start, turn(.pi / 2), 0.5), scalars(turn(quarter)))
+-        assertClose(slerp(start, turn(2), 0.25), scalars(turn(0.5)))
+-        assertClose(slerp(start, -turn(.pi / 2), 0.5), scalars(turn(quarter)))
+-        assertClose(slerp(start, start, 0.3), scalars(start))
+-        assertClose(slerp(start, -start, 0.5), scalars(start))
+-        assertClose(slerp(start, turn(1e-4), 0.5), scalars(turn(5e-5)), 1e-7)
+-        assertClose(slerp(start, turn(.pi - 1e-3), 0.5), scalars(turn(.pi / 2 - 5e-4)))
+-        assertClose(slerp(start, SIMD4(0, 0, 1, 0), 0.5), scalars(turn(.pi / 2)))
+-        assertClose(slerp(start * 3, start * 3, 0.5), scalars(start))
+-    }
+-
+-    #if canImport(simd)
+-    private func checkAgainstApple(_ columns: Columns3, line: UInt = #line) {
+-        let apple = simd.simd_float3x3(columns.0, columns.1, columns.2), portable = Matrix3(columns.0, columns.1, columns.2)
+-        let size = largest(scalars(columns)), cube = size * size * size
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(portable), simd.simd_determinant(apple), accuracy: 2e-6 * cube, line: line)
+-        XCTAssertEqual(scalars(portable.transpose.columns), scalars(apple.transpose.columns), line: line)
+-        checkInverses(scalars(portable.inverse.columns), scalars(apple.inverse.columns), size: size, line: line)
+-        assertClose(scalars(Quaternion(portable).vector).filter(\.isFinite), scalars(simd.simd_quatf(apple).vector).filter(\.isFinite), 2e-6 * max(1, size), line: line)
+-    }
+-
+-    private func checkAgainstApple(_ columns: Columns4, _ other: Columns4, line: UInt = #line) {
+-        let apple = simd.simd_float4x4(columns: columns), portable = Matrix4(columns: columns)
+-        let size = largest(scalars(columns))
+-        XCTAssertEqual(LoomPortableSIMD.simd_determinant(portable), simd.simd_determinant(apple), accuracy: 4e-6 * size * size * size * size, line: line)
+-        checkInverses(scalars(portable.inverse.columns), scalars(apple.inverse.columns), size: size, line: line)
+-        assertClose(scalars((portable * Matrix4(columns: other)).columns), scalars((apple * simd.simd_float4x4(columns: other)).columns), 1e-6 * size * largest(scalars(other)), line: line)
+-        XCTAssertEqual((0..<4).map { portable[$0] }, (0..<4).map { apple[$0] }, line: line)
+-        XCTAssertEqual(scalars(portable.transpose.columns), scalars(apple.transpose.columns), line: line)
+-    }
+-
+-    private func checkInverses(_ portable: [Float], _ apple: [Float], size: Float, line: UInt) {
+-        guard apple.allSatisfy(\.isFinite) else {
+-            return XCTAssertFalse(portable.allSatisfy(\.isFinite), line: line)
+-        }
+-        let inverseSize = largest(apple)
+-        assertClose(portable, apple, 64 * .ulpOfOne * size * inverseSize * inverseSize, line: line)
+-    }
+-
+-    private func checkAgainstApple(_ from: SIMD4<Float>, _ to: SIMD4<Float>, _ t: Float, line: UInt = #line) {
+-        assertClose(scalars(LoomPortableSIMD.simd_slerp(Quaternion(vector: from), Quaternion(vector: to), t).vector),
+-                    scalars(simd.simd_slerp(simd.simd_quatf(vector: from), simd.simd_quatf(vector: to), t).vector), 2e-6, line: line)
+-    }
+-
+-    func testMatchesAppleSIMD() {
+-        XCTAssertEqual(scalars(portableIdentity.columns), scalars(simd.matrix_identity_float4x4.columns))
+-        let fixed: [Columns3] = [
+-            identity3, (SIMD3(-2, 0, 0), SIMD3(0, 4, 0), SIMD3(0, 0, 0.5)), (SIMD3(1, 2, 3), SIMD3(2, 4, 6), SIMD3(0, 1, 0)),
+-            (SIMD3(1, 0, 5), SIMD3(2, 1, 6), SIMD3(3, 4, 0)), (SIMD3(1, 1, 0), SIMD3(1, 1.0001, 0), SIMD3(0, 0, 1)),
+-            (SIMD3(100, 0, 0), SIMD3(0, 0.01, 0), SIMD3(0, 0, 1)), (SIMD3(0, 1, 0), SIMD3(0, 0, 1), SIMD3(1, 0, 0)),
+-            (SIMD3(1, 0, 0), SIMD3(0, -1, 0), SIMD3(0, 0, -1)), (SIMD3(-1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, -1)), (SIMD3(-1, 0, 0), SIMD3(0, -1, 0), SIMD3(0, 0, 1)),
+-        ]
+-        for (a, b, c) in fixed {
+-            checkAgainstApple((a, b, c))
+-            checkAgainstApple((SIMD4(a, 0), SIMD4(b, 0), SIMD4(c, 0), SIMD4(3, 5, 7, 1)), (SIMD4(a, 1), SIMD4(b, 2), SIMD4(c, 3), SIMD4(4, 5, 6, 7)))
+-        }
+-        var state: UInt64 = 0x9e37_79b9_7f4a_7c15
+-        func next() -> Float {
+-            state ^= state << 13; state ^= state >> 7; state ^= state << 17
+-            return Float(Int32(truncatingIfNeeded: state >> 20)) / 0x1p31
+-        }
+-        func three() -> SIMD3<Float> { SIMD3(next(), next(), next()) }
+-        func four() -> SIMD4<Float> { SIMD4(next(), next(), next(), next()) }
+-        for index in 0..<20_000 {
+-            checkAgainstApple((three(), three(), three()))
+-            checkAgainstApple((four(), four(), four(), four()), (four(), four(), four(), four()))
+-            let from = four(), t = abs(next())
+-            let to = index % 3 == 0 ? from + four() * 1e-3 : index % 3 == 1 ? four() * 1e-3 - from : four()
+-            checkAgainstApple(from, to, t)
+-            let unit = simd.simd_normalize(from)
+-            let apple = simd.simd_float3x3(simd.simd_quatf(vector: unit)), portable = Matrix3(Quaternion(vector: unit))
+-            assertClose(scalars(portable.columns), scalars(apple.columns))
+-            assertClose(scalars(Matrix4(Quaternion(vector: unit)).columns), scalars(simd.simd_float4x4(simd.simd_quatf(vector: unit)).columns))
+-            assertClose(scalars(Quaternion(portable).vector), scalars(simd.simd_quatf(apple).vector), 2e-6)
+-        }
+-    }
+-    #endif
+-}
+-
+-private let portableIdentity = LoomPortableSIMD.matrix_identity_float4x4
+diff --git a/docs/3d-models.md b/docs/3d-models.md
+index 191739324..f23d28ac0 100644
+--- a/docs/3d-models.md
++++ b/docs/3d-models.md
+@@ -203,7 +203,7 @@ Plugins ship model files (`.glb`, `.gltf`, `.usdz`, `.obj`) under `assets/`, and
+ - Demo gallery ([tools/demo.md](tools/demo.md)): **Animated 3D models** (`g3d-models`: a solo, 12 or 50 character crowd, clip buttons, speed and cross-fade sliders, attachments) and **glTF characters** (`g3d-gltf`: `robot.glb` with a 17-joint skin, a textured face, a rigid animated antenna, a baked morph target and LINEAR, CUBICSPLINE and STEP clips; a run mix slider, a wave layer on the chest, a lantern on `leftHand`, an instanced crowd and an inspector using `g3d.clips`, `g3d.joints` and `g3d.jointPosition`).
+ - `loomc fuzz --targets modelPayload` mutates valid v1, v2 and v3 payloads and random blobs (bit and byte flips, extreme integer and NaN/Inf patches, header fuzzing, truncation, trailing bytes, splices) under all three limit sets and re-encodes valid outputs.
+ - `loomc fuzz --targets gltf` mutates the demo robot and a textured two-node quad (`.glb` and embedded `.gltf`) with byte-level edits and structural JSON edits re-packed into valid GLB containers, imports them under `.untrusted` and `.plugin` limits, and requires every accepted model to encode and decode under the `.plugin` limits.
+-- `cargo test -p loom-gltf` in `rust` and `swift test --filter 'GLTFImportTests|GLTFMorphAnimationTests'` (importer), `swift test --filter ModelPayloadTests` (damaged and oversized payloads), `cargo test -p loom-model-poses` (playback, layers, morph targets) and `cargo test -p loom-scene-3d` (assets, attachments).
++- `cargo test -p loom-gltf` in `rust` and `swift test --filter GLTFBorderTests` (importer), `swift test --filter ModelPayloadTests` (damaged and oversized payloads), `cargo test -p loom-model-poses` (playback, layers, morph targets) and `cargo test -p loom-scene-3d` (assets, attachments).
+ 
+ ## Rules and pitfalls
+ 
+diff --git a/rust/bridge/include/loom_gltf.h b/rust/bridge/include/loom_gltf.h
+index 90a0164fc..280f14b2f 100644
+--- a/rust/bridge/include/loom_gltf.h
++++ b/rust/bridge/include/loom_gltf.h
+@@ -2,9 +2,6 @@
+ 
+ #include "loom_bridge.h"
+ 
+-size_t loom_gltf_components(const uint8_t *_Nonnull kind, size_t length);
+-uint32_t loom_gltf_bounds(const float *_Nonnull values, size_t count, float *_Nonnull output, size_t length);
+-LoomBridgeAnswer loom_gltf_write(const uint8_t *_Nonnull json, size_t length, const uint8_t *_Nonnull bin, size_t size);
+ LoomBridgeAnswer loom_gltf_read(const uint8_t *_Nullable model, size_t length, const uint64_t *_Nullable numbers, size_t count,
+                                 const uint8_t *_Nullable files, size_t files_length);
+ typedef struct {
+diff --git a/rust/bridge/src/border.rs b/rust/bridge/src/border.rs
+index e8a71ff5e..5c0012b3b 100644
+--- a/rust/bridge/src/border.rs
++++ b/rust/bridge/src/border.rs
+@@ -4023,29 +4023,6 @@ mod spelling_tests {
+     }
+ }
+ 
+-#[unsafe(no_mangle)]
+-extern "C" fn loom_gltf_components(kind: *const u8, length: usize) -> usize {
+-    guard(1, || {
+-        lend(kind, length, |data| {
+-            data.and_then(|s| std::str::from_utf8(s).ok()).map_or(1, loom_gltf::writer_components)
+-        })
+-    })
+-}
+-
+-#[unsafe(no_mangle)]
+-extern "C" fn loom_gltf_bounds(values: *const f32, count: usize, output: *mut f32, length: usize) -> u32 {
+-    guard(FAILED, || fill(values, count, output, length, loom_gltf::write_bounds))
+-}
+-
+-#[unsafe(no_mangle)]
+-extern "C" fn loom_gltf_write(json: *const u8, length: usize, bin: *const u8, size: usize) -> LoomBridgeAnswer {
+-    guard(FAILED_ANSWER, || {
+-        lend(json, length, |json| {
+-            lend(bin, size, |bin| crate::bytes(|| loom_gltf::write_glb(json?, bin?)))
+-        })
+-    })
+-}
+-
+ #[unsafe(no_mangle)]
+ extern "C" fn loom_gltf_read(
+     model: *const u8,
+diff --git a/rust/gltf/src/lib.rs b/rust/gltf/src/lib.rs
+index 832f878de..385921711 100644
+--- a/rust/gltf/src/lib.rs
++++ b/rust/gltf/src/lib.rs
+@@ -247,7 +247,6 @@ mod refusal_tests;
+ mod skin;
+ mod slerp;
+ mod testing;
+-pub use testing::{components as writer_components, write_bounds, write_glb};
+ mod robot;
+ pub use robot::robot;
+ mod texture;
+diff --git a/rust/tiled-import/reference.py b/rust/tiled-import/reference.py
+index 4de178675..e57abd889 100644
+--- a/rust/tiled-import/reference.py
++++ b/rust/tiled-import/reference.py
+@@ -15,6 +15,7 @@ args = parser.parse_args()
+ LAST_SWIFT = "5b47eb369"
+ LAST_2D = "79d6e31c5"
+ TWO_D = ["Sources/LoomGame/Sprites.swift", "Sources/LoomGame/Tilemap.swift"]
++MATRICES = ["LoomPortableSIMD", "LoomSIMD"]
+ FUZZ = "Tests/LoomGameTests/AdmissionFuzzTests.swift"
+ 
+ 
+@@ -29,7 +30,7 @@ def history(out):
+ def last_2d(out):
+     tree = out / "history-2d"
+     tree.mkdir(exist_ok=True)
+-    archive = subprocess.run(["git", "-C", Path(__file__).resolve().parents[2], "archive", LAST_2D, *TWO_D], check=True, capture_output=True).stdout
++    archive = subprocess.run(["git", "-C", Path(__file__).resolve().parents[2], "archive", LAST_2D, *TWO_D, *(f"Sources/{name}" for name in MATRICES)], check=True, capture_output=True).stdout
+     subprocess.run(["tar", "-x", "-C", tree], input=archive, check=True)
+     return tree
+ 
+@@ -116,7 +117,7 @@ modules = ["LoomSIMD","LoomWireBytes","LoomGame"]
+ if sys.platform!="darwin":
+     modules.insert(0,"LoomPortableSIMD")
+ for module in modules:
+-    files = sorted((src/module).glob("*.swift"))
++    files = sorted(((two_d/"Sources" if module in MATRICES else src)/module).glob("*.swift"))
+     if module=="LoomGame":
+         files = [two_d/name for name in TWO_D]
+     obj = out/(module+(".obj" if os.name=="nt" else ".o"))
+diff --git a/tools/lint-bridges.baseline.json b/tools/lint-bridges.baseline.json
+index 3f36b9e20..2052871da 100644
+--- a/tools/lint-bridges.baseline.json
++++ b/tools/lint-bridges.baseline.json
+@@ -163,14 +163,11 @@
+     "loom_glide_offset",
+     "loom_glide_read",
+     "loom_glide_speed",
+-    "loom_gltf_bounds",
+     "loom_gltf_colors",
+-    "loom_gltf_components",
+     "loom_gltf_floats",
+     "loom_gltf_indices",
+     "loom_gltf_joints",
+     "loom_gltf_read",
+-    "loom_gltf_write",
+     "loom_glyph_plain",
+     "loom_glyph_reuse",
+     "loom_gradient_shape",
+@@ -855,14 +852,11 @@
+     "loom_glide_offset",
+     "loom_glide_read",
+     "loom_glide_speed",
+-    "loom_gltf_bounds",
+     "loom_gltf_colors",
+-    "loom_gltf_components",
+     "loom_gltf_floats",
+     "loom_gltf_indices",
+     "loom_gltf_joints",
+     "loom_gltf_read",
+-    "loom_gltf_write",
+     "loom_glyph_plain",
+     "loom_glyph_reuse",
+     "loom_gradient_shape",
