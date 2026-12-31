@@ -1,0 +1,61 @@
+name: Windows host tests in parts
+on:
+  push:
+    branches: [codex/qa28-windows-rows-14]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: 9b023d796c48e844c77737f75ecc6122759688d2
+  APP: b6694cb06f06eed8be34055cb7fbe9d9aa90f7b2
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  tests:
+    name: tests (${{ matrix.rows }})
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        rows: [el1]
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - name: Sources
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          git -C loom checkout --quiet "$BASE"
+          cat check/${{ matrix.rows }}-*.patch | tr -d '\r' > change.patch
+          git -C loom apply --index ../change.patch
+          git -C loom fetch --quiet --filter=blob:none https://github.com/amrual/Loom.git 948c3fbe226a5137b376cdc3e022f05ccd3fa958
+          git -C loom diff FETCH_HEAD~1 FETCH_HEAD | git -C loom apply
+          git -C loom diff | grep publish
+          cp loom/Devkit/desktop/Package.swift Package.full
+          python3 check/host_tests_only.py loom/Devkit/desktop/Package.swift
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          git -C app fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git -C app checkout --quiet "$APP"
+      - uses: actions/download-artifact@v4
+        with: {name: bridge, path: bridge, run-id: 52900283123, github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {name: 'window-${{ matrix.rows }}', path: window, run-id: 52900283123, github-token: '${{ github.token }}'}
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Swift tests
+        env:
+          LOOM_IDLE_SMOKE: '1'
+          LOOM_KEYBOARD_SMOKE: '1'
+        run: |
+          python check/window_imports.py bridge/loom_bridge.lib window
+          root=$(cygpath -m "$PWD")
+          export LOOM_PLATFORM_SERVICES="$root/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$root/bridge" LOOM_HOST_LIBRARY="$root/window" LOOM_HOST_CAPTURE=0
+          bash loom/Devkit/desktop/windows/test.sh --filter 'CapabilityTests|ResourceTests|NetworkTests|IdleTests|PlatformTests|HostInputTests|WorkspaceTests|WindowsClipboardTests.ShortcutTests|WindowsClipboardTests.KeyboardTests|InteropTests|DropTests'
