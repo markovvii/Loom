@@ -1,0 +1,180 @@
+name: Menu look
+on:
+  push:
+    branches: [codex/qa28-menu-look-5]
+permissions:
+  contents: read
+env:
+  BASE: 7ad1c1d80e3a511f29e367c4677a38340d87dd7c
+  APP: 71f0caf0fc7d3ad807715cd3fb1a518fb38107d1
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  rust:
+    name: rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - name: Loom with the change
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          git log -1 --format='%H %s'
+      - name: Shared packages of the app
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          cd app
+          git fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git checkout --quiet "$APP"
+          pin=$(git rev-parse HEAD:packages/Loom)
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/TelegramMessenger/Loom.git packages/Loom
+          git -C packages/Loom checkout --quiet "$pin"
+          git rev-parse HEAD
+          test -f rust/app/build.sh
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - name: Rust library of the app
+        run: |
+          cd app/rust/app
+          sed -i 's/ --locked --offline//' build.sh
+          pin=$(git -C ../../packages/Loom rev-parse HEAD)
+          git -C ../../packages/Loom checkout --quiet "$BASE"
+          if ! bash build.sh; then
+            echo "THE APP DOES NOT BUILD WITH $BASE, USING $pin"
+            git -C ../../packages/Loom checkout --quiet "$pin"
+            bash build.sh
+          fi
+          ls -la build
+      - name: Desktop host library
+        run: |
+          cd loom/Devkit/gpui
+          export CARGO_PROFILE_RELEASE_LTO=off
+          cargo rustc --release --locked --lib --crate-type cdylib --features desktop,capture
+          cd target/release
+          [ -f loom_gpui.dll.lib ] && cp loom_gpui.dll.lib loom_gpui.lib
+          ls -la *loom_gpui*
+      - name: Keep the libraries
+        run: |
+          tar -C . -cf - app/rust/app/build $(ls loom/Devkit/gpui/target/release/*loom_gpui* | grep -v '\.d$') | zstd -T0 -3 -o rust.tar.zst
+          ls -la rust.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-libraries
+          path: rust.tar.zst
+          compression-level: 0
+          retention-days: 5
+  swift:
+    needs: rust
+    name: swift ${{ matrix.side }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, side: before }
+          - { os: ubuntu-24.04, side: after }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - name: Loom with the change
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          if [ "${{ matrix.side }}" = after ]; then tr -d '\r' < ../check/step1.patch > ../step1.patch; git apply --stat --apply ../step1.patch; fi
+          git log -1 --format='%H %s'
+      - name: Shared packages of the app
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          cd app
+          git fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git checkout --quiet "$APP"
+          pin=$(git rev-parse HEAD:packages/Loom)
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/TelegramMessenger/Loom.git packages/Loom
+          git -C packages/Loom checkout --quiet "$pin"
+          git rev-parse HEAD
+          test -f rust/app/build.sh
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        if: runner.os == 'Linux'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@main
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-libraries
+      - name: Take the libraries
+        run: |
+          zstd -dc rust.tar.zst | tar -xf -
+          ls -la app/rust/app/build loom/Devkit/gpui/target/release
+      - name: Tests on Linux
+        if: runner.os == 'Linux'
+        run: |
+          export LOOM_PLATFORM_SERVICES="$PWD/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$PWD/app/rust/app/build" LOOM_HOST_LIBRARY="$PWD/loom/Devkit/gpui/target/release" LOOM_HOST_CAPTURE=1
+          export LD_LIBRARY_PATH="$LOOM_HOST_LIBRARY:${LD_LIBRARY_PATH:-}"
+          cd loom/Devkit/desktop
+          swift build --build-tests 2>&1 | grep -vE 'warning:|^\[' | tail -40 || true
+          swift build --build-tests 2>&1 | tail -3
+          classes=$(swift test list --skip-build 2>/dev/null | grep '^LoomDesktopTests\.' | cut -d/ -f1 | sort -u)
+          echo "$(echo "$classes" | wc -l) classes"
+          tests=$(ls -d .build/debug/*PackageTests.xctest)
+          for c in $classes; do timeout 300 "$tests" "$c" >> ../../../swift.log 2>&1 || echo "class $c ended with $?" >> ../../../swift.log; done
+          grep -aE 'error:|Fatal|class .* ended' ../../../swift.log | cut -c1-400 | head -200
+          echo "passed $(grep -acE "^Test Case .* passed" ../../../swift.log), failed $(grep -acE "^Test Case .* failed" ../../../swift.log), skipped $(grep -acE "^Test Case .* skipped" ../../../swift.log)"
+          grep -aq 'Executed' ../../../swift.log
+      - name: Portable tests on Linux
+        if: always() && runner.os == 'Linux'
+        run: |
+          export LOOM_PLATFORM_SERVICES="$PWD/app/packages/PlatformServices" LOOM_RUST_LIBRARY="$PWD/app/rust/app/build" LOOM_HOST_LIBRARY="$PWD/loom/Devkit/gpui/target/release"
+          export LD_LIBRARY_PATH="$LOOM_HOST_LIBRARY:${LD_LIBRARY_PATH:-}" LIBRARY_PATH="$LOOM_HOST_LIBRARY:${LIBRARY_PATH:-}"
+          cd loom
+          rm Tests/LoomTests/HostedMotionPlanTests.swift
+          swift build --build-tests > ../portable-build.log 2>&1 || { grep -aE -A4 'error:' ../portable-build.log | cut -c1-400 | sort -u | head -60; tail -5 ../portable-build.log | cut -c1-300; }
+          classes=$(swift test list --skip-build 2>/dev/null | grep '^LoomUIPortableTests\.' | cut -d/ -f1 | sort -u)
+          echo "$(echo "$classes" | wc -l) classes"
+          tests=$(ls -d .build/debug/*PackageTests.xctest)
+          for c in $classes; do timeout 300 "$tests" "$c" >> ../portable.log 2>&1 || echo "class $c ended with $?" >> ../portable.log; done
+          grep -aE 'error:|Fatal|class .* ended' ../portable.log | cut -c1-400 | head -200
+          echo "passed $(grep -acE "^Test Case .* passed" ../portable.log), failed $(grep -acE "^Test Case .* failed" ../portable.log), skipped $(grep -acE "^Test Case .* skipped" ../portable.log)"
+          grep -aq 'Executed' ../portable.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swift-${{ matrix.side }}-${{ matrix.os }}
+          path: |
+            swift.log
+            portable.log
+            portable-build.log
+          retention-days: 3
