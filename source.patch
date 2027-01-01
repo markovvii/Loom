@@ -1,0 +1,312 @@
+diff --git a/rust/render/tests/picture_layer.rs b/rust/render/tests/picture_layer.rs
+index 9e0bb5e93..f96ac145a 100644
+--- a/rust/render/tests/picture_layer.rs
++++ b/rust/render/tests/picture_layer.rs
+@@ -2,8 +2,9 @@ use loom_render::{
+     Frame,
+     geometry::Affine,
+     picture::PictureBitmap,
+-    picture_layer::{CornerClip, PictureLayer},
++    picture_layer::{Cap, CornerClip, Element, Gradient, Join, Pen, PictureLayer, Spread, host},
+ };
++use loom_runtime::display::Theme;
+ 
+ fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
+     Frame {
+@@ -172,3 +173,296 @@ fn border_holes_and_crossfades_share_the_absolute_layer_origin() {
+     layer.cross(&old, 0.).unwrap();
+     assert_eq!(layer.bgra(), old.bgra());
+ }
++
++const RED: [f32; 4] = [0., 0., 1., 1.];
++const BLUE: [f32; 4] = [1., 0., 0., 1.];
++const BLACK: [f32; 4] = [0., 0., 0., 1.];
++const WHITE: [f32; 4] = [1.; 4];
++
++fn clip(size: [f64; 2], radius: f64) -> CornerClip {
++    CornerClip {
++        frame: frame(0., 0., size[0], size[1]),
++        radius,
++        corners: [true; 4],
++        smooth: false,
++    }
++}
++
++fn pixel(layer: &PictureLayer, x: usize, y: usize) -> [u8; 4] {
++    let width = layer.image().unwrap().size()[0];
++    layer.bgra().as_chunks::<4>().0[y * width + x]
++}
++
++#[test]
++fn gradients_in_every_direction_match_individual_pixels() {
++    let check = |gradient: Gradient<'_>, radius, x, y, area| {
++        let corners = clip(gradient.size, radius);
++        for scale in [1., 1.5, 2.] {
++            let device = Affine { a: scale, d: scale, ..Affine::IDENTITY };
++            let draw = |tilt| {
++                let mut layer = PictureLayer::covering(device.bounds(area)).unwrap();
++                let transform = Affine { tx: x, ty: y, b: tilt, c: tilt, ..Affine::IDENTITY };
++                layer.draw_gradient(&gradient, corners, transform.then(device)).unwrap();
++                layer.into_bgra()
++            };
++            let fast = draw(0.);
++            let scalar = draw(1e-300);
++            assert!(fast.iter().any(|&v| v != 0));
++            let mismatch = fast.iter().zip(&scalar).position(|(a, b)| a != b);
++            assert_eq!(mismatch, None, "{gradient:?} at {scale}");
++        }
++    };
++    for dark in [false, true] {
++        let theme = Theme::standard(dark);
++        let colors = ["text", "accent", "background"].map(|name| {
++            let [r, g, b, a] = theme.token(name);
++            [b, g, r, a].map(|v| v as f32)
++        });
++        let ramp = Gradient {
++            spread: Spread::Axial,
++            size: [36., 24.],
++            start: [0.5, 0.],
++            end: [0.5, 1.],
++            colors: &colors,
++            places: None,
++        };
++        check(ramp, 5., 0., 0., frame(0., 0., 36., 24.));
++    }
++    for spread in [Spread::Axial, Spread::Radial, Spread::Conic] {
++        for (start, end) in [
++            ([0.5, 0.], [0.5, 1.]),
++            ([0., 0.5], [1., 0.5]),
++            ([0.1, 0.], [1., 0.7]),
++            ([0.5, 0.5], [0.5, 0.5]),
++        ] {
++            let ramp = Gradient {
++                spread,
++                size: [64., 50.3],
++                start,
++                end,
++                colors: &[RED, [0.3, 1., 0., 0.4], [1., 0.2, 0., 1.]],
++                places: None,
++            };
++            for radius in [0., 11.] {
++                check(ramp, radius, 0.4, 1., frame(-3., -3., 80., 70.));
++            }
++        }
++    }
++}
++
++#[test]
++fn gradients_follow_their_points_stops_and_selected_corners() {
++    let mut ramp = Gradient {
++        spread: Spread::Axial,
++        size: [100.; 2],
++        start: [0., 0.5],
++        end: [1., 0.5],
++        colors: &[RED, BLUE],
++        places: None,
++    };
++    let draw = |ramp: &Gradient<'_>, corners: CornerClip| {
++        let mut layer = PictureLayer::covering(corners.frame).unwrap();
++        layer.draw_gradient(ramp, corners, Affine::IDENTITY).unwrap();
++        layer
++    };
++    let square = clip(ramp.size, 0.);
++    let axial = draw(&ramp, square);
++    assert!(pixel(&axial, 0, 10)[2].abs_diff(254) <= 2);
++    assert!(pixel(&axial, 99, 90)[0].abs_diff(254) <= 2);
++    assert!(pixel(&axial, 50, 50)[2].abs_diff(127) <= 3);
++    ramp.places = Some(&[0.5, 1.]);
++    assert_eq!(pixel(&draw(&ramp, square), 40, 50), [0, 0, 255, 255]);
++    ramp.places = None;
++    ramp.spread = Spread::Radial;
++    ramp.start = [0.5; 2];
++    ramp.end = [1.; 2];
++    let radial = draw(&ramp, square);
++    assert!(pixel(&radial, 50, 50)[2].abs_diff(252) <= 4);
++    assert!(pixel(&radial, 99, 50)[0].abs_diff(252) <= 4);
++    assert!(pixel(&radial, 50, 0)[0].abs_diff(252) <= 4);
++    ramp.spread = Spread::Conic;
++    ramp.end = [1., 0.5];
++    let conic = draw(&ramp, square);
++    assert!(pixel(&conic, 90, 51)[2].abs_diff(250) <= 5);
++    assert!(pixel(&conic, 9, 50)[2].abs_diff(127) <= 6);
++    assert!(pixel(&conic, 90, 48)[0].abs_diff(250) <= 5);
++    assert_eq!(pixel(&draw(&ramp, clip(ramp.size, 50.)), 2, 2)[3], 0);
++    ramp.size = [21.; 2];
++    ramp.colors = &[RED, [0., 1., 0., 1.]];
++    let wheel = draw(&ramp, clip(ramp.size, 0.));
++    for (x, y, green) in [(20, 11, 0.), (10, 20, 0.25), (0, 10, 0.5), (10, 0, 0.75), (20, 9, 1.)] {
++        assert!((f64::from(pixel(&wheel, x, y)[1]) - green * 255.).abs() <= 6., "{x} {y}");
++    }
++    let corners = CornerClip { corners: [true, false, false, true], ..clip([40.; 2], 16.) };
++    let ramp = Gradient { size: [40.; 2], spread: Spread::Axial, colors: &[RED, RED], ..ramp };
++    let layer = draw(&ramp, corners);
++    let alpha = [(1, 1), (38, 1), (1, 38), (38, 38), (20, 20)].map(|(x, y)| pixel(&layer, x, y)[3]);
++    assert_eq!(alpha, [0, 255, 255, 0, 255]);
++}
++
++#[test]
++fn a_tall_gradient_preserves_its_frame_at_a_reduced_scale() {
++    let size = [100., 5000.];
++    let scale = host::scale(2., size[0], size[1]).unwrap();
++    let device = Affine { a: scale, d: scale, ..Affine::IDENTITY };
++    let corners = clip(size, 0.);
++    let mut layer = PictureLayer::covering(device.bounds(corners.frame)).unwrap();
++    let ramp = Gradient {
++        size,
++        spread: Spread::Axial,
++        start: [0.5, 0.],
++        end: [0.5, 1.],
++        colors: &[RED, BLUE],
++        places: None,
++    };
++    layer.draw_gradient(&ramp, corners, device).unwrap();
++    let [width, height] = layer.image().unwrap().size();
++    assert!((8001..=8192).contains(&height));
++    assert!((height as f64 / scale - size[1]).abs() < 1e-9);
++    assert_eq!(width, (size[0] * scale).ceil() as usize);
++    assert_eq!(pixel(&layer, 50, 0), [0, 0, 255, 255]);
++    assert_eq!(pixel(&layer, 50, height - 1), [255, 0, 0, 255]);
++    for side in [0., 1e6, 1e9, f64::NAN, f64::INFINITY] {
++        assert_eq!(host::scale(2., side, side), None);
++        assert!(PictureLayer::covering(frame(0., 0., side, side)).is_err());
++    }
++}
++
++const PEN: Pen = Pen {
++    width: 6.,
++    miter_limit: 10.,
++    cap: Cap::Butt,
++    join: Join::Miter,
++};
++
++fn circle(center: f64, radius: f64) -> [Element; 6] {
++    let c = center;
++    let (a, b) = (c - radius, c + radius);
++    let tangent = radius * 0.5522847498307936;
++    let (lo, hi) = (c - tangent, c + tangent);
++    [
++        Element::Move([b, c]),
++        Element::Curve([b, hi], [hi, b], [c, b]),
++        Element::Curve([lo, b], [a, hi], [a, c]),
++        Element::Curve([a, lo], [lo, a], [c, a]),
++        Element::Curve([hi, a], [b, lo], [b, c]),
++        Element::Close,
++    ]
++}
++
++#[test]
++fn shapes_fill_by_rule_and_stroke_the_trimmed_path() {
++    let area = frame(0., 0., 60., 60.);
++    let rings = [circle(30., 30.), circle(30., 15.)].concat();
++    let fill = |even_odd| {
++        let mut layer = PictureLayer::covering(area).unwrap();
++        layer.draw_path(&rings, Affine::IDENTITY, RED, even_odd, [0.; 4], &PEN, 0. ..1., &[]).unwrap();
++        layer
++    };
++    let winding = fill(false);
++    assert_eq!(pixel(&winding, 30, 30), [0, 0, 255, 255]);
++    assert_eq!(pixel(&winding, 2, 2)[3], 0);
++    let even_odd = fill(true);
++    assert_eq!(pixel(&even_odd, 30, 30)[3], 0);
++    assert_eq!(pixel(&even_odd, 30, 7), [0, 0, 255, 255]);
++
++    let square = [
++        Element::Move([10., 10.]),
++        Element::Line([50., 10.]),
++        Element::Line([50., 50.]),
++        Element::Line([10., 50.]),
++        Element::Close,
++    ];
++    let stroke = |join, kept| {
++        let mut layer = PictureLayer::covering(area).unwrap();
++        let pen = Pen { join, ..PEN };
++        layer.draw_path(&square, Affine::IDENTITY, [0.; 4], true, BLUE, &pen, kept, &[]).unwrap();
++        layer
++    };
++    let miter = stroke(Join::Miter, 0. ..1.);
++    assert_eq!(pixel(&miter, 30, 10), [255, 0, 0, 255]);
++    assert_eq!(pixel(&miter, 7, 7), [255, 0, 0, 255]);
++    assert_eq!(pixel(&miter, 30, 30)[3], 0);
++    assert_eq!(pixel(&stroke(Join::Round, 0. ..1.), 7, 7)[3], 0);
++    let top = stroke(Join::Round, 0. ..0.25);
++    assert_eq!(pixel(&top, 30, 10)[3], 255);
++    assert_eq!(pixel(&top, 50, 30)[3], 0);
++    let right = stroke(Join::Round, 0.25..0.5);
++    assert_eq!(pixel(&right, 30, 10)[3], 0);
++    assert_eq!(pixel(&right, 50, 30)[3], 255);
++    assert!(stroke(Join::Round, 0.5..0.5).bgra().iter().all(|&v| v == 0));
++}
++
++#[test]
++fn a_gradient_and_a_shape_leave_the_rest_of_the_page_untouched() {
++    let page = clip([40., 20.], 0.);
++    let mut layer = PictureLayer::covering(page.frame).unwrap();
++    let identity = Affine::IDENTITY;
++    layer.fill_round(page, None, identity, WHITE).unwrap();
++    let ramp = Gradient {
++        spread: Spread::Axial,
++        size: [20.; 2],
++        start: [0.5, 0.],
++        end: [0.5, 1.],
++        colors: &[RED, BLACK],
++        places: Some(&[0.5, 0.5]),
++    };
++    layer.draw_gradient(&ramp, clip(ramp.size, 0.), identity).unwrap();
++    assert_eq!(pixel(&layer, 10, 5), [0, 0, 255, 255]);
++    assert_eq!(pixel(&layer, 10, 15), [0, 0, 0, 255]);
++    assert_eq!(pixel(&layer, 30, 5), [255; 4]);
++
++    let left = [
++        Element::Move([0., 0.]),
++        Element::Line([10., 0.]),
++        Element::Line([10., 20.]),
++        Element::Line([0., 20.]),
++        Element::Close,
++    ];
++    layer.fill_round(page, None, identity, WHITE).unwrap();
++    layer.draw_path(&left, identity, BLACK, false, [0.; 4], &PEN, 0. ..1., &[]).unwrap();
++    assert_eq!(pixel(&layer, 5, 10), [0, 0, 0, 255]);
++    assert_eq!(pixel(&layer, 15, 10), [255; 4]);
++}
++
++#[test]
++fn an_offset_moves_the_pictures_without_changing_their_pixels() {
++    let ramp = Gradient {
++        spread: Spread::Axial,
++        size: [50., 20.],
++        start: [0.5, 0.],
++        end: [0.5, 1.],
++        colors: &[RED, WHITE],
++        places: None,
++    };
++    let disk = circle(20., 20.);
++    let draw = |x: f64, scale: f64, path: &[Element]| {
++        let device = Affine {
++            a: scale,
++            d: scale,
++            tx: x * scale,
++            ty: 50. * scale,
++            ..Affine::IDENTITY
++        };
++        let corners = clip(ramp.size, 0.);
++        let mut gradient = PictureLayer::covering(device.bounds(corners.frame)).unwrap();
++        gradient.draw_gradient(&ramp, corners, device).unwrap();
++        let transform = Affine { tx: 10., ty: 30., ..Affine::IDENTITY }.then(device);
++        let mut shape = PictureLayer::covering(transform.bounds(frame(0., 0., 40., 40.))).unwrap();
++        shape.draw_path(path, transform, BLACK, false, [0.; 4], &PEN, 0. ..1., &[]).unwrap();
++        [gradient, shape]
++    };
++    let pictures = draw(100., 1., &disk);
++    assert_eq!(pictures[0].area().columns, 100..150);
++    assert_eq!(pictures[1].area().columns, 110..150);
++    let moved = draw(101., 1., &disk);
++    let scaled = draw(101., 2., &disk);
++    for i in [0, 1] {
++        assert!(pictures[i].bgra().iter().any(|&v| v > 0));
++        assert_eq!(pictures[i].bgra(), moved[i].bgra());
++        assert_eq!(4 * pictures[i].bgra().len(), scaled[i].bgra().len());
++    }
++    let empty = draw(100., 1., &[]);
++    assert_eq!(pictures[0].bgra(), empty[0].bgra());
++    assert!(empty[1].bgra().iter().all(|&v| v == 0));
++}
