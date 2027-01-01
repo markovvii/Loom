@@ -1,0 +1,161 @@
+diff --git a/Devkit/gpui/src/desktop/window/step_tests/surface_tests.rs b/Devkit/gpui/src/desktop/window/step_tests/surface_tests.rs
+index 6eba0fa9d..df8ab81f9 100644
+--- a/Devkit/gpui/src/desktop/window/step_tests/surface_tests.rs
++++ b/Devkit/gpui/src/desktop/window/step_tests/surface_tests.rs
+@@ -378,3 +378,156 @@ fn an_image_opens_from_a_clipped_thumbnail_and_keeps_each_axis() {
+         }
+     }
+ }
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Ground { Plate, Frost, Glass }
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++struct Grown {
++    ground: Ground,
++    menu: bool,
++    property: u8,
++    inset: f32,
++}
++
++const BLURRED: Grown = Grown { ground: Ground::Frost, menu: false, property: 5, inset: 0. };
++const PANEL: [f32; 4] = [20., 14., 80., 56.];
++
++thread_local! {
++    static GROWN: Cell<Grown> = const { Cell::new(BLURRED) };
++    static DECLINED: Cell<u32> = const { Cell::new(0) };
++}
++
++extern "C" fn growing(w: f32, h: f32, _: f32, time: f64) {
++    STAGED.set(STAGED.get() + 1);
++    let Grown { ground, menu, property, inset } = GROWN.get();
++    let reference = REFERENCE.get();
++    let count = if menu { 5 } else { 1 };
++    let timing = |d| Timing::new(Kind::Timing(Preset::Linear), d, 0.);
++    let corners = (0..count).map(|i| (6, 40., 10., i, timing(1.)));
++    let panel = [(property, 0.4, 1., timing(1.)), (2, 0., 1., timing(0.5)), (1, 18., 0., timing(1.)), (0, -12., 0., timing(1.))];
++    let tracks: Vec<_> = corners.chain(panel.map(|(property, from, to, timing)| (property, from, to, count, timing))).collect();
++    let [x, y, width, height] = PANEL;
++    let carried = reference.is_none() && tracks.iter().enumerate().all(|(layer, &(property, from, to, view, timing))| {
++        let line = match view { 3 if menu => (1., 0xffffff80), 4 if menu => (0.5, 0x000000c0), _ => (0., 0) };
++        navigation::test_timing(LoomPageTrack { time, property, first: 1, end: 2, view: view as u64, layer: layer as u64,
++            shape_x: x.into(), shape_y: y.into(), shape_width: width.into(), shape_height: height.into(), stroke_width: line.0, stroke: line.1,
++            width: w.into(), height: h.into(), views: 2, tracks: tracks.len(), ..Default::default() }, from, to, timing)
++    });
++    if reference.is_none() && !carried { DECLINED.set(DECLINED.get() + 1); }
++    let pose = |property| {
++        let &(_, from, to, _, timing) = tracks.iter().find(|track| track.0 == property).unwrap();
++        let t = reference.unwrap_or(time - 10.);
++        if carried { to } else if t >= timing.duration { to } else { from + (to - from) * timing.progress(t) }
++    };
++    loom_quad(0., 0., w, h, 0., 0., 0., 0., 0xdce8f4ff, 0., 0);
++    for row in 0..5 { block(2. + 19. * row as f32, 3. + 17. * row as f32, 40., 13., COLORS[row] | 0xff); }
++    let child = |corner: Option<usize>| if carried {
++        navigation::mark((15 << count) | corner.map_or(0, |i| 1 << i));
++    };
++    let zoom = pose(property);
++    let at = |middle: f32, size: f32, shift: f64| (f64::from(middle) - f64::from(size) * zoom / 2. + shift) as f32;
++    let (width, height, zoom) = (width - inset, height - inset, zoom as f32);
++    let (left, top) = (at(x + PANEL[2] / 2., width, pose(0)), at(y + PANEL[3] / 2., height, pose(1)));
++    let (across, down) = (width * zoom, height * zoom);
++    let radius = if carried { 0. } else { (pose(6) as f32 * zoom).min(across / 2.).min(down / 2.) };
++    let opacity = pose(2) as f32;
++    let picture = |frame| show(&Part::Paper(frame), time);
++    if menu {
++        for i in 0..8 {
++            child(None);
++            picture([left - 6. + across / 8. * i as f32, top - 6., across / 8., 6.]);
++        }
++    }
++    child(Some(0));
++    match ground {
++        Ground::Plate => loom_quad(left, top, across, down, radius, radius, radius, radius, 0xf6f6f600 | (opacity * 255.).round() as u32, 0., 0),
++        Ground::Frost if opacity > 0. => {
++            let look = LoomBackdrop { blur: 3. * zoom, saturation: 1.4, opacity, tint: 0x40506060, ..Default::default() };
++            assert!(loom_backdrop([left, top, across, down], [radius; 4], look, &[]));
++        }
++        Ground::Glass => navigation::test_glass(0., false, 1.),
++        Ground::Frost => {}
++    }
++    if menu {
++        child(Some(1));
++        loom_quad(left, top, across, down, radius, radius, radius, radius, 0xffffff73, 0., 0);
++        child(Some(2));
++        block(left + 10., top + 10., 40., 8., 0x202020ff);
++        show(&Part::Text(0, [left + 10., top + 36., 1.], 1., 0), time);
++        for edge in [3, 4] {
++            child(Some(edge));
++            picture([left, top, across, down]);
++        }
++    }
++}
++
++fn grown(shown: Grown) -> Stand {
++    REFERENCE.set(None);
++    GROWN.set(shown);
++    DECLINED.set(0);
++    stand_for(growing, 2.)
++}
++
++#[test]
++fn a_growing_panel_on_a_plain_plate_is_carried() {
++    let _guard = exclusive();
++    for menu in [false, true] {
++        let mut stand = grown(Grown { ground: Ground::Plate, menu, ..BLURRED });
++        assert!(retained().0 > 0, "menu {menu}");
++        assert_eq!(DECLINED.get(), 0, "menu {menu}");
++        let before = (stand.painted().0, painted_items());
++        for tick in 1..=12 {
++            advance(&mut stand, 10. + f64::from(tick) / 12.);
++            assert_eq!((stand.painted().0, painted_items()), before, "menu {menu} tick {tick}");
++        }
++    }
++}
++
++#[test]
++fn a_growing_panel_on_a_backdrop_is_carried() {
++    let _guard = exclusive();
++    for menu in [false, true] {
++        let mut stand = grown(Grown { menu, ..BLURRED });
++        assert_eq!((DECLINED.get(), retained().0 > 0), (0, true), "menu {menu}: frames staged twice, carried");
++        let before = (stand.painted().0, painted_items());
++        for tick in 1..=12 {
++            advance(&mut stand, 10. + f64::from(tick) / 12.);
++            assert_eq!((stand.painted().0, painted_items()), before, "menu {menu} tick {tick}");
++        }
++    }
++}
++
++#[test]
++fn a_carried_backdrop_grows_rounds_and_fades_like_the_staged_frames() {
++    let _guard = exclusive();
++    for scale in [1., 1.5, 2.] {
++        GROWN.set(BLURRED);
++        let times = [0.07, 0.19, 0.31, 0.43, 0.58, 0.77, 0.91, 1.];
++        let pictures = times.map(|t| {
++            REFERENCE.set(Some(t));
++            stand_for(growing, scale).pixels()
++        });
++        assert!(pictures.windows(2).all(|pair| pair[0] != pair[1]));
++        REFERENCE.set(None);
++        let mut stand = stand_for(growing, scale);
++        let before = (stand.painted().0, painted_items());
++        for (t, expected) in times.into_iter().zip(&pictures) {
++            advance(&mut stand, 10. + t);
++            assert_eq!((stand.painted().0, painted_items()), before, "scale {scale} at {t}");
++            let got = stand.pixels();
++            assert_eq!(got.len(), expected.len());
++            let worst = got.iter().zip(expected).map(|(a, b)| a.abs_diff(*b)).max();
++            assert!(matches!(worst, Some(0..=1)), "scale {scale} at {t}: {worst:?}");
++        }
++    }
++}
++
++#[test]
++fn a_ground_the_window_cannot_pose_stays_with_the_host() {
++    let _guard = exclusive();
++    for shown in [Grown { property: 7, ..BLURRED }, Grown { inset: 12., ..BLURRED }, Grown { ground: Ground::Glass, ..BLURRED }] {
++        let _stand = grown(shown);
++        assert_eq!((retained(), DECLINED.get() > 0), ((0, 0), true), "{shown:?}");
++    }
++}
