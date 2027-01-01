@@ -1,0 +1,44 @@
+name: Check Linux and Windows pasteboard behaviour
+on:
+  push:
+    branches: [codex/qa28-buffers-owner-jan01]
+permissions:
+  contents: read
+env:
+  BASE: bf89e237438fc95d989aaa118b0512fc132ce5c6
+  AFTER_TREE: 2ba77233dc47ba929e3be0ebd1c95b145b2522ae
+jobs:
+  paste:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: System libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libxrender-dev mesa-vulkan-drivers xvfb xauth xclip
+      - name: Exercise all pasteboard tests
+        working-directory: src
+        shell: bash
+        run: bash ../qa/check.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: pasteboard-${{ matrix.os }}
+          path: logs/
+          retention-days: 4

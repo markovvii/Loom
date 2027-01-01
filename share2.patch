@@ -1,0 +1,279 @@
+diff --git a/Devkit/gpui/src/desktop/pasteboard.rs b/Devkit/gpui/src/desktop/pasteboard.rs
+index 8f2a6bd8a..40d95b9dc 100644
+--- a/Devkit/gpui/src/desktop/pasteboard.rs
++++ b/Devkit/gpui/src/desktop/pasteboard.rs
+@@ -157,7 +157,7 @@ pub fn loom_pasteboard_set(kind: char_p::Ref<'_>, has_data: bool, bytes: c_slice
+     let Some(board) = host_board() else {
+         return false;
+     };
+-    let data = has_data.then(|| bytes.as_slice().to_vec());
++    let data = has_data.then(|| bytes.as_slice().into());
+     board.set_data(data, kind.to_str())
+ }
+ 
+@@ -168,7 +168,7 @@ pub fn loom_pasteboard_write(files: c_slice::Ref<'_, u8>, png: c_slice::Ref<'_,
+         return false;
+     };
+     let entries = unpack_files(files.as_slice());
+-    let image = (!png.is_empty()).then(|| png.as_slice().to_vec());
++    let image = (!png.is_empty()).then(|| png.as_slice().into());
+     board.write_files_and_png(entries, image)
+ }
+ 
+diff --git a/Devkit/gpui/src/desktop/pasteboard/board.rs b/Devkit/gpui/src/desktop/pasteboard/board.rs
+index f28683a66..de75058ab 100644
+--- a/Devkit/gpui/src/desktop/pasteboard/board.rs
++++ b/Devkit/gpui/src/desktop/pasteboard/board.rs
+@@ -19,7 +19,7 @@ pub(super) const DATA_LIMIT: usize = 1 << 28;
+ #[derive(Clone, Default)]
+ struct Copied {
+     declared: Vec<String>,
+-    data: HashMap<String, Vec<u8>>,
++    data: HashMap<String, Arc<[u8]>>,
+     files: Vec<FileEntry>,
+ }
+ 
+@@ -51,12 +51,12 @@ impl Copied {
+             Vec::new()
+         };
+         for kind in self.declared.iter().filter(|kind| kind.as_str() != URL) {
+-            out.extend(contents(self.data.get(kind).map(Vec::as_slice), kind));
++            out.extend(contents(self.data.get(kind).cloned(), kind));
+         }
+         out
+     }
+ 
+-    fn set(&mut self, value: Option<Vec<u8>>, kind: &str) {
++    fn set(&mut self, value: Option<Arc<[u8]>>, kind: &str) {
+         if !self.declared.iter().any(|existing| existing == kind) {
+             self.declared.push(kind.to_owned());
+         }
+@@ -283,7 +283,7 @@ impl Board {
+         state.count
+     }
+ 
+-    pub(super) fn set_data(&self, data: Option<Vec<u8>>, kind: &str) -> bool {
++    pub(super) fn set_data(&self, data: Option<Arc<[u8]>>, kind: &str) -> bool {
+         let is_owner = {
+             let mut state = locked(&self.state);
+             if let Owner::App(copied) = &mut state.owner {
+@@ -299,7 +299,7 @@ impl Board {
+         is_owner
+     }
+ 
+-    pub(super) fn write_files_and_png(&self, files: Vec<FileEntry>, png: Option<Vec<u8>>) -> bool {
++    pub(super) fn write_files_and_png(&self, files: Vec<FileEntry>, png: Option<Arc<[u8]>>) -> bool {
+         let mut copied = Copied {
+             declared: if files.is_empty() { Vec::new() } else { vec![FILE_URL.to_owned()] },
+             data: HashMap::new(),
+@@ -426,7 +426,7 @@ impl Board {
+             }
+         }
+         match owner {
+-            Owner::App(copied) => copied.data.get(kind).and_then(|bytes| decode(bytes.clone(), "")),
++            Owner::App(copied) => copied.data.get(kind).and_then(|bytes| decode(bytes.to_vec(), "")),
+             Owner::Other { formats, .. } => {
+                 for format in offered(&formats, kind) {
+                     let value = self.bus.read(format, DATA_LIMIT).and_then(|data| decode(data, format));
+@@ -458,6 +458,7 @@ mod tests {
+         contents: HashMap<String, Vec<u8>>,
+         formats: Vec<String>,
+         reads: Vec<String>,
++        last_limit: usize,
+         offers: Vec<Contents>,
+         releases: usize,
+         refuses: bool,
+@@ -566,6 +567,7 @@ mod tests {
+             let (hook, result) = {
+                 let mut state = locked(&self.state);
+                 state.reads.push(format.to_owned());
++                state.last_limit = limit;
+                 let hook = state.during_read.take();
+                 let result = if state.unavailable.as_deref() == Some(format) {
+                     None
+@@ -631,7 +633,7 @@ mod tests {
+ 
+         fn copy_text(&self, value: &str) -> bool {
+             self.board.declare_types(vec![STRING.to_owned()]);
+-            self.board.set_data(Some(value.as_bytes().to_vec()), STRING)
++            self.board.set_data(Some(value.as_bytes().into()), STRING)
+         }
+ 
+         fn types(&self) -> Vec<String> {
+@@ -985,7 +987,7 @@ mod tests {
+             let board = Arc::clone(&h.board);
+             h.clipboard.set_during_read(move || {
+                 board.declare_types(Vec::new());
+-                assert!(board.set_data(Some(next.as_bytes().to_vec()), URL));
++                assert!(board.set_data(Some(next.as_bytes().into()), URL));
+             });
+             if bytes {
+                 assert_eq!(h.board.read_data(URL), None);
+@@ -1128,7 +1130,7 @@ mod tests {
+         let h = Harness::new();
+         let url = "https://telegram.org/";
+         h.board.declare_types(vec![URL.to_owned()]);
+-        assert!(h.board.set_data(Some(url.as_bytes().to_vec()), URL));
++        assert!(h.board.set_data(Some(url.as_bytes().into()), URL));
+         h.settle();
+         assert_eq!(h.clipboard.text("text/uri-list").as_deref(), Some("https://telegram.org/\r\n"));
+         assert_eq!(h.clipboard.raw("text/x-moz-url"), Some(encode_utf16_le("https://telegram.org/\n")));
+@@ -1156,8 +1158,8 @@ mod tests {
+         let reader = Arc::new(Board::new(Arc::clone(&h.clipboard) as Arc<dyn Clipboard>, || {}));
+         h.clipboard.observe(&reader);
+         h.board.declare_types(vec![FILE_URL.to_owned(), URL.to_owned()]);
+-        assert!(h.board.set_data(Some(file.as_bytes().to_vec()), FILE_URL));
+-        assert!(h.board.set_data(Some(url.as_bytes().to_vec()), URL));
++        assert!(h.board.set_data(Some(file.as_bytes().into()), FILE_URL));
++        assert!(h.board.set_data(Some(url.as_bytes().into()), URL));
+         h.settle();
+         assert_eq!(h.clipboard.text("text/uri-list").as_deref(), Some("file:///tmp/report.pdf\r\nhttps://telegram.org/\r\n"));
+         assert_eq!(h.clipboard.text("x-special/gnome-copied-files").as_deref(), Some("copy\nfile:///tmp/report.pdf"));
+@@ -1174,8 +1176,8 @@ mod tests {
+         let h = Harness::new();
+         let file = "file:///tmp/report.pdf";
+         h.board.declare_types(vec![FILE_URL.to_owned(), URL.to_owned()]);
+-        assert!(h.board.set_data(Some(file.as_bytes().to_vec()), FILE_URL));
+-        assert!(h.board.set_data(Some(file.as_bytes().to_vec()), URL));
++        assert!(h.board.set_data(Some(file.as_bytes().into()), FILE_URL));
++        assert!(h.board.set_data(Some(file.as_bytes().into()), URL));
+         h.settle();
+         assert_eq!(h.clipboard.text("text/uri-list").as_deref(), Some("file:///tmp/report.pdf\r\n"));
+         assert_eq!(h.clipboard.text("x-special/gnome-copied-files").as_deref(), Some("copy\nfile:///tmp/report.pdf"));
+@@ -1185,25 +1187,47 @@ mod tests {
+     fn an_image_is_offered_with_its_file() {
+         let h = Harness::new();
+         let file = FileEntry { path: "/tmp/photo.jpg".to_owned(), is_directory: false };
+-        assert!(h.board.write_files_and_png(vec![file], Some(b"png".to_vec())));
++        assert!(h.board.write_files_and_png(vec![file], Some(b"png".as_slice().into())));
+         h.settle();
+         assert_eq!(h.clipboard.formats(), ["text/uri-list", "x-special/gnome-copied-files", "image/png"]);
+         assert_eq!(h.clipboard.text("image/png").as_deref(), Some("png"));
+         assert!(h.can_read_image());
+-        assert!(h.board.write_files_and_png(Vec::new(), Some(b"png".to_vec())));
++        assert!(h.board.write_files_and_png(Vec::new(), Some(b"png".as_slice().into())));
+         h.settle();
+         assert_eq!(h.clipboard.formats(), ["image/png"]);
+         assert_eq!(h.file_paths(), None);
+         assert!(!h.board.write_files_and_png(Vec::new(), None));
+     }
+ 
++    #[test]
++    fn a_local_read_and_the_system_offer_share_the_image() {
++        let h = Harness::new();
++        assert!(h.board.write_files_and_png(Vec::new(), Some(b"first".as_slice().into())));
++        h.settle();
++        let Owner::App(snapshot) = locked(&h.board.state).owner.clone() else { panic!() };
++        let offered = locked(&h.clipboard.state).offers.last().unwrap()[0].1.clone();
++        assert!(std::ptr::eq(&snapshot.data[PNG][..], &offered[..]));
++
++        assert!(h.board.set_data(Some(b"second".as_slice().into()), PNG));
++        h.settle();
++        assert_eq!(h.board.read_data(PNG).as_deref(), Some(b"second".as_slice()));
++        assert_eq!(h.clipboard.text("image/png").as_deref(), Some("second"));
++
++        h.clipboard.copy_elsewhere(vec![("image/png", b"theirs".to_vec())]);
++        assert_eq!(h.board.read_data(PNG).as_deref(), Some(b"theirs".as_slice()));
++        assert_eq!(locked(&h.clipboard.state).last_limit, 1 << 28);
++        drop(snapshot);
++        drop(h);
++        assert_eq!(&offered[..], b"first");
++    }
++
+     #[test]
+     fn a_copy_that_fails_keeps_the_previous_contents() {
+         let h = Harness::new();
+         assert!(h.copy_text("text"));
+         h.settle();
+         let before = h.board.change_count();
+-        let prepared = Some(b"png".to_vec());
++        let prepared = Some(b"png".as_slice().into());
+         assert!(!h.board.write_files_and_png(Vec::new(), None));
+         h.settle();
+         assert_eq!(h.board.change_count(), before);
+@@ -1251,7 +1275,7 @@ mod tests {
+                 assert_eq!(h.board.read_data(kind), Some(bytes.clone()), "{format}");
+             }
+             h.board.declare_types(vec![kind.to_owned()]);
+-            assert!(h.board.set_data(Some(bytes.clone()), kind));
++            assert!(h.board.set_data(Some(bytes.as_slice().into()), kind));
+             h.settle();
+             assert_eq!(h.clipboard.formats(), formats);
+             for &format in formats {
+@@ -1276,7 +1300,7 @@ mod tests {
+     fn declared_concealment_marks_the_first_offer_and_ends_with_the_copy() {
+         let h = Harness::new();
+         h.board.declare_types(vec![STRING.to_owned(), CONCEALED.to_owned()]);
+-        assert!(h.board.set_data(Some(b"private".to_vec()), STRING));
++        assert!(h.board.set_data(Some(b"private".as_slice().into()), STRING));
+         h.settle();
+         assert_eq!(h.clipboard.text("text/plain").as_deref(), Some("private"));
+         assert_eq!(h.clipboard.text("x-kde-passwordManagerHint").as_deref(), Some("secret"));
+@@ -1290,8 +1314,8 @@ mod tests {
+     fn a_password_is_marked_without_being_repeated_in_the_mark() {
+         let h = Harness::new();
+         h.board.declare_types(vec![STRING.to_owned(), CONCEALED.to_owned()]);
+-        assert!(h.board.set_data(Some(b"hunter2".to_vec()), STRING));
+-        assert!(h.board.set_data(Some(b"hunter2".to_vec()), CONCEALED));
++        assert!(h.board.set_data(Some(b"hunter2".as_slice().into()), STRING));
++        assert!(h.board.set_data(Some(b"hunter2".as_slice().into()), CONCEALED));
+         h.settle();
+         assert_eq!(h.clipboard.offers_count(), 1);
+         assert_eq!(h.clipboard.text("x-kde-passwordManagerHint").as_deref(), Some("secret"));
+@@ -1303,7 +1327,7 @@ mod tests {
+         let h = Harness::new();
+         let kind = "Telegram Rich/Text;1";
+         h.board.declare_types(Vec::new());
+-        assert!(h.board.set_data(Some(vec![0, 1, 2]), kind));
++        assert!(h.board.set_data(Some([0, 1, 2].into()), kind));
+         h.settle();
+         h.clipboard.copy_elsewhere_map(h.clipboard.contents_snapshot());
+         assert_eq!(h.types(), [kind]);
+@@ -1330,7 +1354,7 @@ mod tests {
+         let before = h.board.change_count();
+         h.clipboard.copy_elsewhere(vec![("text/plain", b"theirs".to_vec())]);
+         assert!(h.board.change_count() > before);
+-        assert!(!h.board.set_data(Some(b"late".to_vec()), STRING));
++        assert!(!h.board.set_data(Some(b"late".as_slice().into()), STRING));
+         assert_eq!(h.board.add_types(vec![HTML.to_owned()]), 0);
+         assert_eq!(h.board.read_string(STRING).as_deref(), Some("theirs"));
+         h.settle();
+diff --git a/Devkit/gpui/src/desktop/pasteboard/format.rs b/Devkit/gpui/src/desktop/pasteboard/format.rs
+index 00612559a..45e66225c 100644
+--- a/Devkit/gpui/src/desktop/pasteboard/format.rs
++++ b/Devkit/gpui/src/desktop/pasteboard/format.rs
+@@ -230,11 +230,12 @@ pub(super) fn link_formats<'a>(formats: &'a [String]) -> Vec<&'a str> {
+     LINK_FORMATS.iter().filter_map(find).collect()
+ }
+ 
+-pub(super) fn contents(data: Option<&[u8]>, kind: &str) -> Contents {
+-    let Some(data) = (if canonical(kind) == CONCEALED { Some(&b"secret"[..]) } else { data }) else {
+-        return Vec::new();
++pub(super) fn contents(data: Option<Arc<[u8]>>, kind: &str) -> Contents {
++    let shared = match data {
++        _ if canonical(kind) == CONCEALED => Arc::from(&b"secret"[..]),
++        Some(bytes) => bytes,
++        None => return Vec::new(),
+     };
+-    let shared: Arc<[u8]> = Arc::from(data);
+     match entry_of(kind) {
+         Some(entry) => entry.written.iter().map(|&name| (name.into(), Arc::clone(&shared))).collect(),
+         None => vec![(private_format(kind), shared)],
+@@ -368,7 +369,7 @@ mod tests {
+             out.push_str("links ");
+             link_formats(&formats).iter().for_each(|format| write_hex(&mut out, format.as_bytes()));
+             out.push_str("contents ");
+-            for (format, bytes) in contents(Some(data), kind) {
++            for (format, bytes) in contents(Some(data.into()), kind) {
+                 write_hex(&mut out, format.as_bytes());
+                 write_hex(&mut out, &bytes);
+             }
+@@ -458,7 +459,7 @@ mod tests {
+                     _ => format!("%{b:02X}"),
+                 })
+                 .collect::<String>();
+-            let formats = contents(Some(b"payload"), name);
++            let formats = contents(Some(b"payload".as_slice().into()), name);
+             assert_eq!(formats.len(), 1);
+             assert_eq!(formats[0].0, format!("application/x-telegram-pasteboard.{expected}"));
+             assert_eq!(pasteboard_type(&formats[0].0).as_deref(), Some(name));
