@@ -1,0 +1,86 @@
+name: Linux Release pasteboard libraries
+on:
+  push:
+    branches: [codex/qa28-board-perf-jan01-base]
+permissions:
+  contents: read
+env:
+  BASE: bf89e237438fc95d989aaa118b0512fc132ce5c6
+  CLIENT: 79be8e5f7fcd25ab4848728e7933e6e7d0e8bf30
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  LOOM_PORTABLE: '1'
+  LOOM_HOST_CAPTURE: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: loom
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          test "$(git -C loom rev-parse HEAD)" = "$BASE"
+          sudo apt-get -q update
+          sudo apt-get -qy install libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+      - name: Release libloom_gpui
+        run: |
+          mkdir -p package/before
+          cd loom/Devkit/gpui
+          cargo rustc --release --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server 2>&1 |tail -35
+          cd ../../..
+          cp loom/Devkit/gpui/target/release/libloom_gpui.so package/before/
+          git -C loom rev-parse HEAD > package/before/revision
+          git -C loom write-tree > package/before/tree
+          sha256sum package/before/*.so
+          rustc -Vv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host
+          path: package/
+          retention-days: 2
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.CLIENT }}
+          path: app
+          persist-credentials: false
+          sparse-checkout: |
+            core-xprojects
+            rust
+            packages/TelegramRust
+            packages/PlatformServices
+            packages/BoundedInflate
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: app/packages/Loom
+          persist-credentials: false
+      - name: Real Linux platform package and app library
+        run: |
+          test "$(git -C app rev-parse HEAD)" = "$CLIENT"
+          test "$(git -C app/packages/Loom rev-parse HEAD)" = "$BASE"
+          sudo apt-get -q update
+          sudo apt-get -qy install libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
+          cd app/rust/app
+          cargo fetch --locked --target x86_64-unknown-linux-gnu 2>&1 |tail -16
+          bash build.sh
+          ls -lh build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: app/rust/app/build/libloom_bridge.a
+          retention-days: 2
+          if-no-files-found: error
