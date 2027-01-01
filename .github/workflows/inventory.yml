@@ -1,0 +1,31 @@
+name: Compare bridge inventories on Linux and verify exactly the 3 expected PNGs
+on:
+  push:
+    branches: [codex/qa28-canvas-bridges-jan01]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/Loom
+          ref: 0126912f955fb9f4a4bd8943b81bdaf265188223
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check both trees
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 0476a628c8e4a3d2e6ecdf89d02034a8435f1065
+          test "$(git rev-parse HEAD^{tree})" = 8b6bae67e870f52f4c19bc252785563b52ac0532
+          git diff --check HEAD^ HEAD
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' rust/render/proof/pixels/swift-{1,1.5,2}.png | LC_ALL=C sort)"
+          test -z "$(git diff HEAD^ HEAD -- '*.swift')"
+          git diff --stat HEAD^ HEAD
+          sha256sum rust/render/proof/pixels/swift-*.png
+          python3 -B tools/lint-bridges --ci | tee "$RUNNER_TEMP/after"
+          git switch --detach HEAD^
+          python3 -B tools/lint-bridges --ci | tee "$RUNNER_TEMP/before"
+          cmp "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
