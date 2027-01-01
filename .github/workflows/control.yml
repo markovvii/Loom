@@ -1,0 +1,74 @@
+name: Compare GPUI failures before and after the three reference rows
+on:
+  push:
+    branches: [codex/qa28-swift-canvas-control-jan01]
+permissions:
+  contents: read
+env:
+  REVISION: 0126912f955fb9f4a4bd8943b81bdaf265188223
+  REF: 0476a628c8e4a3d2e6ecdf89d02034a8435f1065
+  TREE: 711084f54bb88bd411245c136624eb2d56e03438
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_TERM_COLOR: never
+  TEST: swift_canvas_and_rust_batch_draw_the_same
+defaults:
+  run:
+    shell: bash
+jobs:
+  canvas:
+    if: github.repository == 'markovvii/Loom'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: markovvii/Loom
+          ref: ${{ env.REVISION }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: qa
+          persist-credentials: false
+      - name: Identify the clean tree and the graphics driver
+        run: |
+          set -euxo pipefail
+          cd source
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test "$(git rev-parse HEAD^)" = "$REF"
+          test "$(git rev-parse HEAD^{tree})" = 8b6bae67e870f52f4c19bc252785563b52ac0532
+          test "$(git diff --name-only "$REF" "$REVISION"|LC_ALL=C sort)" = "$(printf '%s\n' rust/render/proof/pixels/swift-*.png|LC_ALL=C sort)"
+          git switch --detach "$REF"
+          test "$(git rev-parse HEAD)" = "$REF"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test -z "$(git status --porcelain)"
+          cat /etc/os-release
+          uname -rm
+          rustup default stable
+          rustc --version
+          cargo --version
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev fonts-dejavu-core xvfb xauth mesa-vulkan-drivers libvulkan1 vulkan-tools inotify-tools python3-pil libpng-dev
+          mkdir -m700 "$RUNNER_TEMP/desktop"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          printf 'XDG_RUNTIME_DIR=%s\nVK_ICD_FILENAMES=%s\n' "$XDG_RUNTIME_DIR" "$VK_ICD_FILENAMES" >> "$GITHUB_ENV"
+          dpkg-query -W mesa-vulkan-drivers libvulkan1
+          vulkaninfo --summary | tee "$RUNNER_TEMP/adapter"
+          grep -i llvmpipe "$RUNNER_TEMP/adapter"
+          echo WGPU_BACKEND=vulkan >> "$GITHUB_ENV"
+          sha256sum rust/render/proof/pixels/swift-*.png
+      - name: Check the same 16 tests on their original parent and only the three reference changes
+        working-directory: source
+        run: bash ../qa/control.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: comparative-failure-logs
+          path: compared/
+          retention-days: 7
+
