@@ -1,0 +1,104 @@
+name: Refresh only the scaled, tints and layers references on Vulkan
+on:
+  push:
+    branches: [codex/qa28-swift-canvas-refresh-jan01]
+permissions:
+  contents: read
+env:
+  REF: 0476a628c8e4a3d2e6ecdf89d02034a8435f1065
+  TREE: 711084f54bb88bd411245c136624eb2d56e03438
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_TERM_COLOR: never
+  TEST: swift_canvas_and_rust_batch_draw_the_same
+defaults:
+  run:
+    shell: bash
+jobs:
+  canvas:
+    if: github.repository == 'markovvii/Loom'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: qa
+          persist-credentials: false
+      - name: Identify the clean tree and the graphics driver
+        run: |
+          set -euxo pipefail
+          cd source
+          test "$(git rev-parse HEAD)" = "$REF"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test -z "$(git status --porcelain)"
+          cat /etc/os-release
+          uname -rm
+          rustup default stable
+          rustc --version
+          cargo --version
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev fonts-dejavu-core xvfb xauth mesa-vulkan-drivers libvulkan1 vulkan-tools inotify-tools python3-pil libpng-dev
+          mkdir -m700 "$RUNNER_TEMP/desktop"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          printf 'XDG_RUNTIME_DIR=%s\nVK_ICD_FILENAMES=%s\n' "$XDG_RUNTIME_DIR" "$VK_ICD_FILENAMES" >> "$GITHUB_ENV"
+          dpkg-query -W mesa-vulkan-drivers libvulkan1
+          vulkaninfo --summary | tee "$RUNNER_TEMP/adapter"
+          grep -i llvmpipe "$RUNNER_TEMP/adapter"
+          echo WGPU_BACKEND=vulkan >> "$GITHUB_ENV"
+          sha256sum rust/render/proof/pixels/swift-*.png
+      - name: Compare native, readback and exposed pixels on the original files
+        working-directory: source
+        run: bash ../qa/canvas.sh capture
+      - name: Copy three complete strips and verify all decoded bytes
+        working-directory: source
+        run: bash ../qa/canvas.sh refresh
+      - name: Check all 51 captures again with the original threshold
+        working-directory: source
+        run: bash ../qa/canvas.sh verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: swift-pixels
+          path: bundle/rust/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check card coverage and all GPUI library tests including the existing mix differences
+        working-directory: source
+        run: bash ../qa/canvas.sh tests
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: proof
+          path: proof/
+          retention-days: 6
+  render:
+    if: github.repository == 'markovvii/Loom'
+    timeout-minutes: 40
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Run existing render and pixel suites
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          rustup default stable
+          rustc --version
+          status=0
+          cargo test --locked --offline --manifest-path rust/Cargo.toml --no-fail-fast -p loom-pixels -p loom-render > "$RUNNER_TEMP/units.txt" 2>&1 || status=$?
+          grep -E '^test result:|^error|^failures:|\.\.\. FAILED' "$RUNNER_TEMP/units.txt" || true
+          tail -10 "$RUNNER_TEMP/units.txt"
+          git diff --exit-code --stat
+          exit "$status"
+
