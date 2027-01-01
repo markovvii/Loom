@@ -1,0 +1,106 @@
+name: Loom layer and mask checks (joint)
+on:
+  push:
+    branches: [codex/qa28-shape-jan01-portableclock3]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  BASE: '7a5952c50ad8e5d41c527fa30c05b5b5c849ab55'
+  TREE: '5f9a92f0e239b5756c0f049184a2b2482db19d25'
+  AFTER: 'f8fca2e42f382eccb28eee053b1729933d1c025c'
+  SOURCE_SHA: 'd47a58c5b80bf6c73882feaf31409a398ae3b991'
+  PATCH_SHA: 'ea0360c402ce3df8e17a810bc21a02f7ec52726eb4c99f1c279d806de9a65304'
+  MODE: 'joint'
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_TERM_COLOR: never
+  PYTHONUTF8: '1'
+  GIT_CONFIG_COUNT: '2'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  GIT_CONFIG_KEY_1: core.longpaths
+  GIT_CONFIG_VALUE_1: 'true'
+jobs:
+  swift:
+    if: github.repository == 'markovvii/Loom'
+    name: Swift ${{ matrix.package }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 105
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        package: [portable]
+    env:
+      SUITE: ${{ matrix.package }}
+      LOOM_PORTABLE: '1'
+      LOOM_HOST_CAPTURE: '1'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '3'
+      SWIFT_DETERMINISTIC_HASHING: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: Loom
+          repository: markovvii/Loom
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - name: Check preinstalled X server for portable tests
+        run: |
+          mkdir -p evidence
+          command -v xvfb-run xauth Xvfb clang | tee evidence/tools
+          xvfb-run -a -s '-screen 0 1600x1000x24' true
+      - name: Import official Swift keys
+        if: runner.os == 'Linux'
+        run: curl --fail --retry 3 --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
+        if: runner.os == 'Linux'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Verify the approved twelve-file public diff, retained only on this runner
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REPOSITORY" = markovvii/Loom
+          test "$RUNNER_OS" = Linux
+          lscpu > evidence/cpu
+          python3 -Bu checks/approved.py | tee evidence/selected
+      - name: Run the combined source on Linux portable including the three keyframe suites
+        id: joint
+        run: bash checks/joint.sh joint
+      - name: Build the Release baseline on the same machine
+        if: "!cancelled() && steps.source.outcome == 'success'"
+        id: before
+        run: bash checks/joint.sh before
+      - name: Build the Release candidate on the same machine
+        if: "!cancelled() && steps.source.outcome == 'success'"
+        id: after
+        run: bash checks/joint.sh after
+      - name: Alternate timing runs with the original and candidate binaries
+        if: "!cancelled() && steps.before.outcome == 'success' && steps.after.outcome == 'success'"
+        working-directory: Loom
+        run: xvfb-run -a -s '-screen 0 1600x1000x24' python3 -Bu ../checks/pairtime.py | tee ../evidence/timing-summary
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: shape-release-portable
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 5
