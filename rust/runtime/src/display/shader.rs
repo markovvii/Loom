@@ -491,7 +491,7 @@ fn parse_texture(values: Values<'_>, item: Value) -> Result<Option<ShaderTexture
     };
     let fields = Fields { values, record: item };
     let wrap = match fields.find("wrap")? {
-        None => TextureWrap::Clamp,
+        None | Some(Value::Null) => TextureWrap::Clamp,
         Some(Value::String(id)) => match values.string(id)? {
             "clamp" => TextureWrap::Clamp,
             "repeat" => TextureWrap::Repeat,
@@ -502,7 +502,7 @@ fn parse_texture(values: Values<'_>, item: Value) -> Result<Option<ShaderTexture
         _ => return Ok(None),
     };
     let filter = match fields.find("filter")? {
-        None => TextureFilter::Linear,
+        None | Some(Value::Null) => TextureFilter::Linear,
         Some(Value::String(id)) => match values.string(id)? {
             "linear" => TextureFilter::Linear,
             "nearest" => TextureFilter::Nearest,
@@ -1694,6 +1694,7 @@ mod tests {
         let sheet = [gift[0], ("grid", Input::List(&[Input::Int(256), Input::Double(2.)]))];
         assert_eq!(read(&sheet, true).0.unwrap().grid.unwrap().map(NonZeroU16::get), [256, 2]);
         assert_eq!(read(&sheet, false), (None, false));
+        assert_eq!(read(&[sheet[0], sheet[1], ("wrap", Input::Null), ("filter", Input::Null)], true), read(&sheet, true));
         for grid in [
             Input::Int(3),
             Input::List(&[Input::Int(2)]),

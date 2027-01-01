@@ -184,6 +184,13 @@ fn the_host_gets_the_cells_only_when_it_places_glyphs() {
         textures: [["asset": "pair", "grid": [2, 1]]])"#);
     assert_eq!(image.last(), Some(&2));
     assert_eq!(list[192..208], [0.5_f32, 0., 0.5, 1.].map(f32::to_le_bytes).as_flattened()[..]);
+    let (_, custom) = picture(r#"shader tiles """
+        LOOM_INSTANCE(tiles) { return inputs.sample0(instance.cellUV); }
+        """
+        state opt = null
+        MetalView("tiles", instances: [["x": 4, "y": 4, "width": 8, "height": 8, "cell": 1]],
+            textures: [["asset": "pair", "grid": [2, 1], "wrap": opt, "filter": opt]])"#);
+    assert_eq!(custom[192..208], list[192..208]);
 
     let (glyphs, _) = picture(r#"MetalView("atlas", instances: [["x": 4, "y": 4, "glyph": "A"]],
         textures: [["glyphs": "AB", "size": 6]])"#);
