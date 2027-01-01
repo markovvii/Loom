@@ -2,6 +2,7 @@ use loom_compiler::{Options, Trust, libraries::Libraries};
 fn main() {
     let source = r#"
 state rows = range(40)
+state pieces = range(2)
 state selected = -1
 on select(id) { selected = id }
 ScrollView {
@@ -11,7 +12,10 @@ ScrollView {
                 if row < 40 {
                     ZStack {
                         Rect().fill(row == selected ? "red" : "accent")
-                        @CHILD@
+                        for piece in pieces key piece {
+                            if piece == 0 { @CHILD@ }
+                            else { Rect().fill(.blue).frame(width: 5, height: 5) }
+                        }
                         if row == selected { Rect().fill(.blue).frame(width: 26, height: 7) }
                     }.frame(width: 258, height: 42)
                 }
