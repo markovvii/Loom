@@ -1,0 +1,35 @@
+name: Profile the grid scene on the current runtime
+on:
+  push:
+    branches: [codex/qa28-grid-visits-jan01]
+permissions:
+  contents: read
+env:
+  BASE: e88d44af1fbaa800b3dca01e98e63f4dcee7681f
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Measure before instrumentation, then count visits separately
+        run: bash qa/probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grid-visits
+          path: |
+            logs/*.txt
+            logs/*.json
+            logs/*.gz
+            logs/*.zst
+          retention-days: 4
