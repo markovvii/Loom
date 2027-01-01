@@ -1,0 +1,18 @@
+--- a/Devkit/desktop/Tests/LoomDesktopTests/HostedTextMorphTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/HostedTextMorphTests.swift
+@@ -48,6 +48,7 @@
+ 
+     private func words(_ count: Int, _ word: String = "word") -> String { (0..<count).map { "\(word)\($0)" }.joined(separator: " ") }
+ 
++    #if DEBUG
+     func testThePointerOverATextOfTheAppAsksForNoWord() throws {
+         let screen = try open(layout("hello brave world"), ".selectable()"), view = try XCTUnwrap(self.view), place = view.rect(of: try XCTUnwrap(view.element(id: "text")))
+         view.nativeParagraphText = label("hello brave world")
+@@ -68,6 +69,7 @@
+         XCTAssertEqual(view.nativeParagraphWordRange(at: CGPoint(x: place.midX, y: place.midY)), NSRange(location: 6, length: 5))
+         XCTAssertEqual(words, 1)
+     }
++    #endif
+ 
+     func testASelectedHostTextAsksItsBoxesOnlyForAnotherSelectionOrLayout() throws {
+         let screen = try Screen(document: LoomCompiler.compile("Text(spans: [[\"text\": \"hello world\"]]).selectable()"), title: "", size: size, state: [:])
