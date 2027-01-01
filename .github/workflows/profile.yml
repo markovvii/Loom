@@ -1,0 +1,39 @@
+name: Profile media grid scrolls with the same and changed rows
+on:
+  push:
+    branches: [codex/qa28-grid-profile-jan01]
+permissions:
+  contents: read
+env:
+  BASE: 8fa60eb2ba0dd445d4c23760fc59be017bc3656c
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Get Linux profilers
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends heaptrack valgrind time
+      - name: Count allocations and instructions per scroll step
+        run: bash qa/probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grid-profiles
+          path: |
+            logs/*.txt
+            logs/*.json
+            logs/*.gz
+            logs/*.zst
+          retention-days: 4
