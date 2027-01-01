@@ -1,0 +1,39 @@
+diff --git a/rust/runtime/src/display/scene/keep.rs b/rust/runtime/src/display/scene/keep.rs
+index 95e4fb581..9bfb23578 100644
+--- a/rust/runtime/src/display/scene/keep.rs
++++ b/rust/runtime/src/display/scene/keep.rs
+@@ -520,6 +520,11 @@ fn turn_blocks_move(page: &PageLayout, command: &Command) -> bool {
+     distorted_step || distorted_pose || page.movers.moves_now(element)
+ }
+ 
++pub(super) fn same_group_clip([first, last]: [f64; 2], [top, bottom]: [f64; 2], old: [f64; 2]) -> bool {
++    top == old[0] && last <= bottom && last <= old[1]
++        || bottom == old[1] && first >= top && first >= old[0]
++}
++
+ pub(super) fn keep_scene_subtree(
+     page: &mut PageLayout,
+     e: u32,
+@@ -539,7 +544,21 @@ pub(super) fn keep_scene_subtree(
+     let fits = |axis: usize| place[axis] != Place::Across && place[axis] == seen.place[axis];
+     let fits_x = fits(0) || view[0] == seen.view[0] && view[2] == seen.view[2];
+     let fits_y = fits(1) || view[1] == seen.view[1] && view[3] == seen.view[3];
+-    if !fits_x || !fits_y { return None; }
++    if !fits_x { return None; }
++    if !fits_y {
++        if place[1] != Place::Across || seen.place[1] != Place::Across
++            || scope.pass.viewport.is_none() || seen.rows == 0 || seen.cmd_first == seen.cmd_end
++            || seen.turn_first != seen.turn_end
++        {
++            return None;
++        }
++        let node = page.layout.tree.n(e);
++        if node.kind != Kind::Group || node.has(bit::ROAMS) { return None; }
++        let [_, first, _, last] = page.reaches[e as usize].drawn;
++        if !same_group_clip([f64::from(first), f64::from(last)], [view[1], view[3]], [seen.view[1], seen.view[3]]) {
++            return None;
++        }
++    }
+     if seen.empty() {
+         if seen.rows == 0 { return None; }
+         let index = into.seen.len() as u32;

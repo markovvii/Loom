@@ -1,0 +1,31 @@
+name: Compare grid edge reuse with an isolated group at each tile
+on:
+  push:
+    branches: [codex/qa28-grid-fixture-jan01]
+permissions:
+  contents: read
+env:
+  BASE: 0476a628c8e4a3d2e6ecdf89d02034a8435f1065
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Check both draws of the tile
+        run: bash qa/probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grid-fixture
+          path: logs/
+          retention-days: 4
