@@ -1,0 +1,39 @@
+name: Time the Mac shader label and draw list in Release
+on:
+  push:
+    branches: [codex/qa28-shader-frames-time-jan01]
+permissions:
+  contents: read
+env:
+  REF: 22e0031de55e26be2236717cab9b935a5fc045e5
+  TREE: efb4a1ea8fef22b50c884304e6ac9b2c85ad2c1f
+  AFTER: d522c0e29bd0cd65e01a3be820026bf631d88ae5
+  DIGEST: 91bf5316850d6897cd44c0e9fad545c4ad2ffee843e38a0b09c95253d0727c11
+defaults:
+  run:
+    shell: bash
+jobs:
+  compare:
+    if: github.repository == 'markovvii/Loom'
+    timeout-minutes: 55
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: qa
+          persist-credentials: false
+      - name: Prepare the same drawings on both releases
+        working-directory: source
+        run: bash ../qa/compare.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: shader-frames-time-jan01
+          path: logs/
+          retention-days: 7
