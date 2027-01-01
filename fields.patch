@@ -1,0 +1,16 @@
+--- a/Tests/LoomTests/HostedMotionPlanTests.swift
++++ b/Tests/LoomTests/HostedMotionPlanTests.swift
+@@ -35,3 +35,12 @@
+         }
+-        func fields(_ list: [(String, [UInt8])]) -> [UInt8] { [7] + count(list.count) + list.flatMap { count($0.0.utf8.count) + Array($0.0.utf8) + $0.1 } }
++        func fields(_ list: [(String, [UInt8])]) -> [UInt8] {
++            var bytes: [UInt8] = [7]
++            bytes += count(list.count)
++            for (name, value) in list {
++                bytes += count(name.utf8.count)
++                bytes += name.utf8
++                bytes += value
++            }
++            return bytes
++        }
+         func packed(_ value: Value) -> [UInt8] { Array(LoomRustPacket(value).bytes.dropFirst(4)) }
