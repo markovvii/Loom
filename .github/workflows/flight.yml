@@ -1,0 +1,50 @@
+name: Hold an in-flight Linux paste through an ownership change
+on:
+  push:
+    branches: [codex/qa28-board-perf-jan01-flight]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: bf89e237438fc95d989aaa118b0512fc132ce5c6
+  CLIENT: 79be8e5f7fcd25ab4848728e7933e6e7d0e8bf30
+  MODIFIED_TREE: 4349d220b3e6f7a9a319ef892f4d6256fe920280
+  LOOM_PORTABLE: '1'
+  LOOM_HOST_CAPTURE: '1'
+  SWIFT_DETERMINISTIC_HASHING: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: host
+          path: packages/before
+          github-token: ${{ github.token }}
+          run-id: 53169133313
+      - uses: actions/download-artifact@v4
+        with:
+          name: host
+          path: packages/after
+          github-token: ${{ github.token }}
+          run-id: 53169222796
+      - name: Linux transfer dependencies
+        run: |
+          bash check/libraries.sh
+          ls -lR libs
+          sudo apt-get -q update
+          sudo apt-get -qy --no-install-recommends install dbus dbus-x11 libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 python3-xlib xauth xvfb xclip sway wl-clipboard wayland-utils
+          swiftc -frontend -parse check/LinuxBoardMeasurements.swift
+      - name: In-flight X11 selection
+        run: timeout 70 bash check/flight-display.sh x11
+      - name: In-flight Wayland selection
+        if: always()
+        run: timeout 70 dbus-run-session -- bash check/flight-display.sh wayland
