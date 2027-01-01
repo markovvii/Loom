@@ -1,0 +1,129 @@
+diff --git a/rust/runtime/src/display/scene/keep.rs b/rust/runtime/src/display/scene/keep.rs
+index 95e4fb581..f7bdfd52d 100644
+--- a/rust/runtime/src/display/scene/keep.rs
++++ b/rust/runtime/src/display/scene/keep.rs
+@@ -13,8 +13,10 @@ use crate::model::{Frame, TableRange};
+ pub(super) enum Place {
+     Inside,
+     Away,
+-    Across,
+     Clipped,
++    AtStart,
++    AtEnd,
++    Across,
+ }
+ 
+ impl Place {
+@@ -23,10 +25,23 @@ impl Place {
+             Self::Inside
+         } else if to < start - 2.0 * CULL_MARGIN || from > end + 2.0 * CULL_MARGIN {
+             Self::Away
++        } else if first < start && last <= end {
++            Self::AtStart
++        } else if first >= start && last > end {
++            Self::AtEnd
+         } else {
+             Self::Across
+         }
+     }
++
++    pub(super) fn fits(self, previous: Self, start: bool, end: bool, row: bool) -> bool {
++        start && end || self == previous && match self {
++            Self::Inside | Self::Away | Self::Clipped => true,
++            Self::AtStart => row && start,
++            Self::AtEnd => row && end,
++            Self::Across => false,
++        }
++    }
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -66,6 +81,17 @@ pub(super) struct SceneSeen {
+ }
+ 
+ impl SceneSeen {
++    fn fits(&self, scope: &Scope<'_>, place: [Place; 2], view: [f64; 4]) -> bool {
++        let row = scope.pass.viewport.is_some() && self.rows > 0
++            && self.cmd_first < self.cmd_end && self.turn_first == self.turn_end;
++        let fits = |i: usize| {
++            let start = view[i] == self.view[i];
++            let end = view[i + 2] == self.view[i + 2];
++            place[i].fits(self.place[i], start, end, row)
++        };
++        fits(0) && fits(1)
++    }
++
+     fn empty(&self) -> bool {
+         self.cmd_first == self.cmd_end && self.glass_first == self.glass_end && self.loop_first == self.loop_end
+             && self.turn_first == self.turn_end && self.swap_first == self.swap_end
+@@ -536,10 +562,9 @@ pub(super) fn keep_scene_subtree(
+     }
+     let dx = content[0] - seen.content[0];
+     let dy = content[1] - seen.content[1];
+-    let fits = |axis: usize| place[axis] != Place::Across && place[axis] == seen.place[axis];
+-    let fits_x = fits(0) || view[0] == seen.view[0] && view[2] == seen.view[2];
+-    let fits_y = fits(1) || view[1] == seen.view[1] && view[3] == seen.view[3];
+-    if !fits_x || !fits_y { return None; }
++    if (place != [Place::Inside; 2] || seen.place != place) && !seen.fits(scope, place, view) {
++        return None;
++    }
+     if seen.empty() {
+         if seen.rows == 0 { return None; }
+         let index = into.seen.len() as u32;
+diff --git a/rust/runtime/src/display/scene/keep_tests.rs b/rust/runtime/src/display/scene/keep_tests.rs
+index 5e645aadc..9b89aca5a 100644
+--- a/rust/runtime/src/display/scene/keep_tests.rs
++++ b/rust/runtime/src/display/scene/keep_tests.rs
+@@ -370,6 +370,52 @@ fn a_switch_at_rest_is_kept_and_still_answers_a_press_and_a_new_value() {
+     }
+ }
+ 
++#[test]
++fn a_tile_at_one_edge_only_depends_on_that_edge() {
++    use super::keep::Place;
++
++    let fits = |from: [f64; 2], to: [f64; 2]| {
++        let place = |view| Place::of([[97.98, 160.02]; 2], view);
++        place(to).fits(place(from), from[0] == to[0], from[1] == to[1], true)
++    };
++    assert!(!Place::AtStart.fits(Place::AtStart, true, false, false));
++    assert!(!Place::AtEnd.fits(Place::AtEnd, false, true, false));
++    assert!(fits([98., 802.], [98., 738.]));
++    assert!(fits([98., 738.], [98., 802.]));
++    assert!(fits([0., 160.], [96., 160.]));
++    assert!(fits([98., 802.], [98., 160.02]));
++    assert!(!fits([98., 802.], [98_f64.next_up(), 802.]));
++    assert!(!fits([96., 160.], [96., 160_f64.next_down()]));
++    assert!(!fits([98., 802.], [98., 160.02_f64.next_down()]));
++    assert!(!fits([98., 160.], [98., 159.]));
++    assert!(!fits([98., 160.], [99., 160.]));
++}
++
++#[test]
++fn the_edges_of_a_grid_match_a_fresh_draw_as_rows_enter_and_leave() {
++    let bytes = hex_bytes(include_str!("../../../tests/fixtures/moving-rows.txt"));
++    for density in [1.0, 1.25, 1.5, 2.0] {
++        let (mut kept, mut fresh) = (Shown::open(&bytes, false), Shown::open(&bytes, true));
++        let steps = [0., 172., 1., -1., 1., -1., 0., 0., 0., 42., -1., 0.1, 0.9, 41., -85., -42.];
++        for (tick, dy) in steps.into_iter().enumerate() {
++            for shown in [&mut kept, &mut fresh] {
++                shown.size = Size { width: 312., height: if tick == 6 { 160. } else { 200. } };
++                shown.grid = Grid { factor: 1.0, backing: density };
++                if tick == 7 || tick == 8 {
++                    let event = if tick == 7 { "patch" } else { "tone" };
++                    shown.session.step(&[Event::Handler(event, &[Input::Int(3)])]).unwrap();
++                }
++                if dy != 0. { shown.wheel(dy); }
++                shown.draw(tick as f64);
++            }
++            assert_scenes_match(&kept.scene, &fresh.scene, &format!("grid {density} at {tick}"));
++            if (2..=5).contains(&tick) {
++                assert!(kept.scene.kept_commands() >= 30, "the five common rows should keep all three tiles");
++            }
++        }
++    }
++}
++
+ #[test]
+ fn a_kept_item_skips_its_condition_when_the_list_scrolls() {
+     let bytes = hex_bytes(include_str!("../../../tests/fixtures/kept-walk.txt"));
