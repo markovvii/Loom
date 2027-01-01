@@ -1,0 +1,39 @@
+name: Profile a list and a media grid while a header stays at the top
+on:
+  push:
+    branches: [codex/qa28-sticky-jan01]
+permissions:
+  contents: read
+env:
+  BASE: e7920ba67979f84b1c401a2f16310f91bda3c705
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Get Linux profilers
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends heaptrack valgrind
+      - name: Time complete Page steps then collect allocation and CPU profiles separately
+        run: bash qa/probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sticky-profile
+          path: |
+            logs/*.txt
+            logs/*.gz
+            logs/*.zst
+          retention-days: 4
+
