@@ -1,0 +1,19 @@
+diff --git a/rust/runtime/src/session/row_windows.rs b/rust/runtime/src/session/row_windows.rs
+index c57a3227e..ce7b2745a 100644
+--- a/rust/runtime/src/session/row_windows.rs
++++ b/rust/runtime/src/session/row_windows.rs
+@@ -30,10 +30,13 @@ impl Edit {
+             Some(previous) if previous.lists == [id] => frame.reused.as_slice(),
+             _ => &[],
+         };
++        let old = &list.window;
++        let overlap = old.range.start.max(window.range.start)..old.range.end.min(window.range.end);
++        let retained = old.retained.len().min(window.retained.len());
+         let mut edit = Self {
+             list: list.instance,
+             id,
+-            kept: Vec::new(),
++            kept: Vec::with_capacity(overlap.len() + retained),
+             dropped: Vec::new(),
+             added: Vec::new(),
+             window: rows::Window::default(),
