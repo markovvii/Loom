@@ -1,0 +1,349 @@
+diff --git a/Sources/LoomCore/TextMorphGlyphPlan.swift b/Sources/LoomCore/TextMorphGlyphPlan.swift
+deleted file mode 100644
+index 26b952f707fc1051c928a0e17a77242b7a5e175e..0000000000000000000000000000000000000000
+--- a/Sources/LoomCore/TextMorphGlyphPlan.swift
++++ /dev/null
+@@ -1,19 +0,0 @@
+-import Foundation
+-
+-package struct TextMorphGlyph: Equatable {
+-    package let location: Int
+-    package let line: Int
+-    package let ink: CGPoint
+-    package let frame: CGRect
+-    package let cell: CGRect
+-    package let style: Int
+-
+-    package init(location: Int, line: Int, ink: CGPoint, frame: CGRect, cell: CGRect, style: Int) {
+-        self.location = location
+-        self.line = line
+-        self.ink = ink
+-        self.frame = frame
+-        self.cell = cell
+-        self.style = style
+-    }
+-}
+diff --git a/Sources/LoomUI/Mac/GlyphAtlas.swift b/Sources/LoomUI/Mac/GlyphAtlas.swift
+index 019cd3c524b8edd55bfd963f77aecda3490b2920..f42c645dcf049886d7e22b30a3b191a7fbb74558 100644
+--- a/Sources/LoomUI/Mac/GlyphAtlas.swift
++++ b/Sources/LoomUI/Mac/GlyphAtlas.swift
+@@ -4,7 +4,8 @@ import LoomCore
+ 
+ struct LoomGlyphAtlas {
+     let image: CGImage
+-    let glyphs: [TextMorphGlyph]
++    let glyphs: [LoomTextMorphLetter]
++    let cells: [LoomTextMorphCell]
+     let at: CGPoint
+ 
+     static let side = 4096
+@@ -72,7 +73,7 @@ struct LoomGlyphAtlas {
+             ctx.restoreGState()
+         }
+         guard let image = bitmap.makeImage() else { return .failed }
+-        return .atlas(LoomGlyphAtlas(image: image, glyphs: plan.glyphs, at: at))
++        return .atlas(LoomGlyphAtlas(image: image, glyphs: plan.glyphs, cells: plan.cells, at: at))
+     }
+ 
+     private static func style(font: LoomFont?, ink: Any?) -> Int {
+diff --git a/Sources/LoomUI/Mac/TextMorph.swift b/Sources/LoomUI/Mac/TextMorph.swift
+index 5079c41ec28dad4689bcd7ce3e323d60dc4a6b63..88a31ee296dd09782500db8c5597755d50377b27 100644
+--- a/Sources/LoomUI/Mac/TextMorph.swift
++++ b/Sources/LoomUI/Mac/TextMorph.swift
+@@ -9,22 +9,11 @@ final class TextMorph {
+     let container: CALayer
+     let target: UInt64
+     let size: CGSize
+-    let total: Double
+-    let counts: Counts
++    let counts: (moved: Int, removed: Int, inserted: Int, lines: Int, duration: Double)
++    var total: Double { counts.duration }
+     let drawn: Drawn?
+     private(set) var ended = false
+ 
+-    #if DEBUG
+-    static var live = 0
+-    #endif
+-
+-    struct Counts: Equatable {
+-        let moved: Int
+-        let removed: Int
+-        let inserted: Int
+-        let lines: Int
+-    }
+-
+     struct Side {
+         let box: TextBox
+         let color: CGColor
+@@ -34,6 +23,7 @@ final class TextMorph {
+ 
+         var at: CGPoint { TextLayer.origin(box, bounds: bounds, inset: inset, align: align) }
+         var isHosted: Bool { box.key.host != nil }
++        var lineCount: Int { min(box.lines.count, box.origins.count) }
+ 
+         func matchesLines(of other: Side) -> Bool {
+             !box.truncated && !other.box.truncated && CFEqual(color, other.color) && box.key.font == other.box.key.font
+@@ -70,22 +60,12 @@ final class TextMorph {
+         }
+     }
+ 
+-    private init(container: CALayer, target: UInt64, size: CGSize, total: Double, counts: Counts, drawn: Drawn? = nil) {
++    private init(container: CALayer, target: UInt64, size: CGSize, plan: LoomTextMorphPlan, drawn: Drawn? = nil) {
+         self.container = container
+         self.target = target
+         self.size = size
+-        self.total = total
+-        self.counts = counts
++        counts = (plan.moved, plan.removed, plan.inserted, plan.lines, plan.total)
+         self.drawn = drawn
+-        #if DEBUG
+-        TextMorph.live += 1
+-        #endif
+-    }
+-
+-    deinit {
+-        #if DEBUG
+-        TextMorph.live -= 1
+-        #endif
+     }
+ 
+     static func make(from old: Side, to new: Side, shift: CGPoint, scale: CGFloat, space: CGColorSpace, curve: LoomCurve?, drawn: Drawn? = nil) -> TextMorph? {
+@@ -102,14 +82,18 @@ final class TextMorph {
+         let curve: LoomCurve?
+         private let units: [UInt16]
+         private lazy var keepsLines = old.matchesLines(of: new)
+-        private lazy var oldLines = old.lines(ranged: keepsLines)
+-        private lazy var lines = oldLines + new.lines(ranged: keepsLines)
+-        private lazy var size = LoomTextMorphSize(old_units: old.box.string.length, new_units: new.box.string.length, old_lines: oldLines.count, new_lines: lines.count - oldLines.count, keeps_lines: keepsLines)
++        private lazy var lines = old.lines(ranged: keepsLines) + new.lines(ranged: keepsLines)
++        private lazy var size = LoomTextMorphSize(old_units: old.box.string.length, new_units: new.box.string.length,
++                                                  old_lines: old.lineCount, new_lines: new.lineCount, keeps_lines: keepsLines)
+         private lazy var edit = loom_text_morph_edit(units, units.count, lines, lines.count, size)
+ 
+         init(old: Side, new: Side, shift: CGPoint, scale: CGFloat, space: CGColorSpace, curve: LoomCurve?) {
+             (self.old, self.new, self.shift, self.scale, self.space, self.curve) = (old, new, shift, scale, space, curve)
+-            units = Array((old.box.string as String).utf16) + Array((new.box.string as String).utf16)
++            var text: [UInt16] = []
++            text.reserveCapacity(old.box.string.length + new.box.string.length)
++            text.append(contentsOf: (old.box.string as String).utf16)
++            text.append(contentsOf: (new.box.string as String).utf16)
++            units = text
+         }
+ 
+         func letters(_ drawn: Drawn?) -> TextMorph? {
+@@ -185,14 +169,8 @@ final class TextMorph {
+         }
+ 
+         private func play(_ mode: UInt32, _ a: LoomGlyphAtlas?, _ b: LoomGlyphAtlas?, pictures: (old: CGImage, new: CGImage)? = nil, drawn: Drawn? = nil) -> TextMorph? {
+-            let glyphs = (a?.glyphs ?? []) + (b?.glyphs ?? [])
+-            let letters = glyphs.map {
+-                LoomTextMorphLetter(unit: $0.location, line: $0.line, x: $0.ink.x, y: $0.ink.y, width: $0.frame.width, height: $0.frame.height, style: Int64($0.style))
+-            }
+-            let cells = glyphs.map {
+-                LoomTextMorphCell(x: $0.frame.minX, y: $0.frame.minY, width: $0.frame.width, height: $0.frame.height,
+-                                  part_x: $0.cell.minX, part_y: $0.cell.minY, part_width: $0.cell.width, part_height: $0.cell.height)
+-            }
++            let letters = (a?.glyphs ?? []) + (b?.glyphs ?? [])
++            let cells = (a?.cells ?? []) + (b?.cells ?? [])
+             var fills: [LoomTextMorphFill] = [], colors: [CGColor] = []
+             for (side, isNew) in [(old, false), (new, true)] where mode < 2 && side.isHosted {
+                 let at = side.at
+@@ -209,8 +187,12 @@ final class TextMorph {
+             let change = LoomTextMorphChange(old_units: old.box.string.length, new_units: new.box.string.length, old_letters: a?.glyphs.count ?? 0, new_letters: b?.glyphs.count ?? 0,
+                                              window: mode == 1 ? edit.redrawn : LoomTextWindow(), mode: mode, x: shift.x, y: shift.y, duration: curve?.duration ?? 0, delay: curve?.delay ?? 0,
+                                              recolors: mode == 0 && !CFEqual(old.color, new.color), curved: curve != nil, springs: springs)
+-            let none = LoomTextMorphRaster(), carets = carets(windowed: mode == 1)
+-            var layers = [LoomTextMorphLayer](repeating: LoomTextMorphLayer(), count: glyphs.count * 2 + size.new_lines * 2 + maxGlyphs + TextMorph.maxBands * 2 + fills.count * (lines.count + 1))
++            let none = LoomTextMorphRaster()
++            let lines: [LoomTextMorphLine] = mode == 0 ? [] : self.lines
++            let carets: [Double] = mode == 0 ? [] : self.carets(windowed: mode == 1)
++            let capacity = mode == 0 ? letters.count + fills.count
++                : letters.count * 2 + size.new_lines * 2 + maxGlyphs + TextMorph.maxBands * 2 + fills.count * (lines.count + 1)
++            var layers = [LoomTextMorphLayer](repeating: LoomTextMorphLayer(), count: capacity)
+             let plan = loom_text_morph_tracks(units, units.count, lines, lines.count, carets, carets.count, size,
+                                               pictures.map { raster(mode == 2 ? old : new, $0.old) } ?? none, pictures.map { raster(new, $0.new) } ?? none,
+                                               letters, letters.count, cells, cells.count, fills, fills.count, old.isHosted, change, &layers, layers.count)
+@@ -219,8 +201,7 @@ final class TextMorph {
+             container.frame = new.bounds
+             container.contentsScale = max(1, scale)
+             LoomMacPlayMorph(container, layers, plan, old.bounds.height, a?.image, b?.image, pictures?.old, pictures?.new, colors, settings)
+-            let counts = Counts(moved: plan.moved, removed: plan.removed, inserted: plan.inserted, lines: plan.lines)
+-            return TextMorph(container: container, target: new.box.serial, size: new.bounds.size, total: plan.total, counts: counts, drawn: drawn)
++            return TextMorph(container: container, target: new.box.serial, size: new.bounds.size, plan: plan, drawn: drawn)
+         }
+     }
+ 
+@@ -309,6 +290,6 @@ final class LoomMorphingText: LoomInlineEmoji {
+ extension LoomView {
+     public func textMorph(_ element: Element) -> (moved: Int, removed: Int, inserted: Int, lines: Int, duration: Double)? {
+         guard let morph = rustPage?.textMorph(of: element), !morph.ended else { return nil }
+-        return (morph.counts.moved, morph.counts.removed, morph.counts.inserted, morph.counts.lines, morph.total)
++        return morph.counts
+     }
+ }
+diff --git a/Sources/LoomUI/Mac/TextPath.swift b/Sources/LoomUI/Mac/TextPath.swift
+index bb9e9c19336b4b1e960fed95c608397bc7ba0abc..decdf402caffdebf663564808c3b258dea2d5b9f 100644
+--- a/Sources/LoomUI/Mac/TextPath.swift
++++ b/Sources/LoomUI/Mac/TextPath.swift
+@@ -33,12 +33,12 @@ final class TextPathLetters {
+         let container = LetterLayer()
+         container.frame = bounds
+         container.contentsScale = layerScale
+-        let glyphInputs = atlas.glyphs.map { g in
++        let glyphInputs = zip(atlas.glyphs, atlas.cells).map { letter, cell in
+             LoomTextPathLayout.GlyphInput(
+-                line: g.line,
+-                location: g.location,
+-                frame: g.frame,
+-                origin: box.origins.indices.contains(g.line) ? box.origins[g.line] : .zero
++                line: letter.line,
++                location: letter.unit,
++                frame: CGRect(x: cell.x, y: cell.y, width: cell.width, height: cell.height),
++                origin: box.origins.indices.contains(letter.line) ? box.origins[letter.line] : .zero
+             )
+         }
+         let layouts = LoomTextPathLayout.clusterLayouts(
+@@ -54,12 +54,12 @@ final class TextPathLetters {
+         var clusters: [Cluster] = []
+         clusters.reserveCapacity(layouts.count)
+         for item in layouts {
+-            let g = atlas.glyphs[item.glyphIndex]
++            let cell = atlas.cells[item.glyphIndex]
+             let l = LetterLayer()
+             l.contents = atlas.image
+             l.contentsScale = layerScale
+-            l.contentsRect = g.cell
+-            l.bounds = CGRect(origin: .zero, size: g.frame.size)
++            l.contentsRect = CGRect(x: cell.part_x, y: cell.part_y, width: cell.part_width, height: cell.part_height)
++            l.bounds = CGRect(x: 0, y: 0, width: cell.width, height: cell.height)
+             l.anchorPoint = item.anchorPoint
+             l.position = item.center
+             container.addSublayer(l)
+diff --git a/Sources/LoomUI/Portable/TextAtlasPlan.swift b/Sources/LoomUI/Portable/TextAtlasPlan.swift
+index 192aae87dcd285c4872e4e37c69d1001eb98f2e6..02309168927d70861b7f26caeff56558ac8259b5 100644
+--- a/Sources/LoomUI/Portable/TextAtlasPlan.swift
++++ b/Sources/LoomUI/Portable/TextAtlasPlan.swift
+@@ -1,3 +1,4 @@
++import CLoomBridge
+ import Foundation
+ import LoomCore
+ 
+@@ -11,7 +12,8 @@ struct LoomTextAtlasPlan<Run: LoomClusteredRun> {
+     }
+ 
+     private(set) var clusters: [Cluster] = []
+-    private(set) var glyphs: [TextMorphGlyph] = []
++    private(set) var glyphs: [LoomTextMorphLetter] = []
++    private(set) var cells: [LoomTextMorphCell] = []
+     private(set) var width = 0
+     private(set) var height = 0
+ 
+@@ -43,13 +45,19 @@ struct LoomTextAtlasPlan<Run: LoomClusteredRun> {
+         width = packing.width
+         height = packing.height
+         guard width > 0, height > 0, width <= side, height <= side else { return nil }
++        clusters.reserveCapacity(found.count)
++        glyphs.reserveCapacity(found.count)
++        cells.reserveCapacity(found.count)
+         for (cluster, cell) in zip(found, packing.cells) {
+             let pixels = cluster.pixels
+             clusters.append(Cluster(run: cluster.run, glyphs: cluster.glyphs, line: cluster.line,
+                                     clip: CGRect(x: cell.x, y: cell.y, width: pixels.x.length, height: pixels.y.length),
+                                     shift: CGPoint(x: cell.x - pixels.x.start, y: cell.y - pixels.y.start)))
+-            glyphs.append(TextMorphGlyph(location: cluster.location, line: cluster.line, ink: cluster.ink, frame: pixels.frame(scale: scale),
+-                                         cell: pixels.cell(at: cell, width: width, height: height), style: cluster.style))
++            let frame = pixels.frame(scale: scale), part = pixels.cell(at: cell, width: width, height: height)
++            glyphs.append(LoomTextMorphLetter(unit: cluster.location, line: cluster.line, x: cluster.ink.x, y: cluster.ink.y,
++                                             width: frame.width, height: frame.height, style: Int64(cluster.style)))
++            cells.append(LoomTextMorphCell(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height,
++                                           part_x: part.minX, part_y: part.minY, part_width: part.width, part_height: part.height))
+         }
+     }
+ }
+diff --git a/Tests/LoomUIPortableTests/TextAtlasPlanTests.swift b/Tests/LoomUIPortableTests/TextAtlasPlanTests.swift
+index a78fb7daf53c2b60882324b3b76ca4b242dfcd44..b218ab31a4f74acda94f9347acedcde8913e07c5 100644
+--- a/Tests/LoomUIPortableTests/TextAtlasPlanTests.swift
++++ b/Tests/LoomUIPortableTests/TextAtlasPlanTests.swift
+@@ -26,7 +26,7 @@ final class TextAtlasPlanTests: XCTestCase {
+ 
+     func testARangeKeepsOnlyItsOwnClusters() throws {
+         let part = try XCTUnwrap(plan(range: NSRange(location: 3, length: 2)))
+-        XCTAssertEqual(part.glyphs.map(\.location), [3, 4])
++        XCTAssertEqual(part.glyphs.map(\.unit), [3, 4])
+         XCTAssertEqual(part.glyphs.map(\.line), [0, 1])
+         XCTAssertEqual(part.glyphs.map(\.style), [2, 4])
+         XCTAssertEqual(part.clusters.map(\.glyphs), [1 ..< 2, 0 ..< 1])
+@@ -35,16 +35,34 @@ final class TextAtlasPlanTests: XCTestCase {
+     func testGlyphFramesHoldTheInkFromTheLineBaselineAndTheSheetCellsMatchThem() throws {
+         let all = try XCTUnwrap(plan())
+         XCTAssertEqual(all.glyphs.count, 6)
+-        XCTAssertEqual(all.glyphs[0].ink, CGPoint(x: 11, y: 24))
+-        XCTAssertEqual(all.glyphs[0].frame, CGRect(x: 10, y: 23, width: 7, height: 12))
+-        XCTAssertEqual(all.glyphs[4].ink, CGPoint(x: 14, y: 44))
+-        for (cluster, glyph) in zip(all.clusters, all.glyphs) {
+-            XCTAssertEqual(glyph.cell.minX * CGFloat(all.width), cluster.clip.minX, accuracy: 0.001)
+-            XCTAssertEqual(glyph.cell.maxY * CGFloat(all.height), cluster.clip.maxY, accuracy: 0.001)
+-            XCTAssertEqual(cluster.shift.x + glyph.frame.minX * 2, cluster.clip.minX)
+-            XCTAssertEqual(cluster.shift.y + glyph.frame.minY * 2, cluster.clip.minY)
++        XCTAssertEqual(all.cells.count, all.glyphs.count)
++        XCTAssertEqual([all.glyphs[0].x, all.glyphs[0].y], [11, 24])
++        let first = all.cells[0]
++        XCTAssertEqual([first.x, first.y, first.width, first.height], [10, 23, 7, 12])
++        XCTAssertEqual([all.glyphs[4].x, all.glyphs[4].y], [14, 44])
++        for (cluster, cell) in zip(all.clusters, all.cells) {
++            XCTAssertEqual(cell.part_x * Double(all.width), Double(cluster.clip.minX), accuracy: 0.001)
++            XCTAssertEqual((cell.part_y + cell.part_height) * Double(all.height), Double(cluster.clip.maxY), accuracy: 0.001)
++            XCTAssertEqual(Double(cluster.shift.x) + cell.x * 2, Double(cluster.clip.minX))
++            XCTAssertEqual(Double(cluster.shift.y) + cell.y * 2, Double(cluster.clip.minY))
+         }
+-        XCTAssertEqual(try XCTUnwrap(plan(smooth: true)).glyphs[0].frame, CGRect(x: 9.5, y: 22.5, width: 8, height: 13))
++        let smooth = try XCTUnwrap(plan(smooth: true)).cells[0]
++        XCTAssertEqual([smooth.x, smooth.y, smooth.width, smooth.height], [9.5, 22.5, 8, 13])
++    }
++
++    func testComposedGlyphsKeepUTF16OffsetsAndTheirUnroundedInk() throws {
++        let run = Run(0, [0, 1, 2, 3, 4])
++        let plan = try XCTUnwrap(LoomTextAtlasPlan<Run>(lines: [run.characterRange], origins: [CGPoint(x: 0, y: 10)],
++                                                        text: "a\u{301}𝟠b", range: nil, at: .zero, scale: 1.5, smooth: false, limit: 3, side: 128,
++                                                        runs: { _ in [run] }, style: { _ in -77 },
++                                                        bounds: { _, _ in CGRect(x: 0.25, y: -4, width: 3, height: 7) }))
++        XCTAssertEqual(plan.glyphs.map(\.unit), [0, 2, 4])
++        XCTAssertEqual(plan.clusters.map(\.glyphs), [0..<2, 2..<4, 4..<5])
++        XCTAssertEqual(plan.glyphs.map(\.style), [-77, -77, -77])
++        XCTAssertEqual(plan.glyphs[0].x, 0.25)
++        XCTAssertEqual(plan.cells[0].x, -2.0 / 1.5)
++        XCTAssertEqual(plan.cells.map(\.width), plan.glyphs.map(\.width))
++        XCTAssertEqual(plan.cells.map(\.height), plan.glyphs.map(\.height))
+     }
+ 
+     func testTooManyClustersOrTooLargeASheetFailButNoInkIsEmpty() {
+diff --git a/Tests/LoomUITests/TextMorphTests.swift b/Tests/LoomUITests/TextMorphTests.swift
+index 4d001d4fee32b5ba319b3deaf9db255cf9764adf..f7a02fed4b7f3c33601496daa8ca3db0750fe1aa 100644
+--- a/Tests/LoomUITests/TextMorphTests.swift
++++ b/Tests/LoomUITests/TextMorphTests.swift
+@@ -188,7 +188,7 @@ final class TextMorphTests: XCTestCase {
+     }
+ 
+     func testColoursWithTheSameHashStillDiffer() throws {
+-        func style(_ color: String) throws -> Int {
++        func style(_ color: String) throws -> Int64 {
+             let view = try rendered("Text { Span(\"a\").color(\"\(color)\") }.contentTransition(\"textMorph\").id(\"t\")", width: 40, height: 40, encoded: true)
+             let box = try XCTUnwrap(layer(view).box)
+             let atlas = LoomGlyphAtlas.make(box: box, color: .black, bounds: CGRect(origin: .zero, size: box.size), scale: 2, inset: Insets(), align: .start, space: LoomRasterSpace.sRGB, limit: 4)
+diff --git a/rust/bridge/src/text_morph.rs b/rust/bridge/src/text_morph.rs
+index 1dcd86e3df65429a6ef7a1c13ca235ba4eb06193..d5bee1ff142794e6065bb16b84a638d9cfc979c4 100644
+--- a/rust/bridge/src/text_morph.rs
++++ b/rust/bridge/src/text_morph.rs
+@@ -628,6 +628,12 @@ mod tests {
+         assert_eq!([plan.moved, plan.removed, plan.inserted, plan.lines], [2, 1, 1, 1]);
+         assert!(plan.blurs.iter().all(|&blur| blur > 0.) && plan.total >= plan.blurs[0]);
+         assert!(layers(&texts, change(0, [3, 3, 3, 3]), &mut output[..5]).is_none());
++        let mut recolored = change(0, [3, 3, 3, 3]);
++        recolored.recolors = true;
++        let capacity = all.len() + fills.len();
++        let full = layers(&texts, recolored, &mut output[..capacity]).unwrap();
++        assert_eq!((full.count, full.moved, full.lines), (capacity, 2, 1));
++        assert!(layers(&texts, recolored, &mut output[..capacity - 1]).is_none());
+         let short = Texts { cells: &cells[1..], ..texts };
+         assert!(layers(&short, change(0, [3, 3, 3, 3]), &mut output).is_none());
+     }
