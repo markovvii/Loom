@@ -1,0 +1,1874 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/InstanceRecordTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/InstanceRecordTests.swift
+deleted file mode 100644
+index 6132751a37d24c6a5fd454167d14263a171a53bc..0000000000000000000000000000000000000000
+--- a/Devkit/desktop/Tests/LoomDesktopTests/InstanceRecordTests.swift
++++ /dev/null
+@@ -1,58 +0,0 @@
+-@testable import LoomDesktop
+-@testable import LoomRenderer
+-import CLoomHost
+-import LoomCompiler
+-@testable import LoomCore
+-@_spi(LoomDesktop) import LoomUI
+-import XCTest
+-
+-final class InstanceRecordTests: XCTestCase {
+-    private let shader = """
+-    shader halves \"\"\"
+-    LOOM_INSTANCE(halves) {
+-        return instance.uv.x < 0.5 && u.targetSize.x == u.size.x * u.scale ? half4(half3(instance.args.rgb), 1) * half(instance.opacity) : half4(0);
+-    }
+-    \"\"\"
+-
+-    """
+-
+-    private func shot(_ source: String, scale: Int = 1, trust: LoomTrust = .app, state: [String: Value] = [:]) throws -> Data {
+-        let screen = try Screen(document: LoomCompiler.compile(source, trust: trust), title: "", size: CGSize(width: 16, height: 16), state: state, trust: trust)
+-        let id = loom_image_create()
+-        defer { loom_image_close(id) }
+-        screen.images.host = { name, _ in
+-            guard name == "pair" else { return nil }
+-            let rgba: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
+-            XCTAssertTrue(loom_image_show(id, 2, 1, rgba, rgba.count))
+-            return HostPicture(id: id)
+-        }
+-        return try pictureData(screen, ["--scale", "\(scale)"])
+-    }
+-
+-    func testGridCellsSampleTheirOwnRegion() throws {
+-        let source = """
+-        MetalView("atlas", instances: [
+-            ["x": 4, "y": 8, "width": 8, "height": 16, "cell": 1],
+-            ["x": 12, "y": 8, "width": 8, "height": 16]
+-        ], textures: [["asset": "pair", "grid": [2, 1], "filter": "nearest"]]).frame(width: 16, height: 16)
+-        """
+-        let reference = ##"""
+-        HStack(spacing: 0) {
+-            Rect().fill("#0000ff").frame(width: 8, height: 16)
+-            Rect().fill("#ff0000").frame(width: 8, height: 16)
+-        }
+-        """##
+-        let expected = try shot(reference)
+-        XCTAssertEqual(try shot(source), expected)
+-        let tiles = """
+-        shader tiles \"\"\"
+-        LOOM_INSTANCE(tiles) {
+-            if (instance.cellRect.z != 0.5 || instance.cell + instance.index != 1.0) { return half4(0); }
+-            return inputs.sample0(instance.cellUV) * half(instance.opacity);
+-        }
+-        \"\"\"
+-
+-        """
+-        XCTAssertEqual(try shot(tiles + source.replacingOccurrences(of: "atlas", with: "tiles")), expected)
+-    }
+-}
+diff --git a/Sources/CLoomMacDisplay/LoomSceneLayer.m b/Sources/CLoomMacDisplay/LoomSceneLayer.m
+index 8299a9ad122becb0a06c6ace1442bbe8d50b131c..d83239b9d2a6d86814727a0aeafa5b3817e6c9a2 100644
+--- a/Sources/CLoomMacDisplay/LoomSceneLayer.m
++++ b/Sources/CLoomMacDisplay/LoomSceneLayer.m
+@@ -266,21 +266,25 @@ - (BOOL)isEqual:(id)other {
+     return [_words isEqualToData:list->_words] && [_numbers isEqualToData:list->_numbers];
+ }
+ 
+-- (LoomShaderList *)listWithCells:(const float *)cells count:(NSInteger)count {
++- (LoomShaderList *)listWithCells:(const LoomGlyphCell *)cells cellCount:(NSInteger)cellCount
++                          indices:(const NSInteger *)indices count:(NSInteger)count {
+     const uint64_t *word = _words.bytes, *end = word + _words.length / 8;
+     while (word < end && (*word & 0xffff) != 0x0108) word += lengthOf(*word) ?: end - word;
+     if (word >= end || word[1] != (uint64_t)count || (*word >> 16 & 0xffff) != sizeof(float[20])) return nil;
+     NSMutableData *numbers = [_numbers mutableCopy];
+     float (*row)[20] = numbers.mutableBytes + (*word >> 32);
+-    for (NSInteger i = 0; i < count; i++, cells += 8) {
+-        float *place = row[i], wide = cells[4], high = cells[5], x = cells[6], y = cells[7];
++    const LoomGlyphCell whole = { .uv = {0, 0, 1, 1} };
++    for (NSInteger i = 0; i < count; i++) {
++        NSInteger index = indices[i];
++        const LoomGlyphCell *cell = index >= 0 && index < cellCount ? &cells[index] : &whole;
++        float *place = row[i], wide = cell->size[0], high = cell->size[1], x = cell->offset[0], y = cell->offset[1];
+         if (!place[2] && !place[3]) {
+             place[0] += x;
+             place[1] += y;
+             place[2] = wide;
+             place[3] = high;
+         }
+-        memcpy(place + 8, cells, sizeof(float[4]));
++        memcpy(place + 8, cell->uv, sizeof cell->uv);
+         memcpy(place + 16, (float[4]){x - wide / 2, y - high / 2, wide, high}, sizeof(float[4]));
+     }
+     LoomShaderList *list = [LoomShaderList new];
+@@ -862,6 +866,10 @@ - (BOOL)follow:(const uint64_t *)word until:(const uint64_t *)end numbers:(id<MT
+                 NSUInteger index = a & 15, stage = a >> 4 & 1, stride = head >> 16 & 0xffff;
+                 if (index >= mostPlaces || !stride || !more || high > length || (high & 15) || more > (length - high) / stride) return NO;
+                 bound[stage][index] = (Records){stride, more};
++                if (_list && !stage && index == 1 && stride == sizeof(float[20])) {
++                    uint32_t hasAtlas = _inputs[1] != _inputs[0];
++                    [_pass setVertexBytes:&hasAtlas length:sizeof hasAtlas atIndex:2];
++                }
+                 if (_list && stride * more <= mostCopied) {
+                     if (stage) [_pass setFragmentBytes:bytes + high length:stride * more atIndex:index];
+                     else [_pass setVertexBytes:bytes + high length:stride * more atIndex:index];
+diff --git a/Sources/CLoomMacDisplay/include/LoomSceneLayer.h b/Sources/CLoomMacDisplay/include/LoomSceneLayer.h
+index d6306d1909c8593b8cee4d1a09ee13db57961ece..30a9bdba4b7c6b4a1aabe2551529e4c3e90f4f07 100644
+--- a/Sources/CLoomMacDisplay/include/LoomSceneLayer.h
++++ b/Sources/CLoomMacDisplay/include/LoomSceneLayer.h
+@@ -1,5 +1,6 @@
+ #import <Metal/Metal.h>
+ #import <QuartzCore/QuartzCore.h>
++#import "loom_shader.h"
+ 
+ NS_ASSUME_NONNULL_BEGIN
+ 
+@@ -13,7 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
+ @interface LoomShaderList : NSObject
+ @property (nonatomic, readonly) NSInteger width, height;
+ - (nullable instancetype)initWithWords:(const uint64_t *)words count:(size_t)count bytes:(const uint8_t *)bytes length:(size_t)length;
+-- (nullable LoomShaderList *)listWithCells:(const float *)cells count:(NSInteger)count NS_SWIFT_NAME(placing(_:count:));
++- (nullable LoomShaderList *)listWithCells:(const LoomGlyphCell *)cells cellCount:(NSInteger)cellCount
++                                   indices:(const NSInteger *)indices count:(NSInteger)count NS_SWIFT_NAME(placing(_:cellCount:indices:count:));
+ @end
+ 
+ @protocol LoomTargetPool
+diff --git a/Sources/LoomCore/ShaderInstanceGrid.swift b/Sources/LoomCore/ShaderInstanceGrid.swift
+deleted file mode 100644
+index 7f0ea8301ba8d20dacf51276feea7dcb0884225a..0000000000000000000000000000000000000000
+--- a/Sources/LoomCore/ShaderInstanceGrid.swift
++++ /dev/null
+@@ -1,16 +0,0 @@
+-public struct LoomShaderInstanceGrid: Equatable, Sendable {
+-    public let columns: Int
+-    public let rows: Int
+-
+-    public init?(columns: Int, rows: Int) {
+-        guard (1...256).contains(columns), (1...256).contains(rows) else { return nil }
+-        self.columns = columns
+-        self.rows = rows
+-    }
+-
+-    public func rect(at index: Int) -> SIMD4<Float> {
+-        let x = index % columns, y = (index / columns) % rows
+-        let w = 1 / Float(columns), h = 1 / Float(rows)
+-        return SIMD4(Float(x) * w, Float(y) * h, w, h)
+-    }
+-}
+diff --git a/Sources/LoomCore/ShaderTextureSpec.swift b/Sources/LoomCore/ShaderTextureSpec.swift
+index 8915f0f05fc3a49e1c95ab38fe98226fae5d7672..8b35b8767bfed33a8760905130ea9946805ef1ad 100644
+--- a/Sources/LoomCore/ShaderTextureSpec.swift
++++ b/Sources/LoomCore/ShaderTextureSpec.swift
+@@ -20,8 +20,6 @@ public struct LoomShaderTextureSpec: Equatable {
+     public let source: Source
+     public let wrap: Wrap
+     public let filter: Filter
+-    public let columns: Int
+-    public let rows: Int
+     public var mipmapped: Bool { filter == .trilinear }
+ 
+     public init?(_ value: Value) {
+@@ -29,10 +27,7 @@ public struct LoomShaderTextureSpec: Equatable {
+         if let grid = fields["grid"] {
+             guard let list = grid.asList, list.count == 2,
+                   let c = list[0].asDouble.flatMap(Int.init(exactly:)), let r = list[1].asDouble.flatMap(Int.init(exactly:)),
+-                  let layout = LoomShaderInstanceGrid(columns: c, rows: r) else { return nil }
+-            (columns, rows) = (layout.columns, layout.rows)
+-        } else {
+-            (columns, rows) = (1, 1)
++                  (1...256).contains(c), (1...256).contains(r) else { return nil }
+         }
+         guard let wrap = Wrap(rawValue: fields["wrap"]?.asString ?? "clamp"),
+               let filter = Filter(rawValue: fields["filter"]?.asString ?? "linear") else { return nil }
+diff --git a/Sources/LoomUI/Mac/GlyphAtlas.swift b/Sources/LoomUI/Mac/GlyphAtlas.swift
+index cce027b3b113092c3130b856178aeb67a7347243..814269a6fc1b7b1083ca6209304c0a007197ccf1 100644
+--- a/Sources/LoomUI/Mac/GlyphAtlas.swift
++++ b/Sources/LoomUI/Mac/GlyphAtlas.swift
+@@ -91,7 +91,7 @@ struct LoomGlyphAtlasLayout {
+     let outlines: [(path: CGPath, rect: CGRect)]
+     private let lines: [LoomShapedLine]
+     private let grid: LoomGlyphGrid
+-    private let placements: [LoomGlyphCell]
++    let placements: [LoomGlyphCell]
+ 
+     var pixelWidth: Int { grid.width }
+     var pixelHeight: Int { grid.height }
+@@ -167,13 +167,6 @@ struct LoomGlyphAtlasLayout {
+         } : []
+     }
+ 
+-    func cells() -> (byGlyph: [String: LoomAtlasCell], ordered: [LoomAtlasCell]) {
+-        let ordered = placements.map { cell in
+-            LoomAtlasCell(uv: [cell.uv.0, cell.uv.1, cell.uv.2, cell.uv.3], size: cell.size, offset: cell.offset)
+-        }
+-        return (Dictionary(zip(glyphs, ordered), uniquingKeysWith: { $1 }), ordered)
+-    }
+-
+     func render() -> CGImage? {
+         guard let ctx = LoomRasterSpace.context(width: pixelWidth, height: pixelHeight) else { return nil }
+         let scale = CGFloat(grid.scale)
+diff --git a/Sources/LoomUI/Mac/MacPageView.swift b/Sources/LoomUI/Mac/MacPageView.swift
+index 7220671372c2427dc4ebfb1563b61ea4a01bffd8..3142043b105e413f86844c81d9833785d5c1bfbb 100644
+--- a/Sources/LoomUI/Mac/MacPageView.swift
++++ b/Sources/LoomUI/Mac/MacPageView.swift
+@@ -178,13 +178,7 @@ package final class LoomMacPageView: LoomPageHostView, LoomRuntimeDelegate, Loom
+             var unused: UInt8 = 0
+             guard let bytes = try? loom_page_element_into(page.id, instance, &unused, 0).bytes() else { return nil }
+             var reader = LoomRustReader(bytes)
+-            guard reader.byte() == 255, let spec = reader.value(), let (passes, instances) = reader.shaderParts(), reader.isAtEnd else { return nil }
+-            let layer = shaders[identifier] ?? LoomLayer()
+-            layer.bounds.size = frame.size
+-            layer.contentsScale = text.scale
+-            renderer.bindShader(layer, .rect, spec, passes: passes, instances: instances, list: list)
+-            layer.shader?.inputs?.refresh()
+-            if layer.shader?.fill == true { layer.shader?.refresh() }
++            guard let layer = renderer.pageShader(&reader, list, size: frame.size, reusing: shaders[identifier]) else { return nil }
+             shaders[identifier] = layer
+             return layer
+         }
+diff --git a/Sources/LoomUI/Mac/PageLayers.swift b/Sources/LoomUI/Mac/PageLayers.swift
+index 3f71d35a66d5d28fc449012921dd9bdbbb250807..d99a7f82772b04a8e98d64980336712b93feb149 100644
+--- a/Sources/LoomUI/Mac/PageLayers.swift
++++ b/Sources/LoomUI/Mac/PageLayers.swift
+@@ -4,7 +4,7 @@ import LoomCore
+ import LoomCoreAnimation
+ import LoomCoreAnimationCA
+ 
+-class LoomPageLayers: LoomHostedMediaHost, LoomSurfaceHost, LoomTextLayerHost, LoomImageLayerHost, LoomShaderHost, LoomGlassHost {
++class LoomPageLayers: LoomHostedMediaHost, LoomSurfaceHost, LoomTextLayerHost, LoomImageLayerHost, LoomGlassHost {
+     weak var hostView: LoomHost?
+     var theme: LoomTheme { didSet { themeGeneration &+= 1; suppliedWallpaper = nil } }
+     var materialTint: (value: Value, generation: Int, color: CGColor)?
+diff --git a/Sources/LoomUI/Mac/RustPage.swift b/Sources/LoomUI/Mac/RustPage.swift
+index f62765afa93ed2ab5a1fe817f0c540bff1b3c990..f151a40b3cdc05c4ae94a226df331aec61a8233f 100644
+--- a/Sources/LoomUI/Mac/RustPage.swift
++++ b/Sources/LoomUI/Mac/RustPage.swift
+@@ -904,7 +904,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage, Loom
+         }
+         if let cached, kind != .shader || (cached as? LoomLayer)?.shader?.list == shader { return cached }
+         if kind == .shader, raw.first == 255 {
+-            guard let layer = view.pipeline.pageShader(&reader, shader, size: frame.size, reusing: old?.layer as? LoomLayer) else { return nil }
++            guard let layer = view.pipeline.renderer.pageShader(&reader, shader, size: frame.size, reusing: old?.layer as? LoomLayer) else { return nil }
+             return keep(layer, [])
+         }
+         var leaf = reader
+@@ -2791,18 +2791,6 @@ enum LoomRustFallbacks {
+     }
+ }
+ 
+-private extension LoomPipeline {
+-    func pageShader(_ reader: inout LoomRustReader, _ list: LoomShaderList?, size: CGSize, reusing old: LoomLayer?) -> LoomLayer? {
+-        guard reader.byte() != nil, let spec = reader.value(), let (passes, instances) = reader.shaderParts(), reader.isAtEnd else { return nil }
+-        let layer = old ?? LoomLayer()
+-        layer.bounds.size = size; layer.contentsScale = renderer.scale
+-        renderer.bindShader(layer, .rect, spec, passes: passes, instances: instances, list: list)
+-        layer.shader?.inputs?.refresh()
+-        if layer.shader?.fill == true { layer.shader?.refresh() }
+-        return layer
+-    }
+-}
+-
+ final class LoomRustLayerPage {
+     private unowned let host: LoomLayerHost
+     private var cleanup: Timer? { didSet { oldValue?.invalidate() } }
+@@ -2876,7 +2864,7 @@ final class LoomRustLayerPage {
+         guard result.state == 0, let raw = result.id == 0 ? bytes : (try? result.bytes()) else { return nil }
+         var reader = LoomRustReader(raw, count: result.length), style = Style()
+         let pipeline = host.pipeline, key = id << 8 | UInt64(kind.rawValue), old = parts[key]?.0
+-        if kind == .shader, raw.first == 255, let layer = pipeline.pageShader(&reader, shader, size: frame.size, reusing: old) {
++        if kind == .shader, raw.first == 255, let layer = pipeline.renderer.pageShader(&reader, shader, size: frame.size, reusing: old) {
+             parts[key] = (layer, nil); return layer
+         }
+         let isParticles = kind == .control && raw.first == NodeKind.particles.rawValue
+diff --git a/Sources/LoomUI/Portable/ShaderInstancePacking.swift b/Sources/LoomUI/Portable/ShaderInstancePacking.swift
+index 4ed1c361bdfba473cb94f76b724c03d3183c1939..451181187a0ea5a6202b3c9643db62ac421ae9e2 100644
+--- a/Sources/LoomUI/Portable/ShaderInstancePacking.swift
++++ b/Sources/LoomUI/Portable/ShaderInstancePacking.swift
+@@ -1,47 +1,4 @@
+-import LoomCore
+-
+-struct LoomShaderInstance: Equatable {
+-    let cell: Int
+-    var glyph: String?
+-}
+-
+-@_spi(LoomDesktop) public struct LoomAtlasCell: Equatable {
+-    public var uv: [Float]
+-    public var size: (Float, Float)
+-    public var offset: (Float, Float)
+-
+-    public init(uv: [Float], size: (Float, Float), offset: (Float, Float)) {
+-        self.uv = uv
+-        self.size = size
+-        self.offset = offset
+-    }
+-
+-    public static func == (a: LoomAtlasCell, b: LoomAtlasCell) -> Bool {
+-        a.uv == b.uv && a.size == b.size && a.offset == b.offset
+-    }
+-
+-    var floats: [Float] { uv + [size.0, size.1, offset.0, offset.1] }
+-}
+-
+-@_spi(LoomDesktop) public class LoomShaderAtlas {
+-    public final var columns = 1
+-    public final var rows = 1
+-    public final var glyphCells: [String: LoomAtlasCell] = [:]
+-    public final var orderedCells: [LoomAtlasCell] = []
+-
+-    public init() {}
+-
+-    public convenience init(_ grid: LoomShaderInstanceGrid) {
+-        self.init()
+-        columns = grid.columns
+-        rows = grid.rows
+-    }
+-
+-    public final func cell(index: Int, glyph: String?) -> LoomAtlasCell? {
+-        if let glyph { return glyphCells[glyph] }
+-        if !orderedCells.isEmpty { return index < orderedCells.count ? orderedCells[index] : nil }
+-        guard columns > 1 || rows > 1, let grid = LoomShaderInstanceGrid(columns: columns, rows: rows) else { return nil }
+-        let rect = grid.rect(at: index)
+-        return LoomAtlasCell(uv: [rect.x, rect.y, rect.z, rect.w], size: (0, 0), offset: (0, 0))
+-    }
++enum LoomShaderInstance: Equatable {
++    case cell(Int)
++    case glyph(String)
+ }
+diff --git a/Sources/LoomUI/ShaderPasses.swift b/Sources/LoomUI/ShaderPasses.swift
+index 79dafa198ccd537af83766eecedf6afa2c682bff..9a17c9e56238af982d63f9af013c9f63f020e285 100644
+--- a/Sources/LoomUI/ShaderPasses.swift
++++ b/Sources/LoomUI/ShaderPasses.swift
+@@ -5,34 +5,27 @@ extension LoomRustReader {
+         guard let passes = items(minimum: 12, { $0.shaderPass() }), let kind = byte() else { return nil }
+         switch kind {
+         case 0: return (passes, nil)
+-        case 1: return items(minimum: 9) { $0.shaderInstance() }.map { (passes, $0) }
+-        case 2: return count().map { (passes, Array(repeating: LoomShaderInstance(cell: 0), count: $0)) }
++        case 1: return items(minimum: 5) { $0.shaderInstance() }.map { (passes, $0) }
++        case 2: return (passes, [])
+         default: return nil
+         }
+     }
+ 
+     private mutating func shaderPass() -> LoomShaderPass? {
+-        guard let name = text(), let scale = singles(2) else { return nil }
+-        guard name.isEmpty else {
+-            return LoomShaderPass(name: name, radius: 0, scale: scale[0], scaleY: scale[1])
+-        }
+-        guard let radius = singles(2), let within = singles(4), let flags = count() else { return nil }
+-        return LoomShaderPass(name: nil, radius: radius[0], radiusY: radius[1], scale: scale[0], scaleY: scale[1], extendsEdges: flags & 1 != 0,
+-                              within: flags & 4 != 0 ? SIMD4(within) : nil, linearLight: flags & 2 != 0)
++        guard let name = text(), let sx = single(), let sy = single() else { return nil }
++        if !name.isEmpty { return LoomShaderPass(name: name, radius: 0, scale: sx, scaleY: sy) }
++        guard let rx = single(), let ry = single(), let x = single(), let y = single(),
++              let width = single(), let height = single(), let flags = count() else { return nil }
++        return LoomShaderPass(name: nil, radius: rx, radiusY: ry, scale: sx, scaleY: sy, extendsEdges: flags & 1 != 0,
++                              within: flags & 4 != 0 ? SIMD4(x, y, width, height) : nil, linearLight: flags & 2 != 0)
+     }
+ 
+     private mutating func shaderInstance() -> LoomShaderInstance? {
+-        guard let cell = count(), let isGlyph = flag(), let glyph = text() else { return nil }
+-        return LoomShaderInstance(cell: cell, glyph: isGlyph ? glyph : nil)
++        guard let isGlyph = flag() else { return nil }
++        return isGlyph ? text().map(LoomShaderInstance.glyph) : count().map(LoomShaderInstance.cell)
+     }
+ 
+-    private mutating func singles(_ count: Int) -> [Float]? {
+-        var values: [Float] = []
+-        values.reserveCapacity(count)
+-        for _ in 0 ..< count {
+-            guard let bits = integer(4) else { return nil }
+-            values.append(Float(bitPattern: UInt32(bits)))
+-        }
+-        return values
++    private mutating func single() -> Float? {
++        integer(4).map { Float(bitPattern: UInt32($0)) }
+     }
+ }
+diff --git a/Sources/LoomUI/ShaderTextures.swift b/Sources/LoomUI/ShaderTextures.swift
+index e1008e6a42491b9e70df550d9d4332c8ec7e6f59..eb0cb4bfd7d0567f01471a9046ab6ea35e8e37bd 100644
+--- a/Sources/LoomUI/ShaderTextures.swift
++++ b/Sources/LoomUI/ShaderTextures.swift
+@@ -4,7 +4,9 @@ import LoomCore
+ import LoomCoreAnimationCA
+ import LoomGeometry
+ 
+-final class LoomShaderTexture: LoomShaderAtlas {
++final class LoomShaderTexture {
++    var cells: [LoomGlyphCell] = []
++    var glyphs: [String: Int] = [:]
+     let texture: MTLTexture
+     let sampler: MTLSamplerState
+     private let reservation: LoomTextureReservation
+@@ -30,7 +32,7 @@ final class LoomShaderTextures {
+ 
+     let specs: [LoomShaderTextureSpec]
+     private let slots: [Slot]
+-    weak var state: LoomShaderTextureConsumer?
++    weak var state: LoomShaderState?
+     private static let worker = DispatchQueue(label: "loom.shader.textures", qos: .userInitiated)
+     private(set) static var atlasResolutions = 0
+     private final class SharedTexture {
+@@ -49,7 +51,7 @@ final class LoomShaderTextures {
+     }
+     private(set) static var composedCaptures = 0
+ 
+-    init(_ specs: [LoomShaderTextureSpec], state: LoomShaderTextureConsumer, replacing previous: LoomShaderTextures? = nil) {
++    init(_ specs: [LoomShaderTextureSpec], state: LoomShaderState, replacing previous: LoomShaderTextures? = nil) {
+         self.specs = specs
+         let kept = previous?.slots ?? []
+         slots = specs.enumerated().map { index, spec in
+@@ -88,31 +90,27 @@ final class LoomShaderTextures {
+         }
+     }
+ 
+-    private func textureLayer(_ id: String, in host: LoomHost, for state: LoomShaderTextureConsumer) -> CALayer? {
+-        let consumer = state.consumerElement
+-        if let direct = host as? LoomMacPageView {
+-            guard let handle = direct.session.handle else { return nil }
+-            let request = LoomRustPacket(.list([.string("textureSource"), .string(id), .string(consumer?.style.id ?? "")]))
+-            guard let layer = direct.attachmentLayer(id: id), handle.nativeState(request.bytes) == 0 else { return nil }
+-            if let target = (state as? LoomShaderState)?.owner,
+-               layer === target || layer.isDescendant(of: target) || target.isDescendant(of: layer) { return nil }
+-            return layer
+-        }
+-        guard let view = host as? LoomView else { return nil }
+-        if let session = view.runtime.pageSession {
+-            guard let page = view.rustPage, page.isLive, session.owner === page else { return nil }
+-            let request = LoomRustPacket(.list([.string("textureSource"), .string(id), .string(consumer?.style.id ?? "")]))
+-            guard let layer = view.attachmentLayer(id: id), session.handle?.nativeState(request.bytes) == 0 else { return nil }
+-            if let target = (state as? LoomShaderState)?.owner ?? consumer?.appKitLayer,
+-               layer === target || layer.isDescendant(of: target) || target.isDescendant(of: layer) { return nil }
+-            return layer
+-        }
+-        return LoomElementTexture.source(id, for: consumer, in: view.runtime.root).flatMap(view.attachmentLayer(for:))
++    private func textureLayer(_ id: String, in view: any LoomPageView, for state: LoomShaderState) -> CALayer? {
++        let consumer = state.owner?.owner
++        let direct = (view as? LoomMacPageView)?.session.handle
++        let legacy = view as? LoomView, session = legacy?.runtime.pageSession
++        if let legacy {
++            guard let session else {
++                return LoomElementTexture.source(id, for: consumer, in: legacy.runtime.root).flatMap(legacy.attachmentLayer(for:))
++            }
++            guard let page = legacy.rustPage, page.isLive, session.owner === page else { return nil }
++        } else if direct == nil { return nil }
++        let request = LoomRustPacket(.list([.string("textureSource"), .string(id), .string(consumer?.style.id ?? "")]))
++        guard let layer = view.attachmentLayer(id: id), (direct ?? session?.handle)?.nativeState(request.bytes) == 0 else { return nil }
++        if let target = state.owner ?? (legacy == nil ? nil : consumer?.appKitLayer),
++           layer === target || layer.isDescendant(of: target) || target.isDescendant(of: layer) { return nil }
++        return layer
+     }
+ 
+     private func prepare() {
+-        guard let state, state.inputs === self, let (host, scale, generation, theme) = state.textureContext,
++        guard let state, state.inputs === self, let renderer = state.shaderHost, renderer.trust == .app,
+               let device = LoomShaders.shared.device else { return }
++        let host = renderer.hostView, scale = renderer.scale, generation = renderer.themeGeneration, theme = renderer.theme
+         var moving = false, filled = false
+         for slot in slots {
+             var signature = Hasher()
+@@ -157,7 +155,7 @@ final class LoomShaderTextures {
+                 (image, width, height) = (asset, asset.width, asset.height)
+                 signature.combine(ObjectIdentifier(asset))
+             case let .element(id):
+-                guard let host, let layer = textureLayer(id, in: host, for: state),
++                guard let host = host as? any LoomPageView, let layer = textureLayer(id, in: host, for: state),
+                       let pixels = LoomElementTexture.pixels(layer.bounds.size, scale: scale) else { clear(slot); continue }
+                 (width, height) = pixels
+                 var active = false, playing = false
+@@ -189,9 +187,8 @@ final class LoomShaderTextures {
+                 Self.composedCaptures += 1
+             } else if let source {
+                 guard let ctx = LoomShaderState.context(width, height) else { clear(slot); continue }
+-                ctx.translateBy(x: 0, y: CGFloat(height))
+-                ctx.scaleBy(x: scale, y: -scale)
+-                ctx.translateBy(x: -source.bounds.minX, y: -source.bounds.minY)
++                let canvas = LoomCaptureCanvas(width: width, height: height, scale: scale)
++                ctx.concatenate(canvas.transform(for: source.bounds))
+                 source.render(in: ctx)
+                 guard let capture = ctx.makeImage() else { clear(slot); continue }
+                 image = capture
+@@ -258,7 +255,7 @@ final class LoomShaderTextures {
+     private static func sharedKey(_ signature: Int, _ spec: LoomShaderTextureSpec) -> Int {
+         var h = Hasher()
+         h.combine(signature); h.combine(spec.wrap); h.combine(spec.filter)
+-        h.combine(spec.mipmapped); h.combine(spec.columns); h.combine(spec.rows)
++        h.combine(spec.mipmapped)
+         return h.finalize()
+     }
+ 
+@@ -348,11 +345,12 @@ final class LoomShaderTextures {
+             guard let image = layout?.render() ?? rawImage, let ctx = LoomShaderState.context(width, height) else { return nil }
+             ctx.setBlendMode(.copy)
+             ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+-            guard let raster = ctx.makeImage(), let data = raster.dataProvider?.data, CFDataGetLength(data) == raster.bytesPerRow * height,
++            guard let bytes = ctx.data,
+                   let made = LoomShaders.shared.makeTexture(width: width, height: height, format: .bgra8Unorm, mipmapped: spec.mipmapped) else { return nil }
+             texture = made
+-            let bytes = Array(data as Data)
+-            texture.replace(region: region, mipmapLevel: 0, withBytes: bytes, bytesPerRow: raster.bytesPerRow)
++            withExtendedLifetime(ctx) {
++                texture.replace(region: region, mipmapLevel: 0, withBytes: bytes, bytesPerRow: ctx.bytesPerRow)
++            }
+         }
+         if spec.mipmapped, texture.mipmapLevelCount > 1 {
+             guard let queue = LoomShaders.shared.queue, let buffer = queue.makeCommandBuffer(), let blit = buffer.makeBlitCommandEncoder() else { return nil }
+@@ -363,34 +361,15 @@ final class LoomShaderTextures {
+         }
+         let result = LoomShaderTexture(texture: texture, sampler: sampler, reservation: reservation)
+         if spec.mipmapped { result.source = rawImage }
+-        result.columns = spec.columns
+-        result.rows = spec.rows
+         if let layout {
+-            let cells = layout.cells()
+-            result.glyphCells = cells.byGlyph
+-            result.orderedCells = cells.ordered
++            result.cells = layout.placements
++            result.glyphs = Dictionary(zip(layout.glyphs, layout.placements.indices), uniquingKeysWith: { $1 })
+         }
+         return result
+     }
+ }
+ 
+-typealias LoomShaderTextureContext = (host: LoomHost?, scale: CGFloat, generation: Int, theme: LoomTheme)
+-
+-protocol LoomShaderTextureConsumer: AnyObject {
+-    var textureContext: LoomShaderTextureContext? { get }
+-    var inputs: LoomShaderTextures? { get }
+-    var consumerElement: Element? { get }
+-    var usesManualClock: Bool { get }
+-    func inputsChanged()
+-}
+-
+-extension LoomShaderState: LoomShaderTextureConsumer {
+-    var consumerElement: Element? { owner?.owner }
+-    var textureContext: LoomShaderTextureContext? {
+-        guard let host = shaderHost, host.trust == .app else { return nil }
+-        return (host.hostView, host.scale, host.themeGeneration, host.theme)
+-    }
+-
++extension LoomShaderState {
+     var usesManualClock: Bool {
+         #if DEBUG || LOOM_TEST_CLOCK
+         return manualClock != nil
+diff --git a/Sources/LoomUI/Shaders.swift b/Sources/LoomUI/Shaders.swift
+index a7f59d8f8d223272891cd1ac4ec12a4fa0598232..5e27331a2a95f4be84e78f727167a1bf7da56841 100644
+--- a/Sources/LoomUI/Shaders.swift
++++ b/Sources/LoomUI/Shaders.swift
+@@ -64,7 +64,13 @@ public final class LoomShaders {
+         return texture
+     }()
+     private(set) lazy var defaultSampler: MTLSamplerState? = device?.makeSamplerState(descriptor: MTLSamplerDescriptor())
+-    private(set) lazy var passBuiltins = ["loom_pass_blur", "loom_pass_copy"].compactMap(builtinPipeline)
++    private(set) lazy var passBuiltins: [MTLRenderPipelineState] = {
++        guard let device, let vertex, let builtin = libraries.last else { return [] }
++        return ["loom_pass_blur", "loom_pass_copy"].compactMap { name in
++            guard let fragment = builtin.makeFunction(name: name) else { return nil }
++            return device.pipeline(vertex, fragment)
++        }
++    }()
+     static let internalFunctions: Set<String> = ["loom_pass_blur", "loom_pass_copy", "pass_blur", "pass_copy",
+                                                  "canvas_vert", "glass_frag",
+                                                  "tint_frag", "rim_frag", "foreground_frag", "glass_frag_sdf", "tint_frag_sdf", "rim_frag_sdf", "foreground_frag_sdf", "gc_vert", "gc_vibrant_frag", "gc_vibrant_off_frag", "gc_soften_frag", "gc_over_frag", "gc_over_p_frag", "gc_group_frag", "gc_displace_native_frag", "gc_mix_frag", "gc_lift_frag", "gc_most_frag", "gc_clip_frag", "loom_glass_diff_frag", "loom_glass_diff_keep_frag", "loom_glass_under_frag", "loom_glass_diff_frag_merged", "loom_glass_diff_keep_frag_merged", "tint_frag_merged", "tint_frag_sdf_merged", "rim_frag_merged", "rim_frag_sdf_merged", "loom_glass_over_frag", "loom_glass_stack_frag",
+@@ -187,49 +193,34 @@ public final class LoomShaders {
+ 
+     private lazy var instanceVertex: MTLFunction? = function("loom_instance_vertex")
+ 
+-    func instancePipeline(_ name: String, library key: Int? = nil, place: String? = nil) -> MTLRenderPipelineState? {
+-        let cacheKey = (key.map { "\($0):" } ?? "") + "instance:" + name + (place.map { "@" + $0 } ?? "")
++    func pipeline(_ name: String, library key: Int? = nil, instances: Bool = false, place: String? = nil) -> MTLRenderPipelineState? {
++        let target = instances ? "instance:" + name + (place.map { "@" + $0 } ?? "") : name
++        let cacheKey = key.map { "\($0):\(target)" } ?? target
+         if let p = pipelines[cacheKey] { return p }
+         guard !missing.contains(cacheKey), let device else { return nil }
+-        if let key, documentLibraries[key] == nil { return nil }
+-        if place != nil && key == nil { return nil }
+-        let placed = place.flatMap { p in key.flatMap { documentLibraries[$0]?.makeFunction(name: p) } }
+-        guard let vertex = place == nil ? instanceVertex : placed else {
+-            missing.insert(cacheKey)
+-            return nil
++        let scattered = !instances && LoomShaderCode.scattered.contains(name)
++        if !instances {
++            guard vertex != nil, !Self.internalFunctions.contains(name) else { return nil }
++            if scattered, key != nil { return pipeline(name) }
++        }
++        let document = key.flatMap { documentLibraries[$0] }
++        if key != nil && document == nil { return nil }
++        let entry: MTLFunction?
++        if instances, let place {
++            guard let document else { return nil }
++            entry = document.makeFunction(name: place)
++        } else {
++            entry = instances ? instanceVertex : (scattered ? scatterVertex : vertex)
+         }
+-        let own = key.flatMap { documentLibraries[$0]?.makeFunction(name: name) }
+-        if key != nil && own == nil { return place == nil ? instancePipeline(name, library: nil) : nil }
+-        let fragment = own ?? function(name, prefixed: true)
+-        guard fragment != nil, let p = device.pipeline(vertex, fragment, blends: true) else {
++        guard let entry else {
+             missing.insert(cacheKey)
+             return nil
+         }
+-        pipelines[cacheKey] = p
+-        return p
+-    }
+-
+-    private func builtinLibrary() -> MTLLibrary? {
+-        guard let device else { return nil }
+-        return LoomShaders.builtinBundle().flatMap { try? device.makeDefaultLibrary(bundle: $0) }
+-    }
+-
+-    private func builtinPipeline(_ function: String) -> MTLRenderPipelineState? {
+-        guard let device, let vertex, let fragment = builtinLibrary()?.makeFunction(name: function) else { return nil }
+-        return device.pipeline(vertex, fragment)
+-    }
+-
+-    func pipeline(_ name: String, library key: Int? = nil) -> MTLRenderPipelineState? {
+-        let cacheKey = key.map { "\($0):\(name)" } ?? name
+-        if let p = pipelines[cacheKey] { return p }
+-        guard !missing.contains(cacheKey), !LoomShaders.internalFunctions.contains(name), let device = device, let vertex = vertex else { return nil }
+-        let scattered = LoomShaderCode.scattered.contains(name)
+-        if scattered, key != nil { return pipeline(name, library: nil) }
+-        if key != nil, documentLibraries[key!] == nil { return nil }
+-        let own = key.flatMap { documentLibraries[$0]?.makeFunction(name: name) }
+-        if key != nil && own == nil { return pipeline(name, library: nil) }
+-        let fragment = own ?? function(name, prefixed: true)
+-        guard fragment != nil, let p = device.pipeline(scattered ? scatterVertex : vertex, fragment, blends: scattered) else {
++        let own = document?.makeFunction(name: name)
++        if document != nil && own == nil {
++            return instances && place != nil ? nil : pipeline(name, instances: instances)
++        }
++        guard let fragment = own ?? function(name, prefixed: true), let p = device.pipeline(entry, fragment, blends: instances || scattered) else {
+             missing.insert(cacheKey)
+             return nil
+         }
+@@ -283,20 +274,19 @@ public final class LoomShaders {
+         if made.finish() { batchCount += 1 }
+     }
+ 
+-    static func refresh(after host: LoomShaderHost? = nil) {
++    static func refresh() {
+         guard let s = instance else { return }
+         autoreleasepool {
+             batched {
+                 for state in s.states.all {
+-                    if let host, state.fill, state.shaderHost !== host { continue }
+-                    if host == nil || state.shaderHost === host { state.inputs?.refresh() }
++                    state.inputs?.refresh()
+                     state.refresh()
+                 }
+             }
+         }
+     }
+ 
+-    static func refreshElementInputs(after host: LoomShaderHost) {
++    static func refreshElementInputs(after host: LoomPageLayers) {
+         for state in instance?.states.all ?? [] where state.shaderHost === host && state.inputs?.capturesElements == true {
+             state.inputs?.refresh()
+         }
+@@ -318,9 +308,9 @@ public final class LoomShaders {
+         autoreleasepool {
+             for state in states { state.prepareCapture() }
+             LoomLayerTransaction.flush()
+-            LoomLayerTransaction.begin(animated: false)
+-            batched { for state in states { state.captureIfNeeded() } }
+-            LoomLayerTransaction.commit()
++            LoomLayerTransaction.still {
++                batched { for state in states { state.captureIfNeeded() } }
++            }
+         }
+     }
+ 
+@@ -347,9 +337,7 @@ public final class LoomShaders {
+         refreshScheduled = true
+         DispatchQueue.main.async {
+             refreshScheduled = false
+-            LoomLayerTransaction.begin(animated: false)
+-            refresh()
+-            LoomLayerTransaction.commit()
++            LoomLayerTransaction.still(refresh)
+         }
+     }
+ }
+@@ -403,9 +391,7 @@ final class LoomShaderBatch {
+         }
+         buffer.commit()
+         buffer.waitUntilScheduled()
+-        LoomLayerTransaction.begin(animated: false)
+-        shows.forEach { $0() }
+-        LoomLayerTransaction.commit()
++        LoomLayerTransaction.still { shows.forEach { $0() } }
+         return true
+     }
+ 
+@@ -623,7 +609,7 @@ final class LoomShaderState {
+     var still = false
+     private(set) var stillKey: Int?
+     weak var owner: LoomLayer?
+-    weak var shaderHost: LoomShaderHost?
++    weak var shaderHost: LoomPageLayers?
+     var name = ""
+     var library: Int?
+     var budget: Double = 0.008
+@@ -643,7 +629,7 @@ final class LoomShaderState {
+     private var needsDraw = true
+     private var dynamic = false
+     private var needsCapture = false
+-    private var preparedSize: SIMD2<Int>?
++    private var preparedSize: (width: Int, height: Int)?
+     var waitsForCapture: Bool { needsCapture }
+     var inputs: LoomShaderTextures?
+     var holdsTexture: Bool { texture != nil }
+@@ -653,7 +639,6 @@ final class LoomShaderState {
+     private(set) var list: LoomShaderList?
+     private var placed: (list: LoomShaderList?, atlas: LoomShaderTexture)?
+     let run = LoomSceneRun(pool: LoomPassTexturePool.shared)
+-    weak var host: AnyObject?
+     private static var passUsers = 0
+ 
+     #if DEBUG || LOOM_TEST_CLOCK
+@@ -740,22 +725,25 @@ final class LoomShaderState {
+     private func placedList(_ atlas: LoomShaderTexture?) -> LoomShaderList? {
+         guard let atlas, place == nil, let list, let instances, !instances.isEmpty else { return list }
+         if let placed, placed.atlas === atlas { return placed.list }
+-        let whole = LoomAtlasCell(uv: [0, 0, 1, 1], size: (0, 0), offset: (0, 0))
+-        let cells = instances.flatMap { (atlas.cell(index: $0.cell, glyph: $0.glyph) ?? whole).floats }
+-        placed = (list.placing(cells, count: instances.count), atlas)
++        let indices = instances.map { instance in
++            switch instance {
++            case let .cell(index): index
++            case let .glyph(name): atlas.glyphs[name] ?? atlas.cells.count
++            }
++        }
++        placed = (list.placing(atlas.cells, cellCount: atlas.cells.count, indices: indices, count: indices.count), atlas)
+         return placed?.list
+     }
+ 
+     func frame(_ programs: [MTLRenderPipelineState], over content: MTLTexture?, time: Float) -> LoomShaderFrame? {
+-        let shaders = LoomShaders.shared, bindings = inputs?.bindings ?? []
+-        guard let list = placedList(bindings.first ?? nil), let empty = shaders.placeholder, let sampler = shaders.defaultSampler else { return nil }
+-        let atlases = (0 ..< 2).map { bindings.indices.contains($0) ? bindings[$0] : nil }
+-        return LoomShaderFrame(run: run, list: list, programs: programs, pictures: [content ?? empty] + atlases.map { $0?.texture ?? empty },
+-                               samplers: atlases.map { $0?.sampler ?? sampler }, bindings: bindings, time: time, isStill: !animated && !still)
++        let shaders = LoomShaders.shared, first = inputs?.binding(0), second = inputs?.binding(1)
++        guard let list = placedList(first), let empty = shaders.placeholder, let sampler = shaders.defaultSampler else { return nil }
++        return LoomShaderFrame(run: run, list: list, programs: programs, pictures: [content ?? empty, first?.texture ?? empty, second?.texture ?? empty],
++                               samplers: [first?.sampler ?? sampler, second?.sampler ?? sampler], bindings: inputs?.bindings ?? [], time: time, isStill: !animated && !still)
+     }
+ 
+     func programs(_ shaders: LoomShaders) -> [MTLRenderPipelineState]? {
+-        guard let first = instances != nil ? shaders.instancePipeline(name, library: library, place: place) : shaders.pipeline(name, library: library) else { return nil }
++        guard let first = shaders.pipeline(name, library: library, instances: instances != nil, place: place) else { return nil }
+         guard !passes.isEmpty else { return [first] }
+         let names = passes.compactMap(\.name), own = names.compactMap { name in
+             shaders.tripped.contains("\(library ?? 0):\(name)") ? nil : shaders.pipeline(name, library: library)
+@@ -793,9 +781,7 @@ final class LoomShaderState {
+         }
+         if spec.animated != animated {
+             animated = spec.animated
+-            #if DEBUG || LOOM_TEST_CLOCK
+-            if manualClock != nil { return }
+-            #endif
++            if usesManualClock { return }
+             if animated { LoomShaderTicker.shared.add(self) } else { LoomShaderTicker.shared.remove(self) }
+         }
+     }
+@@ -821,11 +807,11 @@ final class LoomShaderState {
+     func captureIfNeeded() {
+         guard needsCapture, let owner = owner else { return }
+         if pending(source) { return }
+-        guard preparedSize == LoomShaderState.pixelSize(owner) else {
++        guard let preparedSize, preparedSize == LoomCaptureCanvasGeometry.pixelSize(boundsSize: owner.bounds.size, scale: owner.contentsScale) else {
+             LoomShaders.scheduleCaptures()
+             return
+         }
+-        preparedSize = nil
++        self.preparedSize = nil
+         needsCapture = false
+         signature = currentSignature()
+         capture()
+@@ -867,17 +853,11 @@ final class LoomShaderState {
+     private(set) var captures = 0, draws = 0, refreshes = 0
+     private var framesInFlight = 0
+ 
+-    private static func pixelSize(_ owner: LoomLayer) -> SIMD2<Int> {
+-        let scale = owner.contentsScale
+-        return SIMD2(Int((owner.bounds.width * scale).rounded(.up)), Int((owner.bounds.height * scale).rounded(.up)))
+-    }
+-
+     func prepareCapture(firstFrame: Bool = false) {
+         guard needsCapture, let owner = owner else { return }
+-        let size = LoomShaderState.pixelSize(owner)
+-        preparedSize = size
+-        let scale = owner.contentsScale
+-        let pw = size.x, ph = size.y
++        let layout = LoomCaptureCanvas(covering: owner.bounds.size, scale: owner.contentsScale)
++        let pw = layout.width, ph = layout.height
++        preparedSize = (pw, ph)
+         guard !software, pw > 0, ph > 0, pw <= 8192, ph <= 8192, let queue = LoomShaders.shared.queue else {
+             texture = nil
+             renderer = nil
+@@ -888,13 +868,13 @@ final class LoomShaderState {
+         }
+         let space = displaySpace
+         if drawSpace !== space { drawSpace = space; metalLayer?.colorspace = space }
+-        let frame = CGRect(x: 0, y: 0, width: pw, height: ph)
++        let frame = layout.frame
+         if renderer?.bounds != frame || rendererSpace !== space {
+             rendererSpace = space
+             renderer = texture.map { LoomCaptureRenderers.take($0, space: space, queue: queue) }
+             renderer?.bounds = frame
+         }
+-        let transform = CATransform3DScale(CATransform3DMakeTranslation(0, CGFloat(ph), 0), scale, -scale, 1)
++        let transform = CATransform3DMakeAffineTransform(layout.transform)
+         if canvas.frame != frame { canvas.frame = frame }
+         if !CATransform3DEqualToTransform(canvas.sublayerTransform, transform) { canvas.sublayerTransform = transform }
+         if source.superlayer !== canvas { canvas.addSublayer(source) }
+@@ -942,7 +922,7 @@ final class LoomShaderState {
+         if let clock, clock.name == next.name {
+             clock.set(next, now: now)
+         } else {
+-            clock = LoomShaderClockState.make(next, view: host, now: now)
++            clock = LoomShaderClockState.make(next, view: shaderHost?.hostView, now: now)
+         }
+     }
+ 
+@@ -990,18 +970,14 @@ final class LoomShaderState {
+         }
+         let scale = owner.contentsScale
+         let size = owner.bounds.size
+-        let pw = Int((size.width * scale).rounded(.up)), ph = Int((size.height * scale).rounded(.up))
++        let (pw, ph) = LoomCaptureCanvasGeometry.pixelSize(boundsSize: size, scale: scale)
+         guard pw > 0, ph > 0 else { return }
+         if !fill && texture == nil {
+             needsCapture = true
+             LoomShaders.scheduleCaptures()
+             return
+         }
+-        #if DEBUG || LOOM_TEST_CLOCK
+-        let moving = animated && manualClock == nil
+-        #else
+-        let moving = animated
+-        #endif
++        let moving = animated && !usesManualClock
+         let time = LoomShaderSpec.seconds(from: shaderTime, still: still, moving: moving)
+         guard let frame = self.frame(programs, over: fill ? nil : texture, time: time), frame.list.width == pw, frame.list.height == ph else { return }
+         let continuous = moving && snapshot == nil
+@@ -1089,15 +1065,24 @@ final class LoomShaderState {
+ 
+     private func drawSoftware(_ owner: LoomLayer) {
+         let shown = passes
+-        guard !fill, instances == nil, LoomSoftwarePasses.supports(name: name, passes: shown) else {
++        guard !fill, instances == nil, LoomSoftwarePassPolicy.supports(name: name, passes: shown) else {
+             owner.endShading()
+             return
+         }
+         let scale = owner.contentsScale
+         let size = owner.bounds.size
+-        let pw = Int((size.width * scale).rounded(.up)), ph = Int((size.height * scale).rounded(.up))
+-        guard pw > 0, ph > 0 else { return }
+-        guard let captured = LoomSoftwarePasses.capture(source, width: pw, height: ph, scale: scale) else {
++        let layout = LoomCaptureCanvas(covering: size, scale: scale)
++        let width = layout.width, height = layout.height
++        guard width > 0, height > 0 else { return }
++        guard LoomSoftwarePassPolicy.acceptsPixels(width: width, height: height, maxPixels: LoomSoftwarePasses.maxPixels),
++              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
++                                  space: LoomRasterSpace.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
++            owner.endShading()
++            return
++        }
++        ctx.concatenate(layout.transform(for: source.bounds))
++        source.render(in: ctx)
++        guard let captured = ctx.makeImage() else {
+             owner.endShading()
+             return
+         }
+@@ -1119,11 +1104,11 @@ final class LoomShaderState {
+                     owner.endShading()
+                     return
+                 }
+-                LoomLayerTransaction.begin(animated: false)
+-                self.dropFrames()
+-                self.stillLayer.contents = blurred
+-                self.attach(self.stillLayer, to: owner, scale: scale)
+-                LoomLayerTransaction.commit()
++                LoomLayerTransaction.still {
++                    self.dropFrames()
++                    self.stillLayer.contents = blurred
++                    self.attach(self.stillLayer, to: owner, scale: scale)
++                }
+             }
+         }
+     }
+@@ -1149,9 +1134,7 @@ final class LoomShaderState {
+             guard let self else { return }
+             self.retrying = false
+             guard self.needsDraw else { return }
+-            LoomLayerTransaction.begin(animated: false)
+-            self.refresh()
+-            LoomLayerTransaction.commit()
++            LoomLayerTransaction.still { self.refresh() }
+         }
+     }
+ 
+@@ -1227,20 +1210,6 @@ final class LoomShaderState {
+     private var rendererSpace: CGColorSpace?
+ }
+ 
+-extension LoomSoftwarePasses {
+-    static func capture(_ layer: CALayer, width: Int, height: Int, scale: CGFloat) -> CGImage? {
+-        guard width > 0, height > 0, width <= maxPixels / height,
+-              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+-                                  space: LoomRasterSpace.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+-        ctx.translateBy(x: 0, y: CGFloat(height))
+-        ctx.scaleBy(x: scale, y: -scale)
+-        let origin = layer.bounds.origin
+-        ctx.translateBy(x: -origin.x, y: -origin.y)
+-        layer.render(in: ctx)
+-        return ctx.makeImage()
+-    }
+-}
+-
+ extension LoomLayer {
+     func beginShading() -> LoomShaderState {
+         if let s = shader { return s }
+@@ -1273,13 +1242,7 @@ protocol LoomEffectHost: AnyObject {
+     var trust: LoomTrust { get }
+ }
+ 
+-protocol LoomShaderHost: LoomEffectHost {
+-    var nativeKinds: Set<NodeKind> { get }
+-    var shaderLibrary: Int? { get set }
+-    var portableShaders: Set<String> { get set }
+-}
+-
+-extension LoomShaderHost {
++extension LoomPageLayers {
+     func loadShaders(of document: Document, ready: @escaping () -> Void) {
+         var meta = document.meta
+         var shaders = LoomShaderCode.shaders(in: meta)
+@@ -1300,17 +1263,28 @@ extension LoomShaderHost {
+         return (shadedFrameInRoot(owner, frame: owner.bounds).map { CGRect(origin: CGPoint(x: $0.minX + r.minX, y: $0.minY + r.minY), size: r.size) }) ?? owner.convert(r, to: root)
+     }
+ 
+-    func bindShader(_ l: LoomLayer, _ kind: NodeKind, _ v: Value, passes: [LoomShaderPass], instances: [LoomShaderInstance]?, list: LoomShaderList?) {
++    func pageShader(_ reader: inout LoomRustReader, _ list: LoomShaderList?, size: CGSize, reusing old: LoomLayer?) -> LoomLayer? {
++        guard reader.byte() == 255, let spec = reader.value(), let (passes, instances) = reader.shaderParts(), reader.isAtEnd else { return nil }
++        let layer = old ?? LoomLayer()
++        layer.bounds.size = size
++        layer.contentsScale = scale
++        bindShader(layer, spec, passes: passes, instances: instances, list: list)
++        layer.shader?.inputs?.refresh()
++        if layer.shader?.fill == true { layer.shader?.refresh() }
++        return layer
++    }
++
++    private func bindShader(_ l: LoomLayer, _ v: Value, passes: [LoomShaderPass], instances: [LoomShaderInstance]?, list: LoomShaderList?) {
+         guard v != .null else { return l.endShading() }
+         let spec = LoomShaderSpec(v), name = spec.name, trusted = trust == .app
+         let library = trusted || portableShaders.contains(name) ? shaderLibrary : nil
+         let hasTextures = spec.textures != .null, textures = hasTextures ? LoomShaderTextureSpec.list(spec.textures) : nil
+         if hasTextures && (!trusted || textures == nil) { return l.endShading() }
+-        let software = LoomShaders.softwarePasses && !hasTextures && !spec.fill && !spec.animated && LoomSoftwarePasses.supports(name: name, passes: passes)
+-        guard !(l is ScrollLayer), !nativeKinds.contains(kind),
++        let software = LoomShaders.softwarePasses && !hasTextures && !spec.fill && !spec.animated && LoomSoftwarePassPolicy.supports(name: name, passes: passes)
++        guard !(l is ScrollLayer), !nativeKinds.contains(.rect),
+               trusted || LoomShaderCode.curated.contains(name) || portableShaders.contains(name),
+               software || LoomShaders.isAvailable && !LoomShaders.shared.tripped.contains("\(library ?? 0):\(name)")
+-                && (instances != nil ? LoomShaders.shared.instancePipeline(name, library: library, place: spec.place) : LoomShaders.shared.pipeline(name, library: library)) != nil
++                && LoomShaders.shared.pipeline(name, library: library, instances: instances != nil, place: spec.place) != nil
+         else { return l.endShading() }
+         let s = l.beginShading()
+         if s.software != software { s.software = software; s.dropStill(); s.dropFrames() }
+@@ -1324,7 +1298,7 @@ extension LoomShaderHost {
+             s.invalidateInputs()
+         }
+         s.budget = trusted ? 0.008 : 0.002
+-        s.host = hostView; s.shaderHost = self
++        s.shaderHost = self
+         s.update(spec, passes: passes, instances: instances, list: list)
+     }
+ }
+diff --git a/Sources/LoomUI/Shaders/LoomShaders.metal b/Sources/LoomUI/Shaders/LoomShaders.metal
+index 08154e6b0547fbeace3469c50b95be323b6d8687..61a1c74970ecf0b79144071d3aaab9b59e628d7c 100644
+--- a/Sources/LoomUI/Shaders/LoomShaders.metal
++++ b/Sources/LoomUI/Shaders/LoomShaders.metal
+@@ -439,8 +439,10 @@ fragment half4 loom_pass_copy(float4 frag [[position]], constant LoomUniforms &u
+     return source.sample(s, frag.xy / u.targetSize);
+ }
+ 
+-vertex LoomInstanceVertex loom_instance_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant LoomUniforms &u [[buffer(0)]], const device LoomInstanceData *instances [[buffer(1)]]) {
++vertex LoomInstanceVertex loom_instance_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant LoomUniforms &u [[buffer(0)]],
++    const device LoomInstanceData *instances [[buffer(1)]], constant uint &hasAtlas [[buffer(2)]]) {
+     LoomInstanceData d = instances[iid];
++    if (!hasAtlas) d.cellRect = float4(0, 0, 1, 1);
+     float2 corner = float2(float(vid & 1), float(vid >> 1));
+     float2 local = (corner - 0.5) * d.size * d.scale;
+     float c = cos(d.rotation), s = sin(d.rotation);
+diff --git a/Sources/LoomUI/SoftwarePasses.swift b/Sources/LoomUI/SoftwarePasses.swift
+index 3620adbfb1f153824576e9a7b186c64db30dc216..809ad5950f460282eea0785a636880282d4af09a 100644
+--- a/Sources/LoomUI/SoftwarePasses.swift
++++ b/Sources/LoomUI/SoftwarePasses.swift
+@@ -5,8 +5,6 @@ import LoomCore
+ extension LoomSoftwarePasses {
+     static let queue = DispatchQueue(label: "loom.shader.software", qos: .userInitiated)
+ 
+-    static func supports(name: String, passes: [LoomShaderPass]) -> Bool { LoomSoftwarePassPolicy.supports(name: name, passes: passes) }
+-
+     static func apply(_ passes: [LoomShaderPass], to image: CGImage, size: CGSize, scale: CGFloat) -> CGImage? {
+         let factor = downscaleFactor(largestRadius: LoomSoftwarePassPolicy.largestRadius(passes), width: image.width, height: image.height, scale: scale)
+         let target = LoomSoftwarePassPolicy.downscaleTarget(width: image.width, height: image.height, factor: factor)
+@@ -28,10 +26,8 @@ extension LoomSoftwarePasses {
+             source = drawn
+         }
+         guard let data = source.dataProvider?.data as Data?,
+-              let result = blurred(data, width: width, height: height, stride: source.bytesPerRow, passes: passes, size: size, scale: scale),
+-              let provider = CGDataProvider(data: result as CFData) else { return nil }
+-        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+-                       space: LoomRasterSpace.sRGB, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+-                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
++              let result = blurred(data, width: width, height: height, stride: source.bytesPerRow, passes: passes, size: size, scale: scale) else { return nil }
++        return LoomBitmap.image(result, width: width, height: height, bytesPerRow: width * 4, space: LoomRasterSpace.sRGB,
++                                bits: 8, format: CGImageAlphaInfo.premultipliedLast.rawValue)
+     }
+ }
+diff --git a/Tests/LoomUIPortableTests/ShaderInstancePackingTests.swift b/Tests/LoomUIPortableTests/ShaderInstancePackingTests.swift
+deleted file mode 100644
+index 497005a74bfd2b3a4d34c2f02f3ae0ddfd144c59..0000000000000000000000000000000000000000
+--- a/Tests/LoomUIPortableTests/ShaderInstancePackingTests.swift
++++ /dev/null
+@@ -1,23 +0,0 @@
+-import XCTest
+-@_spi(LoomDesktop) @testable import LoomUI
+-
+-final class ShaderInstancePackingTests: XCTestCase {
+-    func testGridCellsWrapAndKeepAnUnsizedInstanceUnsized() {
+-        let atlas = LoomShaderAtlas()
+-        XCTAssertNil(atlas.cell(index: 0, glyph: nil))
+-        atlas.columns = 4
+-        atlas.rows = 2
+-        XCTAssertEqual(atlas.cell(index: 6, glyph: nil), LoomAtlasCell(uv: [0.5, 0.5, 0.25, 0.5], size: (0, 0), offset: (0, 0)))
+-        XCTAssertEqual(atlas.cell(index: 9, glyph: nil), atlas.cell(index: 1, glyph: nil))
+-    }
+-
+-    func testGlyphSizesAndOffsetsAnUnsizedInstance() {
+-        let glyph = LoomAtlasCell(uv: [0, 0, 0.5, 1], size: (12, 16), offset: (3, -2))
+-        let atlas = LoomShaderAtlas()
+-        atlas.glyphCells = ["a": glyph]
+-        atlas.orderedCells = [glyph]
+-        XCTAssertEqual(atlas.cell(index: 0, glyph: nil), glyph)
+-        XCTAssertNil(atlas.cell(index: 1, glyph: nil))
+-        XCTAssertNil(atlas.cell(index: 0, glyph: "b"))
+-    }
+-}
+diff --git a/Tests/LoomUIPortableTests/ShaderTextureSpecTests.swift b/Tests/LoomUIPortableTests/ShaderTextureSpecTests.swift
+index f7245b5f032c884d41fd6ed30243f9e846b45e7d..6a9399f4033b80de4bfccc608649a26c2a609b6a 100644
+--- a/Tests/LoomUIPortableTests/ShaderTextureSpecTests.swift
++++ b/Tests/LoomUIPortableTests/ShaderTextureSpecTests.swift
+@@ -11,11 +11,10 @@ final class ShaderTextureSpecTests: XCTestCase {
+                                                    "filter": .string("trilinear"), "grid": .list([.int(2), .int(3)])])))
+             XCTAssertEqual(spec.wrap, wrap)
+             XCTAssertTrue(spec.mipmapped)
+-            XCTAssertEqual(spec.columns, 2)
+-            XCTAssertEqual(spec.rows, 3)
+         }
+         XCTAssertEqual(Spec(.record(["asset": .string("tile"), "filter": .string("nearest")]))?.filter, .nearest)
+         XCTAssertNil(Spec(.record(["asset": .string("tile"), "grid": .list([.int(0), .int(3)])])))
++        XCTAssertNil(Spec(.record(["asset": .string("tile"), "grid": .list([.int(2), .int(257)])])))
+         XCTAssertNil(Spec(.record(["element": .string("view"), "wrap": .string("unknown")])))
+         XCTAssertNil(Spec(.record(["asset": .string("tile"), "filter": .string("unknown")])))
+         XCTAssertNil(Spec(.record(["asset": .string("")])))
+diff --git a/Tests/LoomUITests/ShaderFastPathTests.swift b/Tests/LoomUITests/ShaderFastPathTests.swift
+index c967852948831bbbe4bb92e2c8ecb4c700f465ed..366f00d03a1b5837c88d7f8575848d5869ba0ed5 100644
+--- a/Tests/LoomUITests/ShaderFastPathTests.swift
++++ b/Tests/LoomUITests/ShaderFastPathTests.swift
+@@ -19,7 +19,7 @@ final class ShaderFastPathTests: XCTestCase {
+     }
+ 
+     @MainActor func testUpdatesWithoutChangesSkipTheFullRenderBesideAMetalView() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let (view, window) = try host(##"""
+         state label = "a"
+         VStack {
+@@ -112,7 +112,7 @@ final class ShaderFastPathTests: XCTestCase {
+     }
+ 
+     @MainActor func testMotionBesideAMetalViewTakesTheMotionPath() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let (view, window) = try host(##"""
+         state fade = 1
+         ZStack {
+@@ -132,7 +132,7 @@ final class ShaderFastPathTests: XCTestCase {
+     }
+ 
+     @MainActor func testInstanceAndArgumentChangesRedrawThroughTheUniformPath() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let (view, window) = try host(##"""
+         state x = 4
+         state tint = "#FF0000"
+@@ -169,7 +169,7 @@ final class ShaderFastPathTests: XCTestCase {
+     }
+ 
+     @MainActor func testARenderRefreshesOnlyItsOwnMetalViews() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let source = ##"""
+         state wide = 16
+         ZStack {
+@@ -193,7 +193,7 @@ final class ShaderFastPathTests: XCTestCase {
+     }
+ 
+     @MainActor func testMetalViewsWithTheSameGlyphAtlasShareOneTexture() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let (view, window) = try host(#"""
+         state extra = false
+         VStack {
+@@ -216,7 +216,7 @@ final class ShaderFastPathTests: XCTestCase {
+     }
+ 
+     @MainActor func testAMountedGlyphMetalViewDrawsItsGlyphsInTheSameUpdate() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let (view, window) = try host(#"""
+         state shown = false
+         ZStack {
+@@ -234,7 +234,7 @@ final class ShaderFastPathTests: XCTestCase {
+     }
+ 
+     @MainActor func testAGlyphAtlasResolvesItsFontOncePerThemeAndScale() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let (view, window) = try host(#"""
+         state wide = 60
+         state x = 4
+@@ -254,7 +254,7 @@ final class ShaderFastPathTests: XCTestCase {
+         XCTAssertNotNil(state.inputs?.bindings.first ?? nil)
+     }
+     @MainActor func testADynamicMetalViewNeverWaitsForAFreeImage() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let (view, window) = try host(##"""
+         state x = 0
+         ZStack {
+@@ -295,7 +295,7 @@ final class ShaderFastPathTests: XCTestCase {
+     }
+ 
+     @MainActor func testAFillingMetalViewLeavesItsUnusedSourceLayerAlone() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let (view, window) = try host(##"""
+         state x = 4
+         ZStack {
+@@ -339,7 +339,7 @@ final class ShaderFastPathTests: XCTestCase {
+     }
+ 
+     @MainActor func testAMetalViewThatGoesAwayLendsItsImagesToTheNextOne() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         LoomShaderSurfacePool.shared.removeAll()
+         let space = LoomRasterSpace.sRGB
+         let first = LoomShaderFrames()
+diff --git a/Tests/LoomUITests/ShaderGlyphAtlasTests.swift b/Tests/LoomUITests/ShaderGlyphAtlasTests.swift
+index c0ed9f37147355dc4d1646da364fae27c1e2c946..137ae6b095070950b12598556c9b08f11beb8f03 100644
+--- a/Tests/LoomUITests/ShaderGlyphAtlasTests.swift
++++ b/Tests/LoomUITests/ShaderGlyphAtlasTests.swift
+@@ -24,9 +24,8 @@ final class ShaderGlyphAtlasTests: XCTestCase {
+         let font = NSFont.systemFont(ofSize: 30, weight: .bold)
+         let layout = try XCTUnwrap(LoomGlyphAtlasLayout(glyphs: ["0", "1", "7", "g", "W", ","], font: font, scale: 2))
+         XCTAssertEqual(layout.pixelWidth, layout.columns * layout.cellPixels.width)
+-        let cells = layout.cells()
+-        XCTAssertEqual(cells.ordered.count, 6)
+-        let g = try XCTUnwrap(cells.byGlyph["g"])
++        XCTAssertEqual(layout.placements.count, 6)
++        let g = layout.placements[try XCTUnwrap(layout.glyphs.firstIndex(of: "g"))]
+         XCTAssertEqual(g.size.0 * 2, Float(layout.cellPixels.width), accuracy: 0.001)
+         let image = try XCTUnwrap(layout.render())
+         XCTAssertEqual(image.width, layout.pixelWidth)
+@@ -52,9 +51,8 @@ final class ShaderGlyphAtlasTests: XCTestCase {
+         let font = NSFont.systemFont(ofSize: 34, weight: .bold)
+         XCTAssertNotNil(LoomShaderTextureSpec(.record(["glyphs": .string("12"), "outline": .bool(true)])))
+         let layout = try XCTUnwrap(LoomGlyphAtlasLayout(outlines: ["1", "8", "."], font: font, scale: 2))
+-        let cells = layout.cells()
+         for glyph in ["1", "8", "."] {
+-            let cell = try XCTUnwrap(cells.byGlyph[glyph])
++            let cell = layout.placements[try XCTUnwrap(layout.glyphs.firstIndex(of: glyph))]
+             let outline = try XCTUnwrap(LoomGlyphAtlasLayout(outlines: [glyph], font: font, scale: 2)?.outlines.first)
+             XCTAssertEqual(Double(cell.size.0), Double(outline.rect.width), accuracy: 0.001, glyph)
+             XCTAssertEqual(Double(cell.size.1), Double(outline.rect.height), accuracy: 0.001, glyph)
+@@ -71,7 +69,7 @@ final class ShaderGlyphAtlasTests: XCTestCase {
+ 
+     #if DEBUG || LOOM_TEST_CLOCK
+     @MainActor func testInstancedGlyphsMatchCoreText() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let document = try LoomCompiler.compile(#"""
+         state digits = [["glyph": "7", "x": 4, "y": 30], ["glyph": "2", "x": 30, "y": 30]]
+         MetalView("atlas", instances: digits, textures: [["glyphs": "0123456789", "size": 28, "weight": "bold", "filter": "nearest"]]).frame(width: 60, height: 40).id("target")
+@@ -81,7 +79,8 @@ final class ShaderGlyphAtlasTests: XCTestCase {
+         clock.advance()
+         let state = try XCTUnwrap(view.mountedLayer("target")?.shader)
+         let atlas = try XCTUnwrap(state.inputs?.bindings.first ?? nil)
+-        XCTAssertEqual(atlas.glyphCells.count, 10)
++        XCTAssertEqual(atlas.glyphs.count, 10)
++        XCTAssertEqual(atlas.cells.count, 10)
+         let scale = view.renderer.scale
+         let width = Int(60 * scale), height = Int(40 * scale)
+         let got = bytes(try state.picture())
+@@ -109,7 +108,7 @@ final class ShaderGlyphAtlasTests: XCTestCase {
+     }
+ 
+     @MainActor func testAGlyphWithItsOwnSizeFillsItsRectangle() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let document = try LoomCompiler.compile(#"""
+         MetalView("atlas", instances: [["glyph": "8", "x": 30, "y": 20, "width": 20, "height": 20]], textures: [["glyphs": "8", "size": 28, "weight": "bold"]])
+             .frame(width: 60, height: 40).id("target")
+@@ -125,7 +124,7 @@ final class ShaderGlyphAtlasTests: XCTestCase {
+     }
+ 
+     @MainActor func testAShaderReadsTheBoxOfItsGlyph() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         var document = try LoomCompiler.compile(#"""
+         shader box """
+         LOOM_INSTANCE(box) {
+@@ -138,7 +137,9 @@ final class ShaderGlyphAtlasTests: XCTestCase {
+         """#, trust: .app)
+         try LoomShaderBuild.embedLibrary(&document, file: "box.loom")
+         let state = try ShadedPage(document, width: 120, height: 60).state
+-        let atlas = try XCTUnwrap(state.inputs?.bindings.first ?? nil), cell = try XCTUnwrap(atlas.cell(index: 0, glyph: "8")), picture = bytes(try state.picture())
++        let atlas = try XCTUnwrap(state.inputs?.binding(0))
++        let cell = atlas.cells[try XCTUnwrap(atlas.glyphs["8"])]
++        let picture = bytes(try state.picture())
+         let edges = [cell.offset.0 - cell.size.0 / 2, cell.offset.1 - cell.size.1 / 2, cell.size.0, cell.size.1]
+         for (index, center) in [20, 60].enumerated() {
+             let at = ((40 + Int(cell.offset.1)) * 120 + center + Int(cell.offset.0)) * 4
+diff --git a/Tests/LoomUITests/ShaderInstanceTests.swift b/Tests/LoomUITests/ShaderInstanceTests.swift
+index 958452c6514eb3b9102e184364ad4df2557a3196..75ca597292a6e910630917a7d08bc70e85c27931 100644
+--- a/Tests/LoomUITests/ShaderInstanceTests.swift
++++ b/Tests/LoomUITests/ShaderInstanceTests.swift
+@@ -31,7 +31,7 @@ final class ShaderInstanceTests: XCTestCase {
+     """##
+ 
+     @MainActor func testPlacedInstancesAreComputedOnTheGPUFromTheirIndex() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let document = try LoomCompiler.compile(Self.placed, trust: .untrusted)
+         let view = openPage(document: document, frame: CGRect(x: 0, y: 0, width: 24, height: 8), trust: .untrusted)
+         let window = makeWindow(view)
+@@ -44,7 +44,7 @@ final class ShaderInstanceTests: XCTestCase {
+             tries += 1
+         }
+         let state = try XCTUnwrap(view.mountedLayer("target")?.shader), scale = Int(view.renderer.scale)
+-        XCTAssertEqual(state.instances?.count, 3)
++        XCTAssertEqual(state.instances, [])
+         XCTAssertEqual(state.place, "dotsPlace")
+         var picture = try state.picture()
+         XCTAssertEqual(pixel(picture, 4, 4, scale: scale), [255, 0, 0, 255])
+@@ -60,7 +60,7 @@ final class ShaderInstanceTests: XCTestCase {
+     }
+ 
+     @MainActor func testPlacedInstancesDrawWithATexture() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let source = Self.placed.replacingOccurrences(of: #"place: "dotsPlace")"#, with: #"place: "dotsPlace", textures: [["glyphs": "8", "size": 28]])"#)
+         var document = try LoomCompiler.compile(source, trust: .app)
+         try LoomShaderBuild.embedLibrary(&document, file: "placed.loom")
+@@ -70,14 +70,14 @@ final class ShaderInstanceTests: XCTestCase {
+     }
+ 
+     @MainActor func testEveryOneOfManyInstancesIsDrawn() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let state = try ShadedPage(##"MetalView("quad", "#FF0000", instances: map(range(100), i => ["x": i * 2 + 0.5, "y": 0.5, "width": 1, "height": 1]))"##, width: 200, height: 1).state
+         let picture = try state.picture()
+         for x in 0 ..< 200 { XCTAssertEqual(pixel(picture, x, 0)[3], x % 2 == 0 ? 255 : 0, "\(x)") }
+     }
+ 
+     @MainActor func testInstancesDrawInOneCallAndUpdateWithoutLayout() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let document = try LoomCompiler.compile(##"""
+         state x = 4
+         state spin = 0
+@@ -88,7 +88,7 @@ final class ShaderInstanceTests: XCTestCase {
+         ]).frame(width: 16, height: 16).id("target")
+         """##, trust: .user)
+         let page = try ShadedPage(document, width: 16, height: 16), state = page.state
+-        XCTAssertEqual(state.instances?.count, 3)
++        XCTAssertEqual(state.instances, [])
+         XCTAssertGreaterThan(state.draws, 0)
+         var p = try state.picture()
+         XCTAssertEqual(pixel(p, 4, 4), [255, 0, 0, 255])
+@@ -117,7 +117,7 @@ final class ShaderInstanceTests: XCTestCase {
+     }
+ 
+     @MainActor func testGridCellsSampleTheirOwnRegion() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let ctx = try XCTUnwrap(LoomShaderState.context(2, 1))
+         ctx.setFillColor(NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).cgColor)
+         ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+@@ -135,6 +135,7 @@ final class ShaderInstanceTests: XCTestCase {
+         clock.advance()
+         let state = try XCTUnwrap(view.mountedLayer("target")?.shader)
+         XCTAssertNotNil(state.inputs?.bindings.first ?? nil)
++        XCTAssertEqual(state.instances, [])
+         let picture = try state.picture(), scale = picture.width / 8
+         XCTAssertEqual(pixel(picture, 1, 1, scale: scale), [0, 0, 255, 255])
+         XCTAssertEqual(pixel(picture, 6, 1, scale: scale), [255, 0, 0, 255])
+@@ -143,7 +144,7 @@ final class ShaderInstanceTests: XCTestCase {
+ 
+     #if DEBUG || LOOM_TEST_CLOCK
+     @MainActor func testInstancesAnimateOnTheViewClock() throws {
+-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
++        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+         let document = try LoomCompiler.compile(#"""
+         state x = 0
+         MetalView("quad", instances: [["key": "a", "x": x, "y": 4, "width": 2, "height": 2]]).frame(width: 64, height: 8).animation(duration: 1, curve: "linear").id("target")
+diff --git a/Tests/LoomUITests/ShaderTextureTests.swift b/Tests/LoomUITests/ShaderTextureTests.swift
+index fc61b805c7bd5193c9144c55ede74eb244014088..9471414b8d94c083a995cdb34c7e0fa2978c2bd7 100644
+--- a/Tests/LoomUITests/ShaderTextureTests.swift
++++ b/Tests/LoomUITests/ShaderTextureTests.swift
+@@ -39,18 +39,6 @@ final class ShaderTextureTests: XCTestCase {
+     }
+ 
+     #if DEBUG || LOOM_TEST_CLOCK
+-    private final class Consumer: LoomShaderTextureConsumer {
+-        var inputs: LoomShaderTextures?
+-        let consumerElement: Element? = nil, usesManualClock = true
+-        private let view: LoomView
+-
+-        init(_ view: LoomView) { self.view = view }
+-
+-        var textureContext: LoomShaderTextureContext? { (view, view.themeScale, view.appliedTheme.identity, view.appliedTheme) }
+-
+-        func inputsChanged() {}
+-    }
+-
+     @MainActor func testGeneratedTexturesKeepTheirPixelsAcrossRefreshes() throws {
+         guard LoomShaders.shared.device != nil else { throw XCTSkip("Metal device required") }
+         let document = try LoomCompiler.compile("Rect()", trust: .app)
+@@ -61,9 +49,12 @@ final class ShaderTextureTests: XCTestCase {
+             .record(["values": .list(values.map { .double(Double($0)) }), "width": .int(3), "height": .int(2)]),
+             .record(["noise": .int(7), "width": .int(4), "height": .int(2)])
+         ])))
+-        let consumer = Consumer(view)
+-        let inputs = LoomShaderTextures(specs, state: consumer)
+-        consumer.inputs = inputs
++        let owner = LoomLayer(), shader = owner.beginShading()
++        defer { withExtendedLifetime(view) { owner.endShading() } }
++        shader.shaderHost = view.renderer
++        shader.useManualTime(try XCTUnwrap(view.frameClock))
++        let inputs = LoomShaderTextures(specs, state: shader)
++        shader.inputs = inputs
+         inputs.refresh()
+         let numbers = try XCTUnwrap(inputs.binding(0)?.texture)
+         let noise = try XCTUnwrap(inputs.binding(1)?.texture)
+diff --git a/rust/bridge/src/mac_display/shader_tests.rs b/rust/bridge/src/mac_display/shader_tests.rs
+index 65cdddafb9a1e0e829d99aa9bc3ba0968ae05f89..c52dbe074e3f692a2b125f40685de9a2a85374f0 100644
+--- a/rust/bridge/src/mac_display/shader_tests.rs
++++ b/rust/bridge/src/mac_display/shader_tests.rs
+@@ -155,9 +155,48 @@ fn shown_shader(display: u64) -> Vec<u8> {
+     drawn(node)
+ }
+ 
++#[test]
++fn the_host_gets_the_cells_only_when_it_places_glyphs() {
++    fn picture(source: &str) -> (Vec<u8>, Vec<u8>) {
++        let page = motion_tests::test_page(&format!("{source}.frame(width: 24, height: 8)"));
++        let shown = crate::page::with_display(page, |s, labels| {
++            let tree = Presenter::default().collect_frame(s, 2., &mut None, Some(labels)).unwrap();
++            let (_, node) = tree.nodes.iter().find(|(_, n)| n.style.kind == 29).unwrap();
++            (labels.label(node.resource_instance).unwrap().to_vec(), drawn(node))
++        }).unwrap();
++        assert!(crate::free(page));
++        shown
++    }
++    let (a, first) = picture(r#"MetalView("gradient", "red", "blue", 90, animatesArgs: false)"#);
++    let (b, second) = picture(r#"MetalView("gradient", "red", "blue", 180, animatesArgs: true)"#);
++    assert_eq!(a, b);
++    assert_ne!(first, second);
++
++    let quads = |n| picture(&format!(
++        r#"MetalView("quad", instances: map(range({n}), i => ["x": i * 8 + 4, "y": 4, "width": 8, "height": 8]))"#
++    ));
++    let (one, short) = quads(1);
++    let (three, long) = quads(3);
++    assert_eq!(one, three);
++    assert_eq!(long.len() - short.len(), 2 * 80);
++
++    let (image, list) = picture(r#"MetalView("atlas", instances: [["x": 4, "y": 4, "width": 8, "height": 8, "cell": 1]],
++        textures: [["asset": "pair", "grid": [2, 1]]])"#);
++    assert_eq!(image.last(), Some(&2));
++    assert_eq!(list[192..208], [0.5_f32, 0., 0.5, 1.].map(f32::to_le_bytes).as_flattened()[..]);
++
++    let (glyphs, _) = picture(r#"MetalView("atlas", instances: [["x": 4, "y": 4, "glyph": "A"]],
++        textures: [["glyphs": "AB", "size": 6]])"#);
++    assert!(glyphs.ends_with(&[1, 1, 0, 0, 0, 1, 1, 0, 0, 0, b'A']));
++    let (indices, _) = picture(r#"MetalView("atlas", instances: [["x": 4, "y": 4, "cell": 1]],
++        textures: [["glyphs": "AB", "size": 6]])"#);
++    assert!(indices.ends_with(&[1, 1, 0, 0, 0, 0, 1, 0, 0, 0]));
++}
++
+ #[test]
+ fn passes_and_instances_in_motion_update_the_layer_until_they_stop() {
+     for view in [
++        r#"MetalView("gradient", "red", "blue", on ? 180 : 90, animatesArgs: true)"#,
+         r#"MetalView("quad", "red", instances: [["x": on ? 72 : 12, "y": 10, "width": 4, "height": 4]])"#,
+         r#"MetalView("blob", "red", passes: [["blur": 3], ["shader": "bevel", "args": [1]], ["blur": on ? 8 : 2]])"#,
+     ] {
+diff --git a/rust/bridge/src/page/frame.rs b/rust/bridge/src/page/frame.rs
+index 885cdfaf7d4c3f39e184884d241b728810d2b582..ffd292e57de5160f07f70204bc901884491ae0df 100644
+--- a/rust/bridge/src/page/frame.rs
++++ b/rust/bridge/src/page/frame.rs
+@@ -167,7 +167,7 @@ impl Writer {
+     }
+     pub(super) fn shader(&mut self, values: Values<'_>, spec: Value, shader: &SceneShader) -> Option<()> {
+         match spec {
+-            Value::Record(id) => self.record(values, id, 0, &["passes", "instances"])?,
++            Value::Record(id) => self.record(values, id, 0, &["args", "animatesArgs", "passes", "instances"])?,
+             _ => self.value(values, spec, 0)?,
+         }
+         self.count(shader.passes.len() + shader.blurs.len())?;
+@@ -182,17 +182,24 @@ impl Writer {
+         for blur in &shader.blurs {
+             self.blur(blur)?;
+         }
+-        if let Some(placed) = &shader.placed {
+-            self.byte(2)?;
+-            return self.count(placed.count);
++        if shader.placed.is_some() {
++            return self.byte(2);
+         }
+         let Some(instances) = &shader.instances else { return self.byte(0) };
++        let textures = values.lookup(spec, "textures").ok()?;
++        let first = values.lookup(textures, "first").ok()?;
++        if !matches!(values.lookup(first, "glyphs").ok()?, Value::String(_)) {
++            return self.byte(2);
++        }
+         self.byte(1)?;
+         self.count(instances.len())?;
+         for instance in instances.iter() {
+-            self.u32(instance.cell.into())?;
+             self.byte(instance.glyph.is_some().into())?;
+-            self.string(instance.glyph.as_deref().unwrap_or_default())?;
++            if let Some(glyph) = &instance.glyph {
++                self.string(glyph)?;
++            } else {
++                self.u32(instance.cell.into())?;
++            }
+         }
+         Some(())
+     }
+diff --git a/rust/render/desktop_page.rs b/rust/render/desktop_page.rs
+index d8f4d1ded4ec217e1979b98d3862a37523934bef..1c20f36f58ddd4a45a235a8c84de23dc32d79ba0 100644
+--- a/rust/render/desktop_page.rs
++++ b/rust/render/desktop_page.rs
+@@ -4153,6 +4153,37 @@ mod tests {
+         assert_eq!(logged, ["[] m=1 a=1 r=1 e=0 p=1 d=-1", "[] m=0 a=0 r=0 e=0 p=1 d=-1"]);
+     }
+ 
++    #[cfg(feature = "capture")]
++    #[test]
++    fn a_shader_without_its_image_still_draws() {
++        use super::super::{Capture, Input};
++        let _guard = exclusive();
++        let source = r#"
++        shader framed """
++        LOOM_INSTANCE(framed) { return inputs.sample0(instance.cellUV) + half4(0, 0, 1, 1) * half(instance.cellRect.z); }
++        """
++        MetalView("framed", instances: [["x": 8, "y": 8, "width": 16, "height": 16, "cell": 1]], textures: [["asset": "missing", "grid": [2, 1]]]).frame(width: 16, height: 16)"#;
++        let options = loom_compiler::Options {
++            trust: loom_compiler::Trust::App, prelude: None, libraries: &loom_compiler::libraries::Libraries::standard(),
++            resolver: None, source_id: None, lints: false, pixels: false,
++        };
++        let bytes = loom_compiler::compile(source, &options).unwrap().document.encoded().unwrap();
++        for scale in [1., 2.] {
++            let mut surface = PageSurface { viewport: Size { width: 16., height: 16. }, ..Default::default() };
++            surface.grid.backing = scale;
++            let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut DesktopMeasurer::new(scale)).unwrap();
++            page.set_scene_only(true);
++            let mut native = NativePage::default();
++            let snapshot = page.snapshot().unwrap();
++            native.prepare(&snapshot, |_| false).unwrap();
++            assert!(native.scenes.awaits());
++            let scene = native.resources.scene(&snapshot, Prepared::default());
++            let mut window = Capture::open(16., 16., scale as f32).unwrap();
++            window.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
++            assert!(window.expose().unwrap().pixels().all(|pixel| pixel.0 == [0, 0, 255, 255]));
++        }
++    }
++
+     #[test]
+     fn a_picture_that_comes_later_is_asked_for_again_and_drawn() {
+         let _guard = exclusive();
+diff --git a/rust/render/src/shader_chain.rs b/rust/render/src/shader_chain.rs
+index ba27fd35c304f47c16a9251cf6f26c5f44835585..3eec04f3e46e83de5ba498dc15f61b85eb14059d 100644
+--- a/rust/render/src/shader_chain.rs
++++ b/rust/render/src/shader_chain.rs
+@@ -230,7 +230,8 @@ impl List<'_> {
+             self.strips(placed.count);
+         } else if let Some(instances) = &shader.instances {
+             if !instances.is_empty() {
+-                let rows: Vec<f32> = instances.iter().flat_map(|instance| instance_row(instance, None)).collect();
++                let texture = shader.textures[0].as_ref();
++                let rows: Vec<f32> = instances.iter().flat_map(|instance| instance_row(instance, None, texture)).collect();
+                 self.table(Stage::Vertex, &rows, instances.len());
+             }
+             self.strips(instances.len());
+@@ -554,6 +555,28 @@ mod tests {
+         assert_eq!(drawn.bytes().len(), 160);
+     }
+ 
++    #[test]
++    fn grid_cells_wrap_and_keep_an_unsized_instance_unsized() {
++        use loom_runtime::display::{ShaderTexture, TextureFilter, TextureSource, TextureWrap};
++        use std::num::NonZeroU16;
++
++        let mut shader = scene("atlas");
++        let tile = |cell| ShaderInstance { key: None, values: [0.; 11], cell, glyph: None };
++        shader.instances = Some([tile(6), tile(9), tile(1)].into());
++        shader.textures[0] = Some(ShaderTexture {
++            source: TextureSource::Asset("sheet".into()),
++            grid: Some([4, 2].map(|n| NonZeroU16::new(n).unwrap())),
++            wrap: TextureWrap::Clamp,
++            filter: TextureFilter::Nearest,
++        });
++        let drawn = list(&shader, true, [10., 10.], 1.).unwrap();
++        let data = numbers(&drawn, 160, 60);
++        assert_eq!(data[2..4], [0., 0.]);
++        assert_eq!(data[8..12], [0.5, 0.5, 0.25, 0.5]);
++        assert_eq!(data[28..32], [0.25, 0., 0.25, 0.5]);
++        assert_eq!(data[28..32], data[48..52]);
++    }
++
+     #[test]
+     fn scattered_blocks_are_two_triangles_each() {
+         let mut shader = scene("scatter");
+diff --git a/rust/render/tests/shader_reference.rs b/rust/render/tests/shader_reference.rs
+index d0cccb8a079b6106382905ba33f5d6f03179cd7a..91ee4800a99db87f19c4ccd143a1d8ded0d1bdd6 100644
+--- a/rust/render/tests/shader_reference.rs
++++ b/rust/render/tests/shader_reference.rs
+@@ -538,5 +538,6 @@ fn an_atlas_of_an_unfit_asset_is_refused() {
+     };
+     assert_eq!(read(r#""asset": "pair", "filter": "linear""#), 1);
+     assert_eq!(read(r#""asset": "pair", "filter": "trilinear""#), 0);
++    assert_eq!(read(r#""asset": "pair", "grid": [2, 1]"#), 1);
+     assert_eq!(read(r#""asset": "pair", "grid": [2, 0]"#), 0);
+ }
+diff --git a/rust/render/window_shots/records.rs b/rust/render/window_shots/records.rs
+index f4f1633f2605dc7a7014d2b1e29d757b230b13ab..d403c86766bd56d3318be23ed64db3136a54d149 100644
+--- a/rust/render/window_shots/records.rs
++++ b/rust/render/window_shots/records.rs
+@@ -63,13 +63,29 @@ fn bright_colors_are_cut_before_the_next_instance_blends() {
+ }
+ 
+ #[test]
+-fn a_shader_without_its_image_still_draws() {
+-    let source = format!(r#"
+-        shader framed """
+-        LOOM_INSTANCE(framed) {{ return inputs.sample0(instance.cellUV) + half4(0, 0, 1, 1) * half(instance.cellRect.z); }}
++fn grid_cells_sample_their_own_region() {
++    let source = r#"MetalView("atlas", instances: [
++        ["x": 4, "y": 8, "width": 8, "height": 16, "cell": 1],
++        ["x": 12, "y": 8, "width": 8, "height": 16]
++    ], textures: [["asset": "pair", "grid": [2, 1], "filter": "nearest"]]).frame(width: 16, height: 16)"#;
++    let tiles = r#"
++        shader tiles """
++        LOOM_INSTANCE(tiles) {
++            if (instance.cellRect.z != 0.5 || instance.cell + instance.index != 1.0) { return half4(0); }
++            return inputs.sample0(instance.cellUV) * half(instance.opacity);
++        }
+         """
+-        MetalView("framed", instances: [["x": 8, "y": 8, "width": 16, "height": 16, "cell": 1]], textures: [["asset": "missing", "grid": [2, 1]]]){FULL}"#);
+-    assert_eq!(shot(&source), shot(&format!("Rect().fill(\"#0000ff\"){FULL}")));
++    "#;
++    let reference = r##"HStack(spacing: 0) {
++        Rect().fill("#0000ff").frame(width: 8, height: 16)
++        Rect().fill("#ff0000").frame(width: 8, height: 16)
++    }"##;
++    let custom = format!("{tiles}\n{}", source.replace("atlas", "tiles"));
++    for scale in [1., 2.] {
++        let expected = trusted(reference, scale, Trust::App);
++        assert_eq!(trusted(source, scale, Trust::App), expected, "atlas at {scale}x");
++        assert_eq!(trusted(&custom, scale, Trust::App), expected, "tiles at {scale}x");
++    }
+ }
+ 
+ #[test]
+diff --git a/rust/runtime/src/display/shader.rs b/rust/runtime/src/display/shader.rs
+index e7c55c98240afc32c63159f8d40273b4085d55c5..a9bc20c0976b0c93b7f029b109b7347b8edd57c8 100644
+--- a/rust/runtime/src/display/shader.rs
++++ b/rust/runtime/src/display/shader.rs
+@@ -8,6 +8,7 @@ use crate::layout::tree::Kind;
+ use crate::model::Value;
+ use crate::values::{Result, Values};
+ use loom_motion::{Curve, Preset, Timing};
++use std::num::NonZeroU16;
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicU64, Ordering};
+ 
+@@ -89,6 +90,7 @@ pub enum TextureSource {
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct ShaderTexture {
+     pub source: TextureSource,
++    pub grid: Option<[NonZeroU16; 2]>,
+     pub wrap: TextureWrap,
+     pub filter: TextureFilter,
+ }
+@@ -512,26 +514,33 @@ fn parse_texture(values: Values<'_>, item: Value) -> Result<Option<ShaderTexture
+     if fields.find("glyphs")?.is_some() {
+         return Ok(None);
+     }
++    let grid = if let Some(value) = fields.find("grid")? {
++        let Value::List(range) = value else { return Ok(None) };
++        let &[columns, rows] = values.list(range)? else { return Ok(None) };
++        let side = |n| NonZeroU16::new(exact_usize(values, n)?.try_into().ok()?).filter(|n| n.get() <= 256);
++        let (Some(x), Some(y)) = (side(columns), side(rows)) else { return Ok(None) };
++        Some([x, y])
++    } else {
++        None
++    };
+     let (element, asset) = (fields.find("element")?, fields.find("asset")?);
+     if let Some(named) = element.or(asset) {
+         let Value::String(id) = named else {
+             return Ok(None);
+         };
+         let id = values.string(id)?;
+-        for forbidden in ["values", "noise", "grid"] {
+-            if fields.find(forbidden)?.is_some() {
+-                return Ok(None);
+-            }
++        if fields.find("values")?.is_some() || fields.find("noise")?.is_some() {
++            return Ok(None);
+         }
+         let is_named = !id.is_empty() && id.len() <= MAX_TEXTURE_NAME && (element.is_none() || asset.is_none());
+         let source = if element.is_some() { TextureSource::Element } else { TextureSource::Asset };
+-        return Ok(is_named.then(|| ShaderTexture { source: source(id.into()), wrap, filter }));
++        return Ok(is_named.then(|| ShaderTexture { source: source(id.into()), grid, wrap, filter }));
+     }
+     if filter == TextureFilter::Trilinear {
+         return Ok(None);
+     }
+     if let Some(list) = fields.list("values")? {
+-        if fields.find("noise")?.is_some() || fields.find("grid")?.is_some() {
++        if fields.find("noise")?.is_some() || grid.is_some() {
+             return Ok(None);
+         }
+         let (Some(width), Some(height)) = (
+@@ -562,6 +571,7 @@ fn parse_texture(values: Values<'_>, item: Value) -> Result<Option<ShaderTexture
+         }
+         return Ok(Some(ShaderTexture {
+             source: TextureSource::Numbers { width: width as u32, height: height as u32, values: numbers.into() },
++            grid: None,
+             wrap,
+             filter: TextureFilter::Nearest,
+         }));
+@@ -596,6 +606,7 @@ fn parse_texture(values: Values<'_>, item: Value) -> Result<Option<ShaderTexture
+         }
+         return Ok(Some(ShaderTexture {
+             source: TextureSource::Numbers { width: width as u32, height: height as u32, values: numbers.into() },
++            grid,
+             wrap,
+             filter,
+         }));
+@@ -1346,6 +1357,7 @@ impl Shader {
+                         source: TextureSource::Asset(_),
+                         wrap: TextureWrap::Clamp,
+                         filter: TextureFilter::Nearest | TextureFilter::Linear,
++                        ..
+                     })
+                 );
+                 if glyph_atlas.is_none() && !valid_asset {
+@@ -1642,7 +1654,7 @@ mod tests {
+             (first, partial)
+         };
+         let base = ("element", Input::Text("base"));
+-        let made = |wrap, filter| ShaderTexture { source: TextureSource::Element("base".into()), wrap, filter };
++        let made = |wrap, filter| ShaderTexture { source: TextureSource::Element("base".into()), grid: None, wrap, filter };
+         assert_eq!(read(&[base], true), (Some(made(TextureWrap::Clamp, TextureFilter::Linear)), false));
+         let full = [base, ("wrap", Input::Text("zero")), ("filter", Input::Text("trilinear"))];
+         assert_eq!(read(&full, true), (Some(made(TextureWrap::Zero, TextureFilter::Trilinear)), false));
+@@ -1673,11 +1685,25 @@ mod tests {
+         let gift = [("asset", Input::Text("giftSymbol:7")), ("wrap", Input::Text("repeat")), ("filter", Input::Text("trilinear"))];
+         let made = ShaderTexture {
+             source: TextureSource::Asset("giftSymbol:7".into()),
++            grid: None,
+             wrap: TextureWrap::Repeat,
+             filter: TextureFilter::Trilinear,
+         };
+         assert_eq!(read(&gift, true), (Some(made), false));
+         assert_eq!(read(&gift, false), (None, false));
++        let sheet = [gift[0], ("grid", Input::List(&[Input::Int(256), Input::Double(2.)]))];
++        assert_eq!(read(&sheet, true).0.unwrap().grid.unwrap().map(NonZeroU16::get), [256, 2]);
++        assert_eq!(read(&sheet, false), (None, false));
++        for grid in [
++            Input::Int(3),
++            Input::List(&[Input::Int(2)]),
++            Input::List(&[Input::Int(1), Input::Int(2), Input::Int(3)]),
++            Input::List(&[Input::Int(0), Input::Int(1)]),
++            Input::List(&[Input::Int(1), Input::Int(257)]),
++            Input::List(&[Input::Double(2.5), Input::Int(1)]),
++        ] {
++            assert_eq!(read(&[gift[0], ("grid", grid)], true), (None, true));
++        }
+         let long = "e".repeat(201);
+         for name in [Input::Text(""), Input::Text(&long), Input::Int(1)] {
+             assert_eq!(read(&[("asset", name)], true), (None, true));
+diff --git a/rust/scene-3d/src/document/shaders/fills.rs b/rust/scene-3d/src/document/shaders/fills.rs
+index b6c667fe054e48985b1ced791dbbc5a1997967d5..d6274fe4bde60c16aee1063cdc5ecffc19d6e5f3 100644
+--- a/rust/scene-3d/src/document/shaders/fills.rs
++++ b/rust/scene-3d/src/document/shaders/fills.rs
+@@ -1,7 +1,7 @@
+ use super::{Kind, Machine, Programs, pictures::{FillPicture, FillPictures, sample, sample_layer, sample_rgba}};
+ use loom_pixels::{share, workers};
+ use loom_runtime::{
+-    display::{FillBlur, SceneShader, ShaderInstance, ShaderPlacement},
++    display::{FillBlur, SceneShader, ShaderInstance, ShaderPlacement, ShaderTexture},
+     identity::InstanceId,
+     session::Session,
+ };
+@@ -515,7 +515,7 @@ fn chain_cost(steps: &[ChainStep]) -> f64 {
+     steps.iter().map(|step| step.work() * f64::from(step.scale[0] * step.scale[1])).sum()
+ }
+ 
+-pub fn instance_row(instance: &ShaderInstance, cell: Option<&AtlasCell>) -> [f32; 20] {
++pub fn instance_row(instance: &ShaderInstance, cell: Option<&AtlasCell>, texture: Option<&ShaderTexture>) -> [f32; 20] {
+     let [mut x, mut y, mut width, mut height, scale, degrees, opacity, a, b, c, d] = instance.values;
+     let mut uv = [0., 0., 1., 1.];
+     let mut place = [0.; 4];
+@@ -528,6 +528,10 @@ pub fn instance_row(instance: &ShaderInstance, cell: Option<&AtlasCell>) -> [f32
+             x += cell.offset[0];
+             y += cell.offset[1];
+         }
++    } else if instance.glyph.is_none() && let Some([columns, rows]) = texture.and_then(|t| t.grid) {
++        let w = 1. / f32::from(columns.get());
++        let h = 1. / f32::from(rows.get());
++        uv = [f32::from(instance.cell % columns) * w, f32::from(instance.cell / columns % rows) * h, w, h];
+     }
+     let [left, top, right, bottom] = uv;
+     let turn = degrees * std::f32::consts::PI / 180.;
+@@ -536,12 +540,16 @@ pub fn instance_row(instance: &ShaderInstance, cell: Option<&AtlasCell>) -> [f32
+     [x, y, width, height, scale, turn, opacity.clamp(0., 1.), index, left, top, right, bottom, a, b, c, d, i, j, k, l]
+ }
+ 
+-fn pack_instances(instances: &[ShaderInstance], atlas: Option<&GlyphAtlas>) -> (Vec<f32>, Vec<Quad>) {
++fn pack_instances(
++    instances: &[ShaderInstance],
++    atlas: Option<&GlyphAtlas>,
++    texture: Option<&ShaderTexture>,
++) -> (Vec<f32>, Vec<Quad>) {
+     let mut packed = Vec::with_capacity(instances.len() * 20);
+     let mut quads = Vec::with_capacity(instances.len());
+     for (index, instance) in instances.iter().enumerate() {
+         let cell = atlas.map(|atlas| atlas.cell(instance.cell as usize, instance.glyph.as_deref()));
+-        let mut row = instance_row(instance, cell.flatten());
++        let mut row = instance_row(instance, cell.flatten(), texture);
+         let missing = cell == Some(None);
+         if missing {
+             row[4] = 0.;
+@@ -1000,7 +1008,10 @@ impl DocumentFills {
+             None => (None, 0.),
+         };
+         let weight = PIXEL_WORK + weight_extra;
+-        let (packed, quads) = pack_instances(instances, atlas);
++        let texture = shader.textures[0].as_ref().filter(|input| {
++            pictures.shown[0].is_some() || matches!(input.source, loom_runtime::display::TextureSource::Numbers { .. })
++        });
++        let (packed, quads) = pack_instances(instances, atlas, texture);
+         let steps = self.chain_steps(session, shader, scale)?;
+         let chain = chain_cost(&steps);
+         let settle = |known: Option<ChainWork>| -> Option<Settled> {
+@@ -1515,6 +1526,7 @@ mod tests {
+             textures: [
+                 Some(ShaderTexture {
+                     source: TextureSource::Numbers { width: 2, height: 1, values: Arc::from([0.25_f32, 0.5]) },
++                    grid: None,
+                     wrap: TextureWrap::Clamp,
+                     filter: TextureFilter::Nearest,
+                 }),
+@@ -1545,7 +1557,7 @@ mod tests {
+                 body: vec![Stmt::Result(Some(Expr::Sample(Image::Input1, Box::new(place), None)))],
+             }],
+         };
+-        let element = |filter| ShaderTexture { source: TextureSource::Element("base".into()), wrap: TextureWrap::Zero, filter };
++        let element = |filter| ShaderTexture { source: TextureSource::Element("base".into()), grid: None, wrap: TextureWrap::Zero, filter };
+         let shader = |filter| SceneShader {
+             name: "test".into(),
+             arguments: Default::default(),
+@@ -1590,6 +1602,19 @@ mod tests {
+         assert_eq!(dimensions([30., 0.], 2., 1., 2e7), None);
+     }
+ 
++    #[test]
++    fn an_unknown_glyph_does_not_fall_back_to_its_index() {
++        let mut atlas = GlyphAtlas { width: 2, height: 1, alpha: vec![255; 2].into(), by_glyph: HashMap::new(), ordered: Vec::new() };
++        assert_eq!(atlas.cell(0, None), None);
++        let cell = AtlasCell { uv: [0., 0., 0.5, 1.], size: [12., 16.], offset: [3., -2.] };
++        atlas.by_glyph.insert(Arc::from("a"), cell.clone());
++        atlas.ordered.push(cell.clone());
++        assert_eq!(atlas.cell(0, None), Some(&cell));
++        assert_eq!(atlas.cell(1, None), None);
++        assert_eq!(atlas.cell(0, Some("b")), None);
++        assert_eq!(atlas.cell(1, Some("a")), Some(&cell));
++    }
++
+     #[test]
+     fn pack_instances_resolves_glyph_cells_and_atlas_samples_alpha() {
+         let mut by_glyph = HashMap::new();
+@@ -1620,7 +1645,7 @@ mod tests {
+                 glyph: Some(Arc::from("Z")),
+             },
+         ];
+-        let (packed, quads) = pack_instances(&instances, Some(&atlas));
++        let (packed, quads) = pack_instances(&instances, Some(&atlas), None);
+         assert_eq!(packed.len(), 40);
+         assert_eq!(quads.len(), 1);
+         assert_eq!(&packed[0..4], &[12.0, 14.0, 4.0, 4.0]);
+@@ -1633,12 +1658,12 @@ mod tests {
+     fn an_instance_reads_the_asset_at_its_pixel_centers_without_a_glyph_sheet() {
+         use loom_runtime::display::{ShaderTexture, TextureFilter, TextureSource, TextureWrap};
+         let instance = ShaderInstance { key: None, values: [1., 0.5, 2., 1., 1., 0., 1., 0., 0., 0., 0.], cell: 0, glyph: None };
+-        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), wrap: TextureWrap::Clamp, filter: TextureFilter::Nearest };
++        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), grid: None, wrap: TextureWrap::Clamp, filter: TextureFilter::Nearest };
+         let shader = SceneShader {
+             name: "atlas".into(), arguments: Default::default(), seconds: 0., moving: false, passes: Vec::new(),
+             blurs: Vec::new(), starts: Vec::new(), columns: 0, textures: [Some(input), None], instances: None, placed: None, glyph_atlas: None,
+         };
+-        let (packed, quads) = pack_instances(&[instance], None);
++        let (packed, quads) = pack_instances(&[instance], None, shader.textures[0].as_ref());
+         let pixels = [255, 0, 0, 255, 0, 0, 255, 255];
+         let pictures = FillPictures { shown: [FillPicture::new(2, 1, &pixels, false), None], is_moving: false };
+         let frame = DocumentFills::draw_instances(&shader, &[], None, &packed, &quads, [2, 1], [2., 1.], None, &pictures, true).unwrap();
+@@ -1648,7 +1673,7 @@ mod tests {
+     use loom_runtime::display::{ShaderTexture, TextureFilter, TextureSource, TextureWrap};
+ 
+     fn drawn_asset(filter: TextureFilter, ink: [f32; 4], records: &[[f32; 20]], sides: [usize; 2], texels: [u8; 8]) -> Vec<u8> {
+-        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), wrap: TextureWrap::Clamp, filter };
++        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), grid: None, wrap: TextureWrap::Clamp, filter };
+         let mut arguments = [[0.; 4]; 8];
+         arguments[0] = ink;
+         let shader = SceneShader {
+@@ -1699,7 +1724,7 @@ mod tests {
+ 
+     #[test]
+     fn a_sample_at_a_nonfinite_place_is_clear_and_oversize_pictures_are_refused() {
+-        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), wrap: TextureWrap::Clamp, filter: TextureFilter::Linear };
++        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), grid: None, wrap: TextureWrap::Clamp, filter: TextureFilter::Linear };
+         let shader = SceneShader {
+             name: "atlas".into(), arguments: Default::default(), seconds: 0., moving: false, passes: Vec::new(),
+             blurs: Vec::new(), starts: Vec::new(), columns: 0, textures: [Some(input), None], instances: None, placed: None, glyph_atlas: None,
+diff --git a/rust/scene-3d/src/document/shaders/pictures.rs b/rust/scene-3d/src/document/shaders/pictures.rs
+index c04cf436979532ff0c0d51418138b4903521188c..4c9c7686ecfab2b83bab9ff213c9e1659f5eb8bc 100644
+--- a/rust/scene-3d/src/document/shaders/pictures.rs
++++ b/rust/scene-3d/src/document/shaders/pictures.rs
+@@ -263,7 +263,7 @@ mod tests {
+     use super::*;
+ 
+     fn element(wrap: TextureWrap, filter: TextureFilter) -> ShaderTexture {
+-        ShaderTexture { source: TextureSource::Element("base".into()), wrap, filter }
++        ShaderTexture { source: TextureSource::Element("base".into()), grid: None, wrap, filter }
+     }
+ 
+     #[test]
