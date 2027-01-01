@@ -1,0 +1,89 @@
+name: Menu look
+on:
+  push:
+    branches: [codex/qa28-menu-look-9]
+permissions:
+  contents: read
+env:
+  BASE: a7d751b3f6ccbe35f7ffdb3b7c9010420f997926
+  LOOM_PORTABLE: '1'
+  SWIFT_DETERMINISTIC_HASHING: '1'
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  swift:
+    name: swift ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [after]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - name: Loom with the change
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          if [ "${{ matrix.side }}" = after ]; then git apply --stat --apply ../check/step1b.patch; fi
+          git log -1 --format='%H %s'
+      - name: Linux libraries
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core pkg-config
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: Rust
+        run: |
+          set -o pipefail
+          cd loom
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          cargo build --release --manifest-path rust/Cargo.toml --locked -p loom-bridge --features language-server 2>&1 | tail -3
+          (cd Devkit/gpui && cargo rustc --release --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server 2>&1 | tail -3)
+          ls -la "$CARGO_TARGET_DIR/release/"*loom_*.{a,so}
+          rm -rf "$CARGO_TARGET_DIR/release/build" "$CARGO_TARGET_DIR/release/deps" "$CARGO_TARGET_DIR/release/incremental"
+      - name: Desktop tests
+        run: |
+          export LOOM_RUST_LIBRARY="$RUNNER_TEMP/target/release" LOOM_HOST_LIBRARY="$RUNNER_TEMP/target/release" LD_LIBRARY_PATH="$RUNNER_TEMP/target/release:${LD_LIBRARY_PATH:-}"
+          cd loom/Devkit/desktop
+          swift build --build-tests > ../../../desktop-build.log 2>&1 || { grep -aE -A4 'error:' ../../../desktop-build.log | cut -c1-400 | sort -u | head -60; exit 1; }
+          classes=$(swift test list --skip-build 2>/dev/null | grep '^LoomDesktopTests\.' | cut -d/ -f1 | sort -u)
+          echo "$(echo "$classes" | wc -l) classes"
+          tests=$(ls -d .build/debug/*PackageTests.xctest)
+          for c in LoomDesktopTests.LayerStageTests LoomDesktopTests.DocumentMenuTests; do timeout 300 "$tests" "$c" 2>&1 | grep -aE 'error:|Fatal|^Test Case .* (passed|failed|skipped)' | cut -c1-300 || true; done
+          for c in $classes; do timeout 300 "$tests" "$c" >> ../../../swift.log 2>&1 || echo "class $c ended with $?" >> ../../../swift.log; done
+          echo "passed $(grep -acE "^Test Case .* passed" ../../../swift.log), failed $(grep -acE "^Test Case .* failed" ../../../swift.log), skipped $(grep -acE "^Test Case .* skipped" ../../../swift.log)"
+          grep -aq 'Executed' ../../../swift.log
+      - name: Portable tests
+        if: always() && !cancelled()
+        run: |
+          export LOOM_RUST_LIBRARY="$RUNNER_TEMP/target/release" LD_LIBRARY_PATH="$RUNNER_TEMP/target/release:${LD_LIBRARY_PATH:-}"
+          cd loom
+          swift build --build-tests > ../portable-build.log 2>&1 || { grep -aE -A4 'error:' ../portable-build.log | cut -c1-400 | sort -u | head -60; tail -5 ../portable-build.log | cut -c1-300; exit 1; }
+          classes=$(swift test list --skip-build 2>/dev/null | grep '^[A-Za-z]*\.[A-Za-z0-9]*/' | cut -d/ -f1 | sort -u)
+          echo "$(echo "$classes" | wc -l) classes"
+          tests=$(ls -d .build/debug/*PackageTests.xctest)
+          for c in $classes; do timeout 300 "$tests" "$c" >> ../portable.log 2>&1 || echo "class $c ended with $?" >> ../portable.log; done
+          echo "passed $(grep -acE "^Test Case .* passed" ../portable.log), failed $(grep -acE "^Test Case .* failed" ../portable.log), skipped $(grep -acE "^Test Case .* skipped" ../portable.log)"
+          grep -aq 'Executed' ../portable.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swift-${{ matrix.side }}
+          path: |
+            swift.log
+            portable.log
+            desktop-build.log
+            portable-build.log
+          retention-days: 3
