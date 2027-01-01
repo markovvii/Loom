@@ -1,0 +1,36 @@
+name: Verify offset 138, fractional reversals and fast grid flings
+on:
+  push:
+    branches: [codex/qa28-grid-far-jan01]
+permissions:
+  contents: read
+env:
+  BASE: 3c0797b17391f7981a122946b3c0390727ff1b59
+  AFTER_TREE: cd03443f19d6ecb0c2fe0e2cc16285055337639e
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Compare commands, layers, rows and offsets in both modes
+        run: bash qa/probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grid-offset-results
+          path: |
+            logs/*.txt
+            logs/*.json
+            logs/*.gz
+            logs/*.zst
+          retention-days: 4
