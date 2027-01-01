@@ -37,7 +37,7 @@ public final class LoomMenuPanel: LoomHostView {
         self.backdrop = backdrop == .glass ? .blur : backdrop
         self.shadow = shadow.map { LoomMenuShadowLayer(radius: $0.radius, opacity: $0.opacity, drop: $0.drop) }
         edges = rim ? [SimpleLayer(), SimpleLayer()] : []
-        materialView = self.backdrop == .blur ? LoomHostView(frame: .zero) : nil
+        materialView = self.backdrop == .blur ? LoomMenuMaterial(frame: .zero) : nil
         super.init(frame: CGRect(origin: .zero, size: content.frame.size))
         (self.cornerRadius, masksToBounds) = (cornerRadius, false)
         self.fill.backgroundColor = fill
@@ -70,7 +70,7 @@ public final class LoomMenuPanel: LoomHostView {
         let layout = LoomMenuPanelLayout(bounds: bounds, body: bodyRect, collapsed: backdropRect, radius: cornerRadius, glass: false, hosts: false, dark: dark)
         limit = layout.limit
         materialView?.frame = layout.effect.tokenRect
-        materialView?.backgroundColor = gray(layout.ground)
+        (materialView as? LoomMenuMaterial)?.dark = dark
         fill.frame = layout.content.tokenRect
         content.frame = layout.content.tokenRect
         shadow?.update(roundedRect: layout.shape.tokenRect, cornerRadius: cornerRadius)
@@ -106,6 +106,27 @@ public final class LoomMenuPanel: LoomHostView {
         (growth.scale, growth.radius) = (fromScale, cornerRadius)
         LoomMenuPlayer(growth).grow(layer, parts: [materialView?.layer, fill.layer, content.layer, edges.first], hairline: edges.last)
     }
+}
+
+package final class LoomMenuMaterial: LoomHostView {
+    package var dark = false { didSet { if dark != oldValue { LoomHostMotion.requestFrame(in: window, reason: 134) } } }
+}
+
+public final class LoomMenuShadowLayer: SimpleLayer {
+    package private(set) var look = LoomMenuShadow.menu
+    package private(set) var corner: CGFloat = 0 { didSet { if corner != oldValue { changed() } } }
+
+    public init(radius: CGFloat, opacity: Float, drop: CGFloat = 0) {
+        (look.radius, look.opacity, look.drop) = (radius, opacity, drop)
+        super.init()
+    }
+
+    public func update(roundedRect shape: CGRect, cornerRadius: CGFloat) {
+        isHidden = shape.isEmpty
+        (frame, corner) = (shape.insetBy(dx: -LoomMenuPlacement.shadowInset, dy: -LoomMenuPlacement.shadowInset), min(cornerRadius, shape.width / 2, shape.height / 2))
+    }
+
+    package var hole: LoomShownMask { LoomShownMask(frame: CGRect(origin: .zero, size: bounds.size).insetBy(dx: LoomMenuPlacement.shadowInset, dy: LoomMenuPlacement.shadowInset), radius: corner, isInverted: true) }
 }
 
 private struct LoomMenuPlayer {

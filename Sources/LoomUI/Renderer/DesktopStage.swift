@@ -713,6 +713,8 @@ public final class DesktopStage: LoomWindowSystem {
     state views = []
     component Shown(view, x, y) {
         ZStack(alignment: .topLeading) {
+            if view.shadow != nil { Rect().cornerRadius(view.shadow.corner).shadow(color: "#000000", radius: view.shadow.radius, opacity: view.shadow.opacity, x: 0, y: view.shadow.drop).frame(width: view.width - view.shadow.inset * 2, height: view.height - view.shadow.inset * 2).margin(leading: view.left + view.shadow.inset, top: view.top + view.shadow.inset).accessibility(role: "none") }
+            if view.material != nil { Rect().backdrop(material: "menu", appearance: view.material).frame(width: view.width, height: view.height).margin(leading: view.left, top: view.top).accessibility(role: "none") }
             if view.fill != "" { Rect().fill(view.fill).frame(width: view.width, height: view.height).margin(leading: view.left, top: view.top).accessibility(role: "none") } else if view.ground != nil { Rect().fill(view.ground).frame(width: view.groundWidth, height: view.groundHeight).margin(leading: view.groundLeft, top: view.groundTop).accessibility(role: "none") }
             if view.leaving != "" { Image(view.leaving).contentMode("stretch").tint(view.tint).frame(width: view.pictureWidth, height: view.pictureHeight).margin(leading: view.left + view.pictureX, top: view.top + view.pictureY).accessibility(role: "none") }
             if view.picture != "" { Image(view.picture).contentMode("stretch").tint(view.tint).opacity(view.arrival).frame(width: view.pictureWidth, height: view.pictureHeight).margin(leading: view.left + view.pictureX, top: view.top + view.pictureY).accessibility(role: "none") }
@@ -985,10 +987,11 @@ public final class DesktopStage: LoomWindowSystem {
         var blend: String?
         var clips: [LoomRoundedClip] = []
         var dust: LoomDustLayer?
+        var shadow: LoomMenuShadowLayer?
         var layer: SimpleLayer?
 
         var drawsContent: Bool {
-            if picture != nil || fill.alpha > 0 || dust != nil { return true }
+            if picture != nil || fill.alpha > 0 || dust != nil || shadow != nil || host is LoomMenuMaterial { return true }
             if let document, document.paintsDocument, document.surface is Screen { return true }
             if let pane { return (pane as? PaintedPane).map { $0.picture != nil } ?? true }
             return members.contains(where: \.drawsContent)
@@ -1125,6 +1128,7 @@ public final class DesktopStage: LoomWindowSystem {
         let hosts, raises, leaving, pictured: Bool
         let blend: String?
         let clips: [LoomRoundedClip]
+        let material: Bool?, shadow: CGFloat?
     }
 
     private var records: [String: (LayerFields, Value)] = [:]
@@ -1513,7 +1517,7 @@ public final class DesktopStage: LoomWindowSystem {
             let arrival = leaving ? item.fade?.progress ?? 1 : 1
             let snapshot = LayerFields(frame: item.frame, clip: item.clip, picture: pictureFrame, ground: item.ground, scale: item.scale, own: own,
                                        mirror: item.mirror, corners: rounded, radius: item.radius, fill: ink, tint: tint, opacity: item.opacity, turn: item.turn,
-                                       arrival: arrival, hosts: hosts, raises: raises, leaving: leaving, pictured: pictured, blend: item.blend, clips: item.clips)
+                                       arrival: arrival, hosts: hosts, raises: raises, leaving: leaving, pictured: pictured, blend: item.blend, clips: item.clips, material: (item.host as? LoomMenuMaterial)?.dark, shadow: item.shadow?.corner)
             if item.pane == nil, let saved = records[id], saved.0 == snapshot {
                 nextRecords[id] = saved
                 return saved.1
@@ -1536,6 +1540,11 @@ public final class DesktopStage: LoomWindowSystem {
             if let ground = item.ground, ink.a > 0 {
                 let inset = item.inset(of: ground)
                 fields.merge(["fill": .string(""), "ground": .string(ink.text), "groundLeft": number(inset.x), "groundTop": number(inset.y), "groundWidth": number(ground.width), "groundHeight": number(ground.height)]) { $1 }
+            }
+            if let material = snapshot.material { fields["material"] = .string(material ? "dark" : "light") }
+            if let shadow = item.shadow {
+                let scale = min(item.scale.width, item.scale.height)
+                fields["shadow"] = .record(["corner": number(shadow.corner * scale), "radius": number(shadow.look.radius * scale), "opacity": .double(Double(shadow.look.opacity)), "drop": number(shadow.look.drop * scale), "inset": number(LoomMenuPlacement.shadowInset * scale)])
             }
             if let blend = item.blend { fields.merge(["blend": .string(blend), "mix": .double(item.opacity), "opacity": .double(1)]) { $1 } }
             let value = Value.record(fields.merging(writing(over: item)) { field, _ in field })
@@ -1986,7 +1995,7 @@ public final class DesktopStage: LoomWindowSystem {
 
     private func collect(_ layer: SimpleLayer, at origin: CGPoint, scale outer: CGSize = CGSize(width: 1, height: 1), clip: CGRect, cuts: [Cut] = [], opacity: Double, into placed: inout [Placed]) {
         let blend = LoomBlendMode.desktopLayerFilter(layer.compositingFilter) == nil ? nil : layer.compositingFilter
-        let mask = layer.shownTurn == 0 && blend == nil ? layer.shownMask : nil
+        let shadow = layer as? LoomMenuShadowLayer, mask = layer.shownTurn == 0 && blend == nil ? shadow?.hole ?? layer.shownMask : nil
         if mask == nil, layer.needsFlattening || blend != nil && (layer.sublayers?.isEmpty == false || layer.paintedBorder != nil) {
             guard !layer.isHidden, outer.width > 0, outer.height > 0 else { return }
             let visible = Self.scaled(clip.offsetBy(dx: -origin.x, dy: -origin.y), CGSize(width: 1 / outer.width, height: 1 / outer.height))
@@ -2012,9 +2021,9 @@ public final class DesktopStage: LoomWindowSystem {
         let cutsInside = layer.masksToBounds || layer.maskCorners != nil, own = frame.intersection(clip)
         let shapes = layer.cutCorners.map { cuts + [Cut(rect: frame, corners: $0, scale: min(scale.width, scale.height))] } ?? cuts
         let shown = cutsInside || picture.map { CGRect(origin: .zero, size: frame.size).insetBy(dx: -0.01, dy: -0.01).contains($0.frame) } != false ? own : clip
-        if !shown.isNull, shown.width > 0, shown.height > 0, picture != nil || dust != nil || (layer.paintedFill?.alpha ?? 0) > 0 {
-            placed.append(Placed(id: Self.id(layer), fill: layer.paintedFill ?? .clear, document: nil, picture: picture, fade: layer.contentsFade, frame: frame, clip: shown, radius: 0, own: Cut.corners(of: shapes, at: shown), opacity: opacity,
-                                 turn: layer.shownTurn, blend: blend, dust: dust, layer: picture?.image === layer.picture ? layer : nil))
+        if !shown.isNull, shown.width > 0, shown.height > 0, picture != nil || dust != nil || shadow != nil || (layer.paintedFill?.alpha ?? 0) > 0 {
+            placed.append(Placed(id: Self.id(layer), fill: layer.paintedFill ?? .clear, document: nil, picture: picture, fade: layer.contentsFade, frame: frame, scale: shadow == nil ? CGSize(width: 1, height: 1) : scale, clip: shown, radius: 0, own: Cut.corners(of: shapes, at: shown), opacity: opacity,
+                                 turn: layer.shownTurn, blend: blend, dust: dust, shadow: shadow, layer: picture?.image === layer.picture ? layer : nil))
             if layer.edgeAntialiasingMask.isEmpty, layer.shownTurn == 0 { placed[placed.count - 1].takeWholePixels(SimpleLayer.screenScale) }
         }
         if !cutsInside, shown == own, layer.shownTurn == 0, layer.cutCorners != nil, let cut = shapes.last { Self.round(&placed[first...], by: cut) }

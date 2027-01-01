@@ -77,7 +77,6 @@ public enum LoomImageTransform {
 
 enum LoomPixelEffect: Double {
     case image = 2
-    case shadow = 3
     case block = 4
     case bgra = 5
     case rgba = 6

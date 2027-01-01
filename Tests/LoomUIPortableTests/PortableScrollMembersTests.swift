@@ -282,25 +282,15 @@ final class PortableMenuPanelTests: XCTestCase {
 
     private func part(_ menu: LoomMenuPanel, _ index: Int) throws -> SimpleLayer { try XCTUnwrap(menu.paintedOverlays.dropFirst(index).first) }
 
-    private func drawn(_ layer: SimpleLayer) throws -> LoomPixelImage {
-        try XCTUnwrap(LoomLayerRaster.flattened(layer, area: layer.frame, scale: layer.contentsScale)).image
-    }
-
-    private func pixel(_ layer: SimpleLayer, _ x: CGFloat, _ y: CGFloat) throws -> [UInt8] {
-        let image = try drawn(layer), scale = layer.contentsScale
-        let at = Int((y - layer.frame.minY) * scale) * image.bytesPerRow + Int((x - layer.frame.minX) * scale) * 4
-        return try Array(bytes(image)[at ..< at + 4])
-    }
-
     func testAPanelHasTheShadowAndTheRimOfTheMac() throws {
         let content = LoomHostView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
         let menu = LoomMenuPanel(content: content, backdrop: .veil, dark: false, fill: .white, cornerRadius: 12)
         XCTAssertEqual(menu.paintedOverlays.count, 3)
         XCTAssertFalse(menu.masksToBounds)
         XCTAssertEqual([content.cornerRadius, content.masksToBounds ? 1 : 0], [12, 1])
-        let shadow = try part(menu, 0), rim = try part(menu, 1), hairline = try part(menu, 2)
-        XCTAssertGreaterThan(try pixel(shadow, 100, 102)[3], 10)
-        XCTAssertEqual(try pixel(shadow, 100, 50), [0, 0, 0, 0], "the shadow leaves out the panel")
+        let shadow = try XCTUnwrap(part(menu, 0) as? LoomMenuShadowLayer), rim = try part(menu, 1), hairline = try part(menu, 2)
+        XCTAssertEqual(shadow.look, .menu)
+        XCTAssertEqual(shadow.hole, LoomShownMask(frame: CGRect(x: 40, y: 40, width: 200, height: 100), radius: 12, isInverted: true), "the shadow leaves out the panel")
         XCTAssertEqual([rim.frame, hairline.frame], [menu.bounds, menu.bounds.insetBy(dx: -0.5, dy: -0.5)])
         XCTAssertEqual([rim.borderWidth, hairline.borderWidth], [1, 0.5])
         XCTAssertEqual([rim.cornerRadius, hairline.cornerRadius], [12, 12.5])
@@ -318,12 +308,11 @@ final class PortableMenuPanelTests: XCTestCase {
                           rim: rim, shadow: shadow, glassHostsContent: false, rasterizesVeil: false)
         }
         XCTAssertEqual(menu(.glass).backdrop, .blur, "without system glass the panel blurs, as on the Mac")
-        XCTAssertEqual(menu(.glass).materialView?.backgroundColor.alpha, 1, "nothing shows through a menu that can't blur")
+        XCTAssertEqual([true, false].map { (menu(.glass, dark: $0).materialView as? LoomMenuMaterial)?.dark }, [true, false])
         XCTAssertNil(menu(.veil).materialView)
         XCTAssertTrue(menu(.veil, rim: false).paintedOverlays.isEmpty)
         XCTAssertEqual(menu(.veil).paintedOverlays.compactMap { $0.borderColor?.alpha }, [0.1, 0.85])
-        let soft = try part(menu(.veil, rim: false, shadow: .menu), 0), glass = try part(menu(.veil, rim: false, shadow: .glassMenu), 0)
-        XCTAssertGreaterThan(try pixel(glass, 30, 63)[3], try pixel(soft, 30, 63)[3])
+        for shadow in [LoomMenuPanel.Shadow.menu, .glassMenu] { XCTAssertEqual(try (part(menu(.veil, rim: false, shadow: shadow), 0) as? LoomMenuShadowLayer)?.look, shadow) }
     }
 
     func testAMenuSurfaceHandsItsStyleToThePanel() {
@@ -345,68 +334,6 @@ final class PortableMenuPanelTests: XCTestCase {
         menu.backdropRect = menu.bodyRect
         XCTAssertIdentical(menu.hitTest(CGPoint(x: 150, y: 60)), menu.content)
         XCTAssertNil(menu.hitTest(CGPoint(x: 300, y: 60)))
-    }
-
-    private func alpha(_ shadow: LoomMenuShadowLayer, _ x: CGFloat, _ y: CGFloat) throws -> Int {
-        let image = try drawn(shadow), scale = shadow.contentsScale
-        return try Int(bytes(image)[Int(y * scale) * image.bytesPerRow + Int(x * scale) * 4 + 3])
-    }
-
-    private func bytes(_ image: LoomPixelImage) throws -> [UInt8] {
-        #if canImport(CoreGraphics)
-        return try [UInt8](XCTUnwrap(image.dataProvider?.data) as Data)
-        #else
-        return image.pixels
-        #endif
-    }
-
-    func testTheShadowIsDrawnOnlyOutsideTheShape() throws {
-        let shadow = LoomMenuShadowLayer(radius: 4, opacity: 0.5), inset = LoomMenuShadowLayer.inset
-        shadow.update(roundedRect: CGRect(x: 10, y: 20, width: 100, height: 60), cornerRadius: 12)
-        XCTAssertEqual(shadow.frame, CGRect(x: 10 - inset, y: 20 - inset, width: 100 + inset * 2, height: 60 + inset * 2))
-        XCTAssertEqual(try alpha(shadow, inset + 50, inset + 30), 0)
-        XCTAssertEqual(try alpha(shadow, 2, 2), 0)
-        let edge = try alpha(shadow, inset + 50, inset - 1), far = try alpha(shadow, inset + 50, inset - 6)
-        XCTAssertGreaterThan(edge, 40)
-        XCTAssertLessThan(edge, 64)
-        XCTAssertLessThan(far, edge)
-        let dropped = LoomMenuShadowLayer(radius: 4, opacity: 0.5, drop: 3)
-        dropped.update(roundedRect: CGRect(x: 0, y: 0, width: 100, height: 60), cornerRadius: 12)
-        XCTAssertGreaterThan(try alpha(dropped, inset + 50, inset + 62), try alpha(dropped, inset + 50, inset - 2))
-    }
-
-    func testALargerShadowHasTheSameEdges() throws {
-        for (radius, drop, above, beside) in [(4.0, 0.0, [61, 36, 17, 6, 2, 0, 0, 0], [61, 36, 17, 6, 2, 0, 0, 0]), (8, 3, [44, 33, 24, 16, 10, 6, 3, 1], [62, 50, 39, 28, 19, 13, 8, 4])] {
-            func alphas(_ size: CGSize) throws -> [[UInt8]] {
-                let shadow = LoomMenuShadowLayer(radius: radius, opacity: 0.5, drop: drop)
-                shadow.update(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 12)
-                let image = try drawn(shadow), pixels = try bytes(image)
-                return (0 ..< image.height).map { y in (0 ..< image.width).map { pixels[y * image.bytesPerRow + $0 * 4 + 3] } }
-            }
-            let small = try alphas(CGSize(width: 100, height: 100)), large = try alphas(CGSize(width: 200, height: 121)), half = small.count / 2
-            XCTAssertEqual(large.prefix(half).map { Array($0.prefix(half)) }, small.prefix(half).map { Array($0.prefix(half)) })
-            XCTAssertEqual(large.suffix(half).map { Array($0.suffix(half)) }, small.suffix(half).map { Array($0.suffix(half)) })
-            XCTAssertEqual(Set(large.map { $0[half ..< $0.count - half] }.map(Set.init).map(\.count)), [1])
-            XCTAssertEqual(Set(large[half ..< large.count - half]).count, 1)
-            let edge = small.count * 2 / 9 - 1
-            XCTAssertEqual((0 ..< 8).map { Int(large[edge - $0 * 4][large[0].count / 2]) }, above)
-            XCTAssertEqual((0 ..< 8).map { Int(large[large.count / 2][edge - $0 * 4]) }, beside)
-        }
-    }
-
-    func testAPanelOfAnotherSizeTakesThePiecesOfTheLastShadow() throws {
-        func pieces(_ width: CGFloat = 180, _ height: CGFloat = 150, at x: CGFloat = 0, corner: CGFloat = 12, radius: CGFloat = 4, opacity: Float = 0.5, drop: CGFloat = 0) throws -> [LoomPixelImage] {
-            let shadow = LoomMenuShadowLayer(radius: radius, opacity: opacity, drop: drop)
-            shadow.update(roundedRect: CGRect(x: x, y: 0, width: width, height: height), cornerRadius: corner)
-            return try XCTUnwrap(shadow.sublayers).map { try XCTUnwrap($0.picture) }
-        }
-        let first = try pieces()
-        XCTAssertEqual(first.count, 8)
-        for same in [try pieces(at: 30), try pieces(600), try pieces(180, 900)] { XCTAssertTrue(zip(same, first).allSatisfy { $0 === $1 }) }
-        for other in [try pieces(corner: 9), try pieces(radius: 5), try pieces(opacity: 0.4), try pieces(drop: 2), try pieces(40)] { XCTAssertFalse(other[0] === first[0]) }
-        let again = try pieces()
-        XCTAssertFalse(again[0] === first[0], "only the last pieces are kept")
-        XCTAssertEqual(try again.map(bytes), try first.map(bytes))
     }
 }
 #endif

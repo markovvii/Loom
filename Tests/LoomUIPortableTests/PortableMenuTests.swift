@@ -362,15 +362,12 @@ final class PortableMenuTests: HeldMotionTestCase {
         XCTAssertEqual(LoomMenuPlacement.panelFrame(in: CGSize(width: 30, height: 40)), CGRect(x: 20, y: 20, width: 0, height: 0))
     }
 
-    func testTheCornerOfAShadowIsNeverMoreThanHalfOfTheShorterSide() throws {
-        func picture(_ corner: CGFloat) throws -> LoomPixelImage {
-            let shadow = LoomMenuShadowLayer(radius: 8, opacity: 0.2)
+    func testTheCornerOfAShadowIsNeverMoreThanHalfOfTheShorterSide() {
+        let shadow = LoomMenuShadowLayer(radius: 8, opacity: 0.2)
+        for (corner, shown) in [(12, 5), (5, 5), (3, 3)] as [(CGFloat, CGFloat)] {
             shadow.update(roundedRect: CGRect(x: 0, y: 0, width: 200, height: 10), cornerRadius: corner)
-            return try XCTUnwrap(shadow.sublayers?.first?.picture)
+            XCTAssertEqual(shadow.corner, shown)
         }
-        let round = try picture(5)
-        XCTAssertTrue(try picture(12) == round)
-        XCTAssertFalse(try picture(3) == round)
     }
 
     func testRevealMasksMaterialAndContentAndRejectsHitsOutsideTheStrip() throws {
