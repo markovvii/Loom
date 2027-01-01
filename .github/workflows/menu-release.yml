@@ -1,0 +1,124 @@
+name: Compare keyboard menu frames in Release on one Linux host
+on:
+  push:
+    branches: [codex/qa28-menu-release-jan01-5]
+permissions:
+  contents: read
+env:
+  BASE: 5df24fa5d39910e556bcb0b6ab8cfa8ba9a277d7
+  HEAD_SHA: 221c9ec04b5e7376b4f20a27e3061c6fcf825179
+  HEAD_TREE: dd8640977cecbf32996bf2866fe8590d3a0bcf27
+  LOOM_PORTABLE: '1'
+  LOOM_HOST_CAPTURE: '1'
+  SWIFT_DETERMINISTIC_HASHING: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: before/loom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: after/loom
+          persist-credentials: false
+      - name: Verify both trees, time the focus test and guard one DEBUG-only text test
+        run: |
+          mkdir logs
+          git -C after/loom rev-parse HEAD | tee logs/starting-sha.txt
+          test "$(cat logs/starting-sha.txt)" = "$BASE"
+          test "$(git -C before/loom rev-parse HEAD)" = "$BASE"
+          git -C after/loom apply --index --whitespace=error "$PWD/check/menu.patch"
+          test "$(git -C after/loom write-tree)" = "$HEAD_TREE"
+          git -C after/loom diff --cached --stat | tee logs/changes.txt
+          git -C after/loom diff --cached --exit-code -- Devkit/gpui rust
+          for side in before after; do
+            git -C "$side/loom" write-tree | tee "logs/$side-tree.txt"
+            git -C "$side/loom" apply --whitespace=error "$PWD/check/timing.patch"
+            test "$(git -C "$side/loom" diff --name-only)" = Devkit/desktop/Tests/LoomDesktopTests/DocumentMenuTests.swift
+            git -C "$side/loom" apply --whitespace=error "$PWD/check/debug-only.patch"
+            test "$(git -C "$side/loom" diff --name-only | paste -sd,)" = Devkit/desktop/Tests/LoomDesktopTests/DocumentMenuTests.swift,Devkit/desktop/Tests/LoomDesktopTests/HostedTextMorphTests.swift
+            git -C "$side/loom" diff --numstat | tee "logs/$side-qa-changes.txt"
+          done
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+          echo "LOOM_RUST_LIBRARY=$RUNNER_TEMP/target/release" >> "$GITHUB_ENV"
+          echo "LOOM_HOST_LIBRARY=$RUNNER_TEMP/target/release" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/target/release${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core pkg-config
+      - name: Check optimized Swift target with runner toolchain before building Rust
+        run: |
+          swift --version
+          test -d "$LOOM_HOST_LIBRARY" || mkdir -p "$LOOM_HOST_LIBRARY"
+          swift build --package-path before/loom/Devkit/desktop -c release --target LoomDesktopTests -Xswiftc -enable-testing -j 3 > logs/check-build.log 2>&1 || {
+            grep -a -m 8 -B 4 -A 4 'error:' logs/check-build.log | cut -c1-400 || true
+            tail -10 logs/check-build.log
+            exit 1
+          }
+          tail -3 logs/check-build.log
+      - name: Build one shared Rust GPUI library with the Release profile
+        run: |
+          { uname -srmo; lscpu | grep -E '^Model name|^CPU\(s\)'; nproc; swift --version; cargo --version; rustc -Vv; } | tee logs/machine.txt
+          (cd before/loom/Devkit/gpui && cargo rustc --release --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server) 2>&1 | tee logs/rust.log | tail -28
+          sha256sum "$LOOM_HOST_LIBRARY/libloom_gpui.so" | tee logs/gpui.sha256
+      - name: Build and verify both Release test executables
+        run: |
+          for side in before after; do
+            echo "Building $side"
+            root="$side/loom/Devkit/desktop"
+            swift build --package-path "$root" -c release --build-tests -Xswiftc -enable-testing -j 3 > "logs/$side-build.log" 2>&1 || {
+              grep -a -m 8 -A 4 'error:' "logs/$side-build.log" | cut -c1-400 || true
+              tail -10 "logs/$side-build.log"
+              exit 1
+            }
+            tail -3 "logs/$side-build.log"
+            shopt -s nullglob
+            ls -l "$root"/.build/release/ > "logs/$side-paths.log"
+            bin=""
+            for candidate in "$root"/.build/release/*Test*.xctest "$root"/.build/release/*Test*runner*; do
+              [[ -f "$candidate" && -x "$candidate" ]] || continue
+              listing="logs/$side-$(basename "$candidate").txt"
+              candidate="$(realpath "$candidate")"
+              (cd "$root" && timeout 30 "$candidate" --list-tests) > "$listing" 2>&1 || continue
+              if grep -Fqx 'LoomDesktopTests.DocumentMenuTests/testAControlWithTheFocusOpensTheMenuAtItsMiddleAndKeepsTheFocus' "$listing"; then
+                bin="$candidate"
+                break
+              fi
+            done
+            test -n "$bin" || { tail -30 "logs/$side-paths.log"; exit 1; }
+            echo "$bin" > "logs/$side-path.txt"
+            ldd "$bin" > "logs/$side-libraries.txt"
+            grep -F "libloom_gpui.so => $LOOM_HOST_LIBRARY/libloom_gpui.so " "logs/$side-libraries.txt"
+            sha256sum "$bin" | tee "logs/$side-binary.sha256"
+            sha256sum --check logs/gpui.sha256
+            (cd "$root" && timeout 75 "$bin" LoomDesktopTests.DocumentMenuTests/testAnOpenMenuFollowsTheSystemTheme) | tee "logs/$side-theme.log"
+            grep -F "testAnOpenMenuFollowsTheSystemTheme' passed" "logs/$side-theme.log"
+          done
+      - name: Alternate warmed keyboard menu interactions and report median and p95
+        run: |
+          python3 -u check/measure.py
+          sha256sum --check logs/gpui.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: menu-release
+          path: logs/
+          if-no-files-found: error
+          retention-days: 4
