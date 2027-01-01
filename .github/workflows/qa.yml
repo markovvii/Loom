@@ -1,0 +1,66 @@
+name: Read back the eight cells of a shared texture
+on:
+  push:
+    branches: [codex/qa28-grid-cards-jan01]
+permissions:
+  contents: read
+env:
+  REF: 3c963ee24d4927617ff4e57d1e615df432734b86
+  TREE: c289aef267de1d809b9aa68467aeac97ee296994
+  AFTER: a51fe99ac6789ae039fd3b90c3f5a79428cef053
+  DIGEST: fc96326d619bd87a35757a107926627acde10c01780a92746d24292f8513a8cd
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  grid:
+    if: github.repository == 'markovvii/Loom'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: qa
+          persist-credentials: false
+      - name: Identify the clean tree and the graphics driver
+        run: |
+          set -euxo pipefail
+          cd source
+          test "$(git rev-parse HEAD)" = "$REF"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test -z "$(git status --porcelain)"
+          cat /etc/os-release
+          uname -rm
+          rustup default stable
+          rustc --version
+          cargo --version
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev fonts-dejavu-core xvfb xauth mesa-vulkan-drivers libvulkan1 vulkan-tools libpng-dev
+          mkdir -m700 "$RUNNER_TEMP/desktop"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          printf 'XDG_RUNTIME_DIR=%s\nVK_ICD_FILENAMES=%s\n' "$XDG_RUNTIME_DIR" "$VK_ICD_FILENAMES" >> "$GITHUB_ENV"
+          dpkg-query -W mesa-vulkan-drivers libvulkan1
+          vulkaninfo --summary | tee "$RUNNER_TEMP/adapter"
+          grep -i llvmpipe "$RUNNER_TEMP/adapter"
+          echo WGPU_BACKEND=vulkan >> "$GITHUB_ENV"
+      - name: Test the same set of Vulkan shots on the base and result
+        working-directory: source
+        run: bash ../qa/check.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: shader-grid-results
+          path: logs/
+          retention-days: 7
