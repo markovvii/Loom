@@ -1,0 +1,32 @@
+name: Check nested group edges in a plain ScrollView at four densities
+on:
+  push:
+    branches: [codex/qa28-group-edges-jan01]
+permissions:
+  contents: read
+env:
+  BASE: 54ca3bbf918525a1b803983d4a11bcb804e72964
+  AFTER_TREE: 04fe4ccc8e7076e6a94c07315d5167b86682014f
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Check both trees against fresh scenes
+        run: bash qa/probe.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: group-edges
+          path: logs/*.log
+          retention-days: 4

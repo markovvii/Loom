@@ -1,0 +1,113 @@
+diff --git a/rust/runtime/src/display/scene/keep.rs b/rust/runtime/src/display/scene/keep.rs
+index 95e4fb581..9bfb23578 100644
+--- a/rust/runtime/src/display/scene/keep.rs
++++ b/rust/runtime/src/display/scene/keep.rs
+@@ -520,6 +520,11 @@ fn turn_blocks_move(page: &PageLayout, command: &Command) -> bool {
+     distorted_step || distorted_pose || page.movers.moves_now(element)
+ }
+ 
++pub(super) fn same_group_clip([first, last]: [f64; 2], [top, bottom]: [f64; 2], old: [f64; 2]) -> bool {
++    top == old[0] && last <= bottom && last <= old[1]
++        || bottom == old[1] && first >= top && first >= old[0]
++}
++
+ pub(super) fn keep_scene_subtree(
+     page: &mut PageLayout,
+     e: u32,
+@@ -539,7 +544,21 @@ pub(super) fn keep_scene_subtree(
+     let fits = |axis: usize| place[axis] != Place::Across && place[axis] == seen.place[axis];
+     let fits_x = fits(0) || view[0] == seen.view[0] && view[2] == seen.view[2];
+     let fits_y = fits(1) || view[1] == seen.view[1] && view[3] == seen.view[3];
+-    if !fits_x || !fits_y { return None; }
++    if !fits_x { return None; }
++    if !fits_y {
++        if place[1] != Place::Across || seen.place[1] != Place::Across
++            || scope.pass.viewport.is_none() || seen.rows == 0 || seen.cmd_first == seen.cmd_end
++            || seen.turn_first != seen.turn_end
++        {
++            return None;
++        }
++        let node = page.layout.tree.n(e);
++        if node.kind != Kind::Group || node.has(bit::ROAMS) { return None; }
++        let [_, first, _, last] = page.reaches[e as usize].drawn;
++        if !same_group_clip([f64::from(first), f64::from(last)], [view[1], view[3]], [seen.view[1], seen.view[3]]) {
++            return None;
++        }
++    }
+     if seen.empty() {
+         if seen.rows == 0 { return None; }
+         let index = into.seen.len() as u32;
+diff --git a/rust/runtime/src/display/scene/keep_tests.rs b/rust/runtime/src/display/scene/keep_tests.rs
+index 5e645aadc..d49a267ec 100644
+--- a/rust/runtime/src/display/scene/keep_tests.rs
++++ b/rust/runtime/src/display/scene/keep_tests.rs
+@@ -370,6 +370,45 @@ fn a_switch_at_rest_is_kept_and_still_answers_a_press_and_a_new_value() {
+     }
+ }
+ 
++#[test]
++fn a_tile_at_one_edge_only_depends_on_that_edge() {
++    let fits = |old, new| super::keep::same_group_clip([97.98, 160.02], new, old);
++    assert!(fits([98., 802.], [98., 738.]));
++    assert!(fits([98., 738.], [98., 802.]));
++    assert!(fits([0., 160.], [96., 160.]));
++    assert!(fits([98., 802.], [98., 160.02]));
++    assert!(!fits([98., 802.], [98_f64.next_up(), 802.]));
++    assert!(!fits([96., 160.], [96., 160_f64.next_down()]));
++    assert!(!fits([98., 802.], [98., 160.02_f64.next_down()]));
++    assert!(!fits([98., 160.], [98., 159.]));
++    assert!(!fits([98., 160.], [99., 160.]));
++}
++
++#[test]
++fn the_edges_of_a_grid_match_a_fresh_draw_as_rows_enter_and_leave() {
++    let bytes = hex_bytes(include_str!("../../../tests/fixtures/grouped-tiles.txt"));
++    for density in [1.0, 1.25, 1.5, 2.0] {
++        let (mut kept, mut fresh) = (Shown::open(&bytes, false), Shown::open(&bytes, true));
++        let steps = [0., 52., 1., -1., 1., -1., 0., 0., 0., 42., -1., 0.1, 0.9, 41., -85., -42.];
++        for (tick, dy) in steps.into_iter().enumerate() {
++            for shown in [&mut kept, &mut fresh] {
++                shown.size = Size { width: 312., height: if tick == 6 { 160. } else { 200. } };
++                shown.grid = Grid { factor: 1.0, backing: density };
++                if tick == 7 || tick == 8 {
++                    let id = if tick == 7 { 6 } else { -1 };
++                    shown.session.step(&[Event::Handler("select", &[Input::Int(id)])]).unwrap();
++                }
++                if dy != 0. { shown.wheel(dy); }
++                shown.draw(tick as f64);
++            }
++            assert_scenes_match(&kept.scene, &fresh.scene, &format!("grid {density} at {tick}"));
++            if (2..=5).contains(&tick) {
++                assert!(kept.scene.kept_commands() >= 30, "the five common rows should keep all three tiles");
++            }
++        }
++    }
++}
++
+ #[test]
+ fn a_kept_item_skips_its_condition_when_the_list_scrolls() {
+     let bytes = hex_bytes(include_str!("../../../tests/fixtures/kept-walk.txt"));
+diff --git a/rust/runtime/tests/fixtures/grouped-tiles.loom b/rust/runtime/tests/fixtures/grouped-tiles.loom
+new file mode 100644
+index 000000000..eac94b4f9
+--- /dev/null
++++ b/rust/runtime/tests/fixtures/grouped-tiles.loom
+@@ -0,0 +1,11 @@
++state rows = range(300)
++state selected = -1
++on select(id) { selected = id }
++ScrollView {
++    LazyGrid(columns: 3, spacing: 2, cellHeight: 40) {
++        for row in rows key row {
++            if row == selected { Rect().fill(.red) }
++            else { ZStack { Rect().fill(.accent); Text("\(row)") }.fillWidth().fillHeight() }
++        }
++    }
++}.fillWidth().fillHeight()
+diff --git a/rust/runtime/tests/fixtures/grouped-tiles.txt b/rust/runtime/tests/fixtures/grouped-tiles.txt
+new file mode 100644
+index 000000000..622b713fb
+--- /dev/null
++++ b/rust/runtime/tests/fixtures/grouped-tiles.txt
+@@ -0,0 +1 @@
++4c4f4f4d0400070004726f77730873656c65637465640372656406616363656e7408696e66696e6974790673656c65637400020106ac0203000302030403060308030a030c030e03100312031403160318031a031c031e03200322032403260328032a032c032e03300332033403360338033a033c033e03400342034403460348034a034c034e03500352035403560358035a035c035e03600362036403660368036a036c036e03700372037403760378037a037c037e038001038201038401038601038801038a01038c01038e01039001039201039401039601039801039a01039c01039e0103a00103a20103a40103a60103a80103aa0103ac0103ae0103b00103b20103b40103b60103b80103ba0103bc0103be0103c00103c20103c40103c60103c80103ca0103cc0103ce0103d00103d20103d40103d60103d80103da0103dc0103de0103e00103e20103e40103e60103e80103ea0103ec0103ee0103f00103f20103f40103f60103f80103fa0103fc0103fe01038002038202038402038602038802038a02038c02038e02039002039202039402039602039802039a02039c02039e0203a00203a20203a40203a60203a80203aa0203ac0203ae0203b00203b20203b40203b60203b80203ba0203bc0203be0203c00203c20203c40203c60203c80203ca0203cc0203ce0203d00203d20203d40203d60203d80203da0203dc0203de0203e00203e20203e40203e60203e80203ea0203ec0203ee0203f00203f20203f40203f60203f80203fa0203fc0203fe02038003038203038403038603038803038a03038c03038e03039003039203039403039603039803039a03039c03039e0303a00303a20303a40303a60303a80303aa0303ac0303ae0303b00303b20303b40303b60303b80303ba0303bc0303be0303c00303c20303c40303c60303c80303ca0303cc0303ce0303d00303d20303d40303d60303d80303da0303dc0303de0303e00303e20303e40303e60303e80303ea0303ec0303ee0303f00303f20303f40303f60303f80303fa0303fc0303fe03038004038204038404038604038804038a04038c04038e04039004039204039404039604039804039a04039c04039e0403a00403a20403a40403a60403a80403aa0403ac0403ae0403b00403b20403b40403b60403b80403ba0403bc0403be0403c00403c20403c40403c60403c80403ca0403cc0403ce0403d00403d20403d40403d60402030100040101000102000202000a010302000101060501010001010a110001110005030013000001001100011100050400030001000102000200020d0005050f00050502020313000001040f000126010302010510000227010028010101060d00032200030601000304c500035001070c00020d0005050f00050501080901060100000700
