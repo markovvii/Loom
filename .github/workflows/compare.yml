@@ -1,0 +1,64 @@
+name: Trace painted grid rows under the same clip changes
+on:
+  push:
+    branches: [codex/qa28-grid-replay-test-jan01]
+permissions:
+  contents: read
+env:
+  BASE: e88d44af1fbaa800b3dca01e98e63f4dcee7681f
+  AFTER_TREE: 19351ef956617bd6a65a6ab9cd1d84d9c96073c3
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Confirm tree and compile
+        shell: bash
+        working-directory: src
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASE"
+          if [[ "${{ matrix.side }}" == after ]]; then
+            git apply --index --whitespace=error ../qa/inline.patch
+            test "$(git write-tree)" = "$AFTER_TREE"
+          fi
+          mkdir ../logs
+          rustc --version
+          echo 'CARGO_PROFILE_TEST_DEBUG=0' >> "$GITHUB_ENV"
+          echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
+          echo 'CARGO_TERM_COLOR=never' >> "$GITHUB_ENV"
+      - name: Replay painted rows through the real page
+        working-directory: src/rust
+        run: |
+          S=runtime/src/display/scene/keep_tests.rs
+          python3 -B - "$S" <<'PY'
+          from pathlib import Path
+          import sys
+          f=Path(sys.argv[1])
+          t=f.read_text()
+          if "fn the_edges_of_a_grid_" in t:
+              t=t[:t.index("fn the_edges_of_a_grid_")]+t[t.index('fn a_kept_item_skips_its_condition_when_the_list_scrolls'):]
+          f.write_text(t+chr(10)+Path('../../qa/trial.rs').read_text())
+          PY
+          cargo test --locked --offline -p loom-runtime --lib the_edges_of_a_grid -- --nocapture > ../../logs/coverage.log 2>&1 || { tail -22 ../../logs/coverage.log; exit 1; }
+          tail -58 ../../logs/coverage.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grid-tests-${{ matrix.side }}
+          path: logs/
+          retention-days: 4
+
