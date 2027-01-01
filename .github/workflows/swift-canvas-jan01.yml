@@ -1,0 +1,103 @@
+name: Check the recorded Swift canvas on Linux
+on:
+  push:
+    branches: [codex/qa28-swift-canvas-jan01]
+permissions:
+  contents: read
+env:
+  REF: 9abe6a54c704feb9e49cf1905f817e555b350240
+  TREE: 2848e6aa1523b3e9919711a2ecb790a88455876c
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_TERM_COLOR: never
+  TEST: swift_canvas_and_rust_batch_draw_the_same
+defaults:
+  run:
+    shell: bash
+jobs:
+  canvas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Identify the clean tree and the graphics driver
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$REF"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test -z "$(git status --porcelain)"
+          cat /etc/os-release
+          uname -rm
+          rustup default stable
+          rustc --version
+          cargo --version
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev fonts-dejavu-core xvfb xauth mesa-vulkan-drivers libvulkan1 vulkan-tools inotify-tools python3-pil
+          mkdir -m700 "$RUNNER_TEMP/desktop"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          printf 'XDG_RUNTIME_DIR=%s\nVK_ICD_FILENAMES=%s\n' "$XDG_RUNTIME_DIR" "$VK_ICD_FILENAMES" >> "$GITHUB_ENV"
+          dpkg-query -W mesa-vulkan-drivers libvulkan1
+          vulkaninfo --summary
+          sha256sum rust/render/proof/pixels/swift-*.png
+      - name: Build only the unchanged library tests
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path Devkit/gpui/Cargo.toml -p loom-gpui --features capture --lib --no-run > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -aE -A15 '^error' "$RUNNER_TEMP/build.log" | cut -c1-250 | head -96 || true
+            tail -15 "$RUNNER_TEMP/build.log" | cut -c1-250
+            exit 1
+          }
+          tail -6 "$RUNNER_TEMP/build.log"
+      - name: Compare all 51 captures in an isolated process
+        id: first
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path Devkit/gpui/Cargo.toml -p loom-gpui --features capture --lib -- "$TEST" --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/result.txt"
+          grep -q '1 passed; 0 failed' "$RUNNER_TEMP/result.txt"
+      - name: If red, repeat once and read the temporary screenshots
+        if: failure() && steps.first.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          export TMPDIR="$RUNNER_TEMP/isolated"
+          export PICTURES="$RUNNER_TEMP/painted"
+          mkdir -m700 "$TMPDIR" "$PICTURES"
+          timeout 90s inotifywait -q -mr -e close_write --format '%w%f' --include '/loom-swift-canvas-[a-f0-9]+/[a-z0-9.-]+\.png$' "$TMPDIR" | while read -r png; do
+            cp "$png" "$PICTURES" || true
+          done &
+          sleep 0.25
+          cargo test --locked --manifest-path Devkit/gpui/Cargo.toml -p loom-gpui --features capture --lib -- "$TEST" --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/recheck.txt" || true
+          sleep 0.25
+          /usr/bin/python3 -B - <<'PY'
+          import os,pathlib,collections
+          from PIL import Image,ImageChops
+          root=pathlib.Path(os.environ['PICTURES'])
+          names='runtime display-mix linear-mix nested-mix tints scaled tiles masks rings clips turns paths gradients edges paint layers resources'.split()
+          print('Read temporary shots',len(list(root.glob('*.png'))))
+          for scale in ('1','1.5','2'):
+              bank=Image.open('rust/render/proof/pixels/swift-'+scale+'.png').convert('RGBA')
+              w,h=bank.width,bank.height//len(names)
+              for i,name in enumerate(names):
+                  target=root/(name+'-'+scale+'.png')
+                  if not target.exists(): continue
+                  shot=Image.open(target).convert('RGBA')
+                  old=bank.crop((0,h*i,w,(i+1)*h))
+                  diff=ImageChops.difference(shot,old)
+                  changed=[(j%w,j//w,max(t)) for j,t in enumerate(diff.getdata()) if max(t)>2]
+                  if changed:
+                      xs,ys,d=zip(*changed)
+                      print(name,scale,'pixels',len(d),'bounding box',(min(xs),min(ys),max(xs),max(ys)),'maximum',max(d),'histogram',collections.Counter(d).most_common(4))
+                      for x,y,z in sorted(changed,key=lambda t:-t[2])[:3]:
+                          print((x,y),'Swift',old.getpixel((x,y)),'Rust',shot.getpixel((x,y)))
+          PY
+      - name: Verify that the source files stayed unchanged
+        if: always()
+        run: |
+          git diff --exit-code --stat
+          git diff --cached --exit-code --stat
