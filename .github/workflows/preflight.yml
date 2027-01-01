@@ -1,0 +1,24 @@
+name: Isolated X11 and Wayland check
+on:
+  push:
+    branches: [codex/qa28-board-perf-jan01-display]
+permissions:
+  contents: read
+jobs:
+  peer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - run: |
+          sudo apt-get -q update
+          sudo apt-get -qy --no-install-recommends install dbus dbus-x11 xauth xvfb xclip sway wl-clipboard wayland-utils libxkbcommon-dev libxkbcommon-x11-dev
+          swiftc -frontend -parse check/LinuxBoardMeasurements.swift
+      - name: X11
+        run: timeout 60 bash check/displays.sh x11 preflight
+      - name: Wayland
+        if: always()
+        run: timeout 60 dbus-run-session -- bash check/displays.sh wayland preflight
