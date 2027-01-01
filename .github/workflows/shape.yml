@@ -1,0 +1,114 @@
+name: Loom layer and mask checks (live)
+on:
+  push:
+    branches: [codex/qa28-shape-jan01-beforemenu]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  BASE: '7a5952c50ad8e5d41c527fa30c05b5b5c849ab55'
+  TREE: '5f9a92f0e239b5756c0f049184a2b2482db19d25'
+  AFTER: '5f9a92f0e239b5756c0f049184a2b2482db19d25'
+  SOURCE_SHA: ''
+  PATCH_SHA: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+  MENU_FIX: '1'
+  MODE: 'live'
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_TERM_COLOR: never
+  PYTHONUTF8: '1'
+  GIT_CONFIG_COUNT: '2'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  GIT_CONFIG_KEY_1: core.longpaths
+  GIT_CONFIG_VALUE_1: 'true'
+jobs:
+  swift:
+    if: github.repository == 'markovvii/Loom'
+    name: Swift ${{ matrix.package }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        package: [desktop]
+    env:
+      SUITE: ${{ matrix.package }}
+      LOOM_PORTABLE: '1'
+      LOOM_HOST_CAPTURE: '1'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      SWIFT_DETERMINISTIC_HASHING: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: Loom
+          repository: markovvii/Loom
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - name: Confirm baseline source and compiler
+        working-directory: Loom
+        run: bash ../checks/tree.sh before
+      - name: Lock the test source to the requested tree
+        working-directory: Loom
+        run: bash ../checks/tree.sh after
+      - name: Linux graphics, text, and X11
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev fonts-dejavu-core xvfb xauth mesa-vulkan-drivers libvulkan1 vulkan-tools libpng-dev xdotool imagemagick x11-apps dbus-x11 libssl-dev libzstd-dev libicu-dev nasm python3-pil
+          mkdir -m700 "$RUNNER_TEMP/desktop"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          printf 'XDG_RUNTIME_DIR=%s\nVK_ICD_FILENAMES=%s\nWGPU_BACKEND=vulkan\nLIBGL_ALWAYS_SOFTWARE=1\n' "$XDG_RUNTIME_DIR" "$VK_ICD_FILENAMES" >> "$GITHUB_ENV"
+          xvfb-run -a vulkaninfo --summary | tee logs/adapter
+          grep -i llvmpipe logs/adapter
+      - name: Import official Swift keys
+        if: runner.os == 'Linux'
+        run: curl --fail --retry 3 --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
+        if: runner.os == 'Linux'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Build the selected native host from the pinned tree
+        id: native
+        working-directory: Loom
+        run: bash ../checks/swift.sh host
+      - name: Build the Release test target with test access
+        working-directory: Loom
+        run: bash ../checks/swift.sh build
+      - name: Check every selected layer test, including the live masks
+        working-directory: Loom
+        run: bash ../checks/swift.sh test
+      - name: Measure both masks in a visible desktop window
+        if: "!cancelled() && matrix.package == 'desktop' && steps.native.outcome == 'success'"
+        working-directory: Loom
+        run: bash ../checks/swift.sh window
+      - name: Check the original tree and the inputs to the test package
+        if: "!cancelled()"
+        working-directory: Loom
+        run: bash ../checks/tree.sh verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: shape-swift-${{ matrix.package }}-${{ matrix.os }}
+          path: logs/
+          if-no-files-found: warn
+          retention-days: 5
