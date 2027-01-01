@@ -178,13 +178,7 @@ package final class LoomMacPageView: LoomPageHostView, LoomRuntimeDelegate, Loom
             var unused: UInt8 = 0
             guard let bytes = try? loom_page_element_into(page.id, instance, &unused, 0).bytes() else { return nil }
             var reader = LoomRustReader(bytes)
-            guard reader.byte() == 255, let spec = reader.value(), let (passes, instances) = reader.shaderParts(), reader.isAtEnd else { return nil }
-            let layer = shaders[identifier] ?? LoomLayer()
-            layer.bounds.size = frame.size
-            layer.contentsScale = text.scale
-            renderer.bindShader(layer, .rect, spec, passes: passes, instances: instances, list: list)
-            layer.shader?.inputs?.refresh()
-            if layer.shader?.fill == true { layer.shader?.refresh() }
+            guard let layer = renderer.pageShader(&reader, list, size: frame.size, reusing: shaders[identifier]) else { return nil }
             shaders[identifier] = layer
             return layer
         }

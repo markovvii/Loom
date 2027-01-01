@@ -31,7 +31,7 @@ final class ShaderInstanceTests: XCTestCase {
     """##
 
     @MainActor func testPlacedInstancesAreComputedOnTheGPUFromTheirIndex() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let document = try LoomCompiler.compile(Self.placed, trust: .untrusted)
         let view = openPage(document: document, frame: CGRect(x: 0, y: 0, width: 24, height: 8), trust: .untrusted)
         let window = makeWindow(view)
@@ -44,7 +44,7 @@ final class ShaderInstanceTests: XCTestCase {
             tries += 1
         }
         let state = try XCTUnwrap(view.mountedLayer("target")?.shader), scale = Int(view.renderer.scale)
-        XCTAssertEqual(state.instances?.count, 3)
+        XCTAssertEqual(state.instances, [])
         XCTAssertEqual(state.place, "dotsPlace")
         var picture = try state.picture()
         XCTAssertEqual(pixel(picture, 4, 4, scale: scale), [255, 0, 0, 255])
@@ -60,7 +60,7 @@ final class ShaderInstanceTests: XCTestCase {
     }
 
     @MainActor func testPlacedInstancesDrawWithATexture() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let source = Self.placed.replacingOccurrences(of: #"place: "dotsPlace")"#, with: #"place: "dotsPlace", textures: [["glyphs": "8", "size": 28]])"#)
         var document = try LoomCompiler.compile(source, trust: .app)
         try LoomShaderBuild.embedLibrary(&document, file: "placed.loom")
@@ -70,14 +70,14 @@ final class ShaderInstanceTests: XCTestCase {
     }
 
     @MainActor func testEveryOneOfManyInstancesIsDrawn() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let state = try ShadedPage(##"MetalView("quad", "#FF0000", instances: map(range(100), i => ["x": i * 2 + 0.5, "y": 0.5, "width": 1, "height": 1]))"##, width: 200, height: 1).state
         let picture = try state.picture()
         for x in 0 ..< 200 { XCTAssertEqual(pixel(picture, x, 0)[3], x % 2 == 0 ? 255 : 0, "\(x)") }
     }
 
     @MainActor func testInstancesDrawInOneCallAndUpdateWithoutLayout() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let document = try LoomCompiler.compile(##"""
         state x = 4
         state spin = 0
@@ -88,7 +88,7 @@ final class ShaderInstanceTests: XCTestCase {
         ]).frame(width: 16, height: 16).id("target")
         """##, trust: .user)
         let page = try ShadedPage(document, width: 16, height: 16), state = page.state
-        XCTAssertEqual(state.instances?.count, 3)
+        XCTAssertEqual(state.instances, [])
         XCTAssertGreaterThan(state.draws, 0)
         var p = try state.picture()
         XCTAssertEqual(pixel(p, 4, 4), [255, 0, 0, 255])
@@ -117,7 +117,7 @@ final class ShaderInstanceTests: XCTestCase {
     }
 
     @MainActor func testGridCellsSampleTheirOwnRegion() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let ctx = try XCTUnwrap(LoomShaderState.context(2, 1))
         ctx.setFillColor(NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -135,6 +135,7 @@ final class ShaderInstanceTests: XCTestCase {
         clock.advance()
         let state = try XCTUnwrap(view.mountedLayer("target")?.shader)
         XCTAssertNotNil(state.inputs?.bindings.first ?? nil)
+        XCTAssertEqual(state.instances, [])
         let picture = try state.picture(), scale = picture.width / 8
         XCTAssertEqual(pixel(picture, 1, 1, scale: scale), [0, 0, 255, 255])
         XCTAssertEqual(pixel(picture, 6, 1, scale: scale), [255, 0, 0, 255])
@@ -143,7 +144,7 @@ final class ShaderInstanceTests: XCTestCase {
 
     #if DEBUG || LOOM_TEST_CLOCK
     @MainActor func testInstancesAnimateOnTheViewClock() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let document = try LoomCompiler.compile(#"""
         state x = 0
         MetalView("quad", instances: [["key": "a", "x": x, "y": 4, "width": 2, "height": 2]]).frame(width: 64, height: 8).animation(duration: 1, curve: "linear").id("target")

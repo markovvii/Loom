@@ -5,8 +5,6 @@ import LoomCore
 extension LoomSoftwarePasses {
     static let queue = DispatchQueue(label: "loom.shader.software", qos: .userInitiated)
 
-    static func supports(name: String, passes: [LoomShaderPass]) -> Bool { LoomSoftwarePassPolicy.supports(name: name, passes: passes) }
-
     static func apply(_ passes: [LoomShaderPass], to image: CGImage, size: CGSize, scale: CGFloat) -> CGImage? {
         let factor = downscaleFactor(largestRadius: LoomSoftwarePassPolicy.largestRadius(passes), width: image.width, height: image.height, scale: scale)
         let target = LoomSoftwarePassPolicy.downscaleTarget(width: image.width, height: image.height, factor: factor)
@@ -28,10 +26,8 @@ extension LoomSoftwarePasses {
             source = drawn
         }
         guard let data = source.dataProvider?.data as Data?,
-              let result = blurred(data, width: width, height: height, stride: source.bytesPerRow, passes: passes, size: size, scale: scale),
-              let provider = CGDataProvider(data: result as CFData) else { return nil }
-        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                       space: LoomRasterSpace.sRGB, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+              let result = blurred(data, width: width, height: height, stride: source.bytesPerRow, passes: passes, size: size, scale: scale) else { return nil }
+        return LoomBitmap.image(result, width: width, height: height, bytesPerRow: width * 4, space: LoomRasterSpace.sRGB,
+                                bits: 8, format: CGImageAlphaInfo.premultipliedLast.rawValue)
     }
 }

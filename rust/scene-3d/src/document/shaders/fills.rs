@@ -1,7 +1,7 @@
 use super::{Kind, Machine, Programs, pictures::{FillPicture, FillPictures, sample, sample_layer, sample_rgba}};
 use loom_pixels::{share, workers};
 use loom_runtime::{
-    display::{FillBlur, SceneShader, ShaderInstance, ShaderPlacement},
+    display::{FillBlur, SceneShader, ShaderInstance, ShaderPlacement, ShaderTexture},
     identity::InstanceId,
     session::Session,
 };
@@ -515,7 +515,7 @@ fn chain_cost(steps: &[ChainStep]) -> f64 {
     steps.iter().map(|step| step.work() * f64::from(step.scale[0] * step.scale[1])).sum()
 }
 
-pub fn instance_row(instance: &ShaderInstance, cell: Option<&AtlasCell>) -> [f32; 20] {
+pub fn instance_row(instance: &ShaderInstance, cell: Option<&AtlasCell>, texture: Option<&ShaderTexture>) -> [f32; 20] {
     let [mut x, mut y, mut width, mut height, scale, degrees, opacity, a, b, c, d] = instance.values;
     let mut uv = [0., 0., 1., 1.];
     let mut place = [0.; 4];
@@ -528,6 +528,10 @@ pub fn instance_row(instance: &ShaderInstance, cell: Option<&AtlasCell>) -> [f32
             x += cell.offset[0];
             y += cell.offset[1];
         }
+    } else if instance.glyph.is_none() && let Some([columns, rows]) = texture.and_then(|t| t.grid) {
+        let w = 1. / f32::from(columns.get());
+        let h = 1. / f32::from(rows.get());
+        uv = [f32::from(instance.cell % columns) * w, f32::from(instance.cell / columns % rows) * h, w, h];
     }
     let [left, top, right, bottom] = uv;
     let turn = degrees * std::f32::consts::PI / 180.;
@@ -536,12 +540,16 @@ pub fn instance_row(instance: &ShaderInstance, cell: Option<&AtlasCell>) -> [f32
     [x, y, width, height, scale, turn, opacity.clamp(0., 1.), index, left, top, right, bottom, a, b, c, d, i, j, k, l]
 }
 
-fn pack_instances(instances: &[ShaderInstance], atlas: Option<&GlyphAtlas>) -> (Vec<f32>, Vec<Quad>) {
+fn pack_instances(
+    instances: &[ShaderInstance],
+    atlas: Option<&GlyphAtlas>,
+    texture: Option<&ShaderTexture>,
+) -> (Vec<f32>, Vec<Quad>) {
     let mut packed = Vec::with_capacity(instances.len() * 20);
     let mut quads = Vec::with_capacity(instances.len());
     for (index, instance) in instances.iter().enumerate() {
         let cell = atlas.map(|atlas| atlas.cell(instance.cell as usize, instance.glyph.as_deref()));
-        let mut row = instance_row(instance, cell.flatten());
+        let mut row = instance_row(instance, cell.flatten(), texture);
         let missing = cell == Some(None);
         if missing {
             row[4] = 0.;
@@ -1000,7 +1008,10 @@ impl DocumentFills {
             None => (None, 0.),
         };
         let weight = PIXEL_WORK + weight_extra;
-        let (packed, quads) = pack_instances(instances, atlas);
+        let texture = shader.textures[0].as_ref().filter(|input| {
+            pictures.shown[0].is_some() || matches!(input.source, loom_runtime::display::TextureSource::Numbers { .. })
+        });
+        let (packed, quads) = pack_instances(instances, atlas, texture);
         let steps = self.chain_steps(session, shader, scale)?;
         let chain = chain_cost(&steps);
         let settle = |known: Option<ChainWork>| -> Option<Settled> {
@@ -1515,6 +1526,7 @@ mod tests {
             textures: [
                 Some(ShaderTexture {
                     source: TextureSource::Numbers { width: 2, height: 1, values: Arc::from([0.25_f32, 0.5]) },
+                    grid: None,
                     wrap: TextureWrap::Clamp,
                     filter: TextureFilter::Nearest,
                 }),
@@ -1545,7 +1557,7 @@ mod tests {
                 body: vec![Stmt::Result(Some(Expr::Sample(Image::Input1, Box::new(place), None)))],
             }],
         };
-        let element = |filter| ShaderTexture { source: TextureSource::Element("base".into()), wrap: TextureWrap::Zero, filter };
+        let element = |filter| ShaderTexture { source: TextureSource::Element("base".into()), grid: None, wrap: TextureWrap::Zero, filter };
         let shader = |filter| SceneShader {
             name: "test".into(),
             arguments: Default::default(),
@@ -1591,6 +1603,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_glyph_does_not_fall_back_to_its_index() {
+        let mut atlas = GlyphAtlas { width: 2, height: 1, alpha: vec![255; 2].into(), by_glyph: HashMap::new(), ordered: Vec::new() };
+        assert_eq!(atlas.cell(0, None), None);
+        let cell = AtlasCell { uv: [0., 0., 0.5, 1.], size: [12., 16.], offset: [3., -2.] };
+        atlas.by_glyph.insert(Arc::from("a"), cell.clone());
+        atlas.ordered.push(cell.clone());
+        assert_eq!(atlas.cell(0, None), Some(&cell));
+        assert_eq!(atlas.cell(1, None), None);
+        assert_eq!(atlas.cell(0, Some("b")), None);
+        assert_eq!(atlas.cell(1, Some("a")), Some(&cell));
+    }
+
+    #[test]
     fn pack_instances_resolves_glyph_cells_and_atlas_samples_alpha() {
         let mut by_glyph = HashMap::new();
         let cell = AtlasCell {
@@ -1620,7 +1645,7 @@ mod tests {
                 glyph: Some(Arc::from("Z")),
             },
         ];
-        let (packed, quads) = pack_instances(&instances, Some(&atlas));
+        let (packed, quads) = pack_instances(&instances, Some(&atlas), None);
         assert_eq!(packed.len(), 40);
         assert_eq!(quads.len(), 1);
         assert_eq!(&packed[0..4], &[12.0, 14.0, 4.0, 4.0]);
@@ -1633,12 +1658,12 @@ mod tests {
     fn an_instance_reads_the_asset_at_its_pixel_centers_without_a_glyph_sheet() {
         use loom_runtime::display::{ShaderTexture, TextureFilter, TextureSource, TextureWrap};
         let instance = ShaderInstance { key: None, values: [1., 0.5, 2., 1., 1., 0., 1., 0., 0., 0., 0.], cell: 0, glyph: None };
-        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), wrap: TextureWrap::Clamp, filter: TextureFilter::Nearest };
+        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), grid: None, wrap: TextureWrap::Clamp, filter: TextureFilter::Nearest };
         let shader = SceneShader {
             name: "atlas".into(), arguments: Default::default(), seconds: 0., moving: false, passes: Vec::new(),
             blurs: Vec::new(), starts: Vec::new(), columns: 0, textures: [Some(input), None], instances: None, placed: None, glyph_atlas: None,
         };
-        let (packed, quads) = pack_instances(&[instance], None);
+        let (packed, quads) = pack_instances(&[instance], None, shader.textures[0].as_ref());
         let pixels = [255, 0, 0, 255, 0, 0, 255, 255];
         let pictures = FillPictures { shown: [FillPicture::new(2, 1, &pixels, false), None], is_moving: false };
         let frame = DocumentFills::draw_instances(&shader, &[], None, &packed, &quads, [2, 1], [2., 1.], None, &pictures, true).unwrap();
@@ -1648,7 +1673,7 @@ mod tests {
     use loom_runtime::display::{ShaderTexture, TextureFilter, TextureSource, TextureWrap};
 
     fn drawn_asset(filter: TextureFilter, ink: [f32; 4], records: &[[f32; 20]], sides: [usize; 2], texels: [u8; 8]) -> Vec<u8> {
-        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), wrap: TextureWrap::Clamp, filter };
+        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), grid: None, wrap: TextureWrap::Clamp, filter };
         let mut arguments = [[0.; 4]; 8];
         arguments[0] = ink;
         let shader = SceneShader {
@@ -1699,7 +1724,7 @@ mod tests {
 
     #[test]
     fn a_sample_at_a_nonfinite_place_is_clear_and_oversize_pictures_are_refused() {
-        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), wrap: TextureWrap::Clamp, filter: TextureFilter::Linear };
+        let input = ShaderTexture { source: TextureSource::Asset("icon".into()), grid: None, wrap: TextureWrap::Clamp, filter: TextureFilter::Linear };
         let shader = SceneShader {
             name: "atlas".into(), arguments: Default::default(), seconds: 0., moving: false, passes: Vec::new(),
             blurs: Vec::new(), starts: Vec::new(), columns: 0, textures: [Some(input), None], instances: None, placed: None, glyph_atlas: None,

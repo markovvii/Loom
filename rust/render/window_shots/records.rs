@@ -63,13 +63,29 @@ fn bright_colors_are_cut_before_the_next_instance_blends() {
 }
 
 #[test]
-fn a_shader_without_its_image_still_draws() {
-    let source = format!(r#"
-        shader framed """
-        LOOM_INSTANCE(framed) {{ return inputs.sample0(instance.cellUV) + half4(0, 0, 1, 1) * half(instance.cellRect.z); }}
+fn grid_cells_sample_their_own_region() {
+    let source = r#"MetalView("atlas", instances: [
+        ["x": 4, "y": 8, "width": 8, "height": 16, "cell": 1],
+        ["x": 12, "y": 8, "width": 8, "height": 16]
+    ], textures: [["asset": "pair", "grid": [2, 1], "filter": "nearest"]]).frame(width: 16, height: 16)"#;
+    let tiles = r#"
+        shader tiles """
+        LOOM_INSTANCE(tiles) {
+            if (instance.cellRect.z != 0.5 || instance.cell + instance.index != 1.0) { return half4(0); }
+            return inputs.sample0(instance.cellUV) * half(instance.opacity);
+        }
         """
-        MetalView("framed", instances: [["x": 8, "y": 8, "width": 16, "height": 16, "cell": 1]], textures: [["asset": "missing", "grid": [2, 1]]]){FULL}"#);
-    assert_eq!(shot(&source), shot(&format!("Rect().fill(\"#0000ff\"){FULL}")));
+    "#;
+    let reference = r##"HStack(spacing: 0) {
+        Rect().fill("#0000ff").frame(width: 8, height: 16)
+        Rect().fill("#ff0000").frame(width: 8, height: 16)
+    }"##;
+    let custom = format!("{tiles}\n{}", source.replace("atlas", "tiles"));
+    for scale in [1., 2.] {
+        let expected = trusted(reference, scale, Trust::App);
+        assert_eq!(trusted(source, scale, Trust::App), expected, "atlas at {scale}x");
+        assert_eq!(trusted(&custom, scale, Trust::App), expected, "tiles at {scale}x");
+    }
 }
 
 #[test]

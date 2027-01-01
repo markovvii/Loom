@@ -181,15 +181,16 @@ struct List<'a> {
     shader: &'a SceneShader,
     size: [f64; 2],
     scale: f64,
-    numbers: Vec<f32>,
+    bytes: Vec<u8>,
     commands: Vec<Command>,
     targets: Vec<[usize; 2]>,
 }
 
 impl List<'_> {
-    fn table(&mut self, stage: Stage, rows: &[f32], count: usize) {
-        let (offset, stride) = (self.numbers.len() * 4, rows.len() / count * 4);
-        self.numbers.extend_from_slice(rows);
+    fn table(&mut self, stage: Stage, rows: impl IntoIterator<Item = f32>, count: usize) {
+        let offset = self.bytes.len();
+        self.bytes.extend(rows.into_iter().flat_map(f32::to_le_bytes));
+        let stride = (self.bytes.len() - offset) / count;
         self.commands.push(Command::Buffer { stage, index: 1, offset, stride, count });
     }
 
@@ -216,10 +217,11 @@ impl List<'_> {
     fn open(&mut self, slot: Slot, pipeline: u8, arguments: &ShaderArguments, step: &Draw) {
         let [width, height] = self.size.map(|side| side as f32);
         let [wide, high] = step.size.map(|side| side as f32);
-        let offset = self.numbers.len() * 4;
-        self.numbers.extend([width, height, 0., step.scale as f32]);
-        self.numbers.extend_from_slice(arguments.as_flattened());
-        self.numbers.extend([step.content_scale as f32, self.scale as f32, wide, high]);
+        let offset = self.bytes.len();
+        let data = [width, height, 0., step.scale as f32].into_iter()
+            .chain(arguments.as_flattened().iter().copied())
+            .chain([step.content_scale as f32, self.scale as f32, wide, high]);
+        self.bytes.extend(data.flat_map(f32::to_le_bytes));
         self.commands.push(Command::Pass(metal::Pass::of([Some(slot), None], Load::Cleared)));
         self.commands.extend([Command::Shader(pipeline), Command::Uniforms { offset }]);
     }
@@ -230,13 +232,14 @@ impl List<'_> {
             self.strips(placed.count);
         } else if let Some(instances) = &shader.instances {
             if !instances.is_empty() {
-                let rows: Vec<f32> = instances.iter().flat_map(|instance| instance_row(instance, None)).collect();
-                self.table(Stage::Vertex, &rows, instances.len());
+                let texture = shader.textures[0].as_ref();
+                let rows = instances.iter().flat_map(|instance| instance_row(instance, None, texture));
+                self.table(Stage::Vertex, rows, instances.len());
             }
             self.strips(instances.len());
         } else if !is_fill && shader.name.as_ref() == "scatter" {
             if let [columns, rows, ..] = shader.starts[..] {
-                self.table(Stage::Vertex, &shader.starts, 1);
+                self.table(Stage::Vertex, shader.starts.iter().copied(), 1);
                 self.commands.push(Command::Draw { vertices: columns as usize * rows as usize * 6, instances: 1 });
             }
         } else {
@@ -263,7 +266,9 @@ pub fn list(shader: &SceneShader, is_fill: bool, size: [f64; 2], scale: f64) -> 
     let passes: Vec<Pass> = shader.passes.iter().map(Pass::from).chain(shader.blurs.iter().map(Pass::from)).collect();
     let steps = plan(&passes, target, size, scale);
     let surface = Command::Surface { size: target, linear: false, is_read: false, keeps: 0 };
-    let mut list = List { shader, size, scale, numbers: Vec::new(), commands: vec![surface], targets: Vec::new() };
+    let rows = shader.instances.as_ref().map_or(0, |items| items.len());
+    let bytes = Vec::with_capacity(metal::SHADER_UNIFORMS + rows * size_of::<[f32; 20]>());
+    let mut list = List { shader, size, scale, bytes, commands: vec![surface], targets: Vec::new() };
     let is_plain = shader.instances.is_none() && shader.placed.is_none() && shader.textures.iter().all(Option::is_none);
     let is_kept = is_fill && is_plain && !steps.is_empty();
     let mut read = (!steps.is_empty()).then(|| list.target(target, None, false));
@@ -286,13 +291,13 @@ pub fn list(shader: &SceneShader, is_fill: bool, size: [f64; 2], scale: f64) -> 
         list.open(into.map_or(Slot::Screen, |at| TARGETS[at]), pipeline, &arguments, step);
         list.commands.push(Command::Shown { index: 0, slot: TARGETS[read?] });
         if let Kind::Blur(blur) = step.kind {
-            list.table(Stage::Fragment, &blur.uniform(), 1);
+            list.table(Stage::Fragment, blur.uniform(), 1);
         }
         list.strips(1);
         list.commands.push(Command::End);
         read = into;
     }
-    metal::Draw::new(list.numbers.iter().flat_map(|value| value.to_le_bytes()).collect(), list.commands).ok()
+    metal::Draw::new(list.bytes, list.commands).ok()
 }
 
 #[cfg(test)]
@@ -552,6 +557,28 @@ mod tests {
         let drawn = list(&shader, true, [10., 10.], 1.).unwrap();
         assert_eq!(drawn.commands()[4..], [Command::Strip { instances: 30 }, Command::End]);
         assert_eq!(drawn.bytes().len(), 160);
+    }
+
+    #[test]
+    fn grid_cells_wrap_and_keep_an_unsized_instance_unsized() {
+        use loom_runtime::display::{ShaderTexture, TextureFilter, TextureSource, TextureWrap};
+        use std::num::NonZeroU16;
+
+        let mut shader = scene("atlas");
+        let tile = |cell| ShaderInstance { key: None, values: [0.; 11], cell, glyph: None };
+        shader.instances = Some([tile(6), tile(9), tile(1)].into());
+        shader.textures[0] = Some(ShaderTexture {
+            source: TextureSource::Asset("sheet".into()),
+            grid: Some([4, 2].map(|n| NonZeroU16::new(n).unwrap())),
+            wrap: TextureWrap::Clamp,
+            filter: TextureFilter::Nearest,
+        });
+        let drawn = list(&shader, true, [10., 10.], 1.).unwrap();
+        let data = numbers(&drawn, 160, 60);
+        assert_eq!(data[2..4], [0., 0.]);
+        assert_eq!(data[8..12], [0.5, 0.5, 0.25, 0.5]);
+        assert_eq!(data[28..32], [0.25, 0., 0.25, 0.5]);
+        assert_eq!(data[28..32], data[48..52]);
     }
 
     #[test]

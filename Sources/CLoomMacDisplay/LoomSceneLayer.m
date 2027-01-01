@@ -266,21 +266,25 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
     return [_words isEqualToData:list->_words] && [_numbers isEqualToData:list->_numbers];
 }
 
-- (LoomShaderList *)listWithCells:(const float *)cells count:(NSInteger)count {
+- (LoomShaderList *)listWithCells:(const LoomGlyphCell *)cells cellCount:(NSInteger)cellCount
+                          indices:(const NSInteger *)indices count:(NSInteger)count {
     const uint64_t *word = _words.bytes, *end = word + _words.length / 8;
     while (word < end && (*word & 0xffff) != 0x0108) word += lengthOf(*word) ?: end - word;
     if (word >= end || word[1] != (uint64_t)count || (*word >> 16 & 0xffff) != sizeof(float[20])) return nil;
     NSMutableData *numbers = [_numbers mutableCopy];
     float (*row)[20] = numbers.mutableBytes + (*word >> 32);
-    for (NSInteger i = 0; i < count; i++, cells += 8) {
-        float *place = row[i], wide = cells[4], high = cells[5], x = cells[6], y = cells[7];
+    const LoomGlyphCell whole = { .uv = {0, 0, 1, 1} };
+    for (NSInteger i = 0; i < count; i++) {
+        NSInteger index = indices[i];
+        const LoomGlyphCell *cell = index >= 0 && index < cellCount ? &cells[index] : &whole;
+        float *place = row[i], wide = cell->size[0], high = cell->size[1], x = cell->offset[0], y = cell->offset[1];
         if (!place[2] && !place[3]) {
             place[0] += x;
             place[1] += y;
             place[2] = wide;
             place[3] = high;
         }
-        memcpy(place + 8, cells, sizeof(float[4]));
+        memcpy(place + 8, cell->uv, sizeof cell->uv);
         memcpy(place + 16, (float[4]){x - wide / 2, y - high / 2, wide, high}, sizeof(float[4]));
     }
     LoomShaderList *list = [LoomShaderList new];
@@ -901,7 +905,6 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
             case 16:
                 if (a >= _shaders.count) return NO;
                 [_pass setRenderPipelineState:_shaders[a]];
-                [_pass setVertexTexture:_inputs[0] atIndex:0];
                 for (NSUInteger i = 0; i < 4; i++) [_pass setFragmentTexture:_inputs[i % 3] atIndex:i];
                 for (NSUInteger i = 0; i < 2; i++) [_pass setFragmentSamplerState:_samplers[i] atIndex:i];
                 isShader = YES;
@@ -929,6 +932,9 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
                 if (!(row || isShader) || !isSet || !high || !more || more > 1 << 24) return NO;
                 if (isShader) {
                     if (kind != 13 || (isStrip ? high != 4 : high % 3) || (bound[0][1].count && more > bound[0][1].count)) return NO;
+                    id<MTLTexture> input = _inputs[0];
+                    if (isStrip && bound[0][1].count) input = _inputs[1] == input ? nil : _inputs[1];
+                    [_pass setVertexTexture:input atIndex:0];
                     [_pass drawPrimitives:isStrip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:high instanceCount:more];
                     break;
                 }

@@ -19,7 +19,7 @@ final class ShaderFastPathTests: XCTestCase {
     }
 
     @MainActor func testUpdatesWithoutChangesSkipTheFullRenderBesideAMetalView() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let (view, window) = try host(##"""
         state label = "a"
         VStack {
@@ -112,7 +112,7 @@ final class ShaderFastPathTests: XCTestCase {
     }
 
     @MainActor func testMotionBesideAMetalViewTakesTheMotionPath() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let (view, window) = try host(##"""
         state fade = 1
         ZStack {
@@ -132,7 +132,7 @@ final class ShaderFastPathTests: XCTestCase {
     }
 
     @MainActor func testInstanceAndArgumentChangesRedrawThroughTheUniformPath() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let (view, window) = try host(##"""
         state x = 4
         state tint = "#FF0000"
@@ -169,7 +169,7 @@ final class ShaderFastPathTests: XCTestCase {
     }
 
     @MainActor func testARenderRefreshesOnlyItsOwnMetalViews() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let source = ##"""
         state wide = 16
         ZStack {
@@ -193,7 +193,7 @@ final class ShaderFastPathTests: XCTestCase {
     }
 
     @MainActor func testMetalViewsWithTheSameGlyphAtlasShareOneTexture() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let (view, window) = try host(#"""
         state extra = false
         VStack {
@@ -216,7 +216,7 @@ final class ShaderFastPathTests: XCTestCase {
     }
 
     @MainActor func testAMountedGlyphMetalViewDrawsItsGlyphsInTheSameUpdate() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let (view, window) = try host(#"""
         state shown = false
         ZStack {
@@ -234,7 +234,7 @@ final class ShaderFastPathTests: XCTestCase {
     }
 
     @MainActor func testAGlyphAtlasResolvesItsFontOncePerThemeAndScale() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("atlas", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let (view, window) = try host(#"""
         state wide = 60
         state x = 4
@@ -254,7 +254,7 @@ final class ShaderFastPathTests: XCTestCase {
         XCTAssertNotNil(state.inputs?.bindings.first ?? nil)
     }
     @MainActor func testADynamicMetalViewNeverWaitsForAFreeImage() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let (view, window) = try host(##"""
         state x = 0
         ZStack {
@@ -295,7 +295,7 @@ final class ShaderFastPathTests: XCTestCase {
     }
 
     @MainActor func testAFillingMetalViewLeavesItsUnusedSourceLayerAlone() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let (view, window) = try host(##"""
         state x = 4
         ZStack {
@@ -339,7 +339,7 @@ final class ShaderFastPathTests: XCTestCase {
     }
 
     @MainActor func testAMetalViewThatGoesAwayLendsItsImagesToTheNextOne() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("quad", instances: true) != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
         LoomShaderSurfacePool.shared.removeAll()
         let space = LoomRasterSpace.sRGB
         let first = LoomShaderFrames()

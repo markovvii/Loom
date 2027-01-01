@@ -439,8 +439,10 @@ fragment half4 loom_pass_copy(float4 frag [[position]], constant LoomUniforms &u
     return source.sample(s, frag.xy / u.targetSize);
 }
 
-vertex LoomInstanceVertex loom_instance_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant LoomUniforms &u [[buffer(0)]], const device LoomInstanceData *instances [[buffer(1)]]) {
+vertex LoomInstanceVertex loom_instance_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant LoomUniforms &u [[buffer(0)]],
+    const device LoomInstanceData *instances [[buffer(1)]], texture2d<half> atlas [[texture(0)]]) {
     LoomInstanceData d = instances[iid];
+    if (is_null_texture(atlas)) d.cellRect = float4(0, 0, 1, 1);
     float2 corner = float2(float(vid & 1), float(vid >> 1));
     float2 local = (corner - 0.5) * d.size * d.scale;
     float c = cos(d.rotation), s = sin(d.rotation);

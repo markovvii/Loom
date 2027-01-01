@@ -4,7 +4,9 @@ import LoomCore
 import LoomCoreAnimationCA
 import LoomGeometry
 
-final class LoomShaderTexture: LoomShaderAtlas {
+final class LoomShaderTexture {
+    var cells: [LoomGlyphCell] = []
+    var glyphs: [String: Int] = [:]
     let texture: MTLTexture
     let sampler: MTLSamplerState
     private let reservation: LoomTextureReservation
@@ -30,7 +32,7 @@ final class LoomShaderTextures {
 
     let specs: [LoomShaderTextureSpec]
     private let slots: [Slot]
-    weak var state: LoomShaderTextureConsumer?
+    weak var state: LoomShaderState?
     private static let worker = DispatchQueue(label: "loom.shader.textures", qos: .userInitiated)
     private(set) static var atlasResolutions = 0
     private final class SharedTexture {
@@ -49,7 +51,7 @@ final class LoomShaderTextures {
     }
     private(set) static var composedCaptures = 0
 
-    init(_ specs: [LoomShaderTextureSpec], state: LoomShaderTextureConsumer, replacing previous: LoomShaderTextures? = nil) {
+    init(_ specs: [LoomShaderTextureSpec], state: LoomShaderState, replacing previous: LoomShaderTextures? = nil) {
         self.specs = specs
         let kept = previous?.slots ?? []
         slots = specs.enumerated().map { index, spec in
@@ -88,31 +90,27 @@ final class LoomShaderTextures {
         }
     }
 
-    private func textureLayer(_ id: String, in host: LoomHost, for state: LoomShaderTextureConsumer) -> CALayer? {
-        let consumer = state.consumerElement
-        if let direct = host as? LoomMacPageView {
-            guard let handle = direct.session.handle else { return nil }
-            let request = LoomRustPacket(.list([.string("textureSource"), .string(id), .string(consumer?.style.id ?? "")]))
-            guard let layer = direct.attachmentLayer(id: id), handle.nativeState(request.bytes) == 0 else { return nil }
-            if let target = (state as? LoomShaderState)?.owner,
-               layer === target || layer.isDescendant(of: target) || target.isDescendant(of: layer) { return nil }
-            return layer
-        }
-        guard let view = host as? LoomView else { return nil }
-        if let session = view.runtime.pageSession {
-            guard let page = view.rustPage, page.isLive, session.owner === page else { return nil }
-            let request = LoomRustPacket(.list([.string("textureSource"), .string(id), .string(consumer?.style.id ?? "")]))
-            guard let layer = view.attachmentLayer(id: id), session.handle?.nativeState(request.bytes) == 0 else { return nil }
-            if let target = (state as? LoomShaderState)?.owner ?? consumer?.appKitLayer,
-               layer === target || layer.isDescendant(of: target) || target.isDescendant(of: layer) { return nil }
-            return layer
-        }
-        return LoomElementTexture.source(id, for: consumer, in: view.runtime.root).flatMap(view.attachmentLayer(for:))
+    private func textureLayer(_ id: String, in view: any LoomPageView, for state: LoomShaderState) -> CALayer? {
+        let consumer = state.owner?.owner
+        let direct = (view as? LoomMacPageView)?.session.handle
+        let legacy = view as? LoomView, session = legacy?.runtime.pageSession
+        if let legacy {
+            guard let session else {
+                return LoomElementTexture.source(id, for: consumer, in: legacy.runtime.root).flatMap(legacy.attachmentLayer(for:))
+            }
+            guard let page = legacy.rustPage, page.isLive, session.owner === page else { return nil }
+        } else if direct == nil { return nil }
+        let request = LoomRustPacket(.list([.string("textureSource"), .string(id), .string(consumer?.style.id ?? "")]))
+        guard let layer = view.attachmentLayer(id: id), (direct ?? session?.handle)?.nativeState(request.bytes) == 0 else { return nil }
+        if let target = state.owner ?? (legacy == nil ? nil : consumer?.appKitLayer),
+           layer === target || layer.isDescendant(of: target) || target.isDescendant(of: layer) { return nil }
+        return layer
     }
 
     private func prepare() {
-        guard let state, state.inputs === self, let (host, scale, generation, theme) = state.textureContext,
+        guard let state, state.inputs === self, let renderer = state.shaderHost, renderer.trust == .app,
               let device = LoomShaders.shared.device else { return }
+        let host = renderer.hostView, scale = renderer.scale, generation = renderer.themeGeneration, theme = renderer.theme
         var moving = false, filled = false
         for slot in slots {
             var signature = Hasher()
@@ -157,7 +155,7 @@ final class LoomShaderTextures {
                 (image, width, height) = (asset, asset.width, asset.height)
                 signature.combine(ObjectIdentifier(asset))
             case let .element(id):
-                guard let host, let layer = textureLayer(id, in: host, for: state),
+                guard let host = host as? any LoomPageView, let layer = textureLayer(id, in: host, for: state),
                       let pixels = LoomElementTexture.pixels(layer.bounds.size, scale: scale) else { clear(slot); continue }
                 (width, height) = pixels
                 var active = false, playing = false
@@ -189,9 +187,8 @@ final class LoomShaderTextures {
                 Self.composedCaptures += 1
             } else if let source {
                 guard let ctx = LoomShaderState.context(width, height) else { clear(slot); continue }
-                ctx.translateBy(x: 0, y: CGFloat(height))
-                ctx.scaleBy(x: scale, y: -scale)
-                ctx.translateBy(x: -source.bounds.minX, y: -source.bounds.minY)
+                let canvas = LoomCaptureCanvas(width: width, height: height, scale: scale)
+                ctx.concatenate(canvas.transform(for: source.bounds))
                 source.render(in: ctx)
                 guard let capture = ctx.makeImage() else { clear(slot); continue }
                 image = capture
@@ -258,7 +255,7 @@ final class LoomShaderTextures {
     private static func sharedKey(_ signature: Int, _ spec: LoomShaderTextureSpec) -> Int {
         var h = Hasher()
         h.combine(signature); h.combine(spec.wrap); h.combine(spec.filter)
-        h.combine(spec.mipmapped); h.combine(spec.columns); h.combine(spec.rows)
+        h.combine(spec.mipmapped)
         return h.finalize()
     }
 
@@ -348,11 +345,12 @@ final class LoomShaderTextures {
             guard let image = layout?.render() ?? rawImage, let ctx = LoomShaderState.context(width, height) else { return nil }
             ctx.setBlendMode(.copy)
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            guard let raster = ctx.makeImage(), let data = raster.dataProvider?.data, CFDataGetLength(data) == raster.bytesPerRow * height,
+            guard let bytes = ctx.data,
                   let made = LoomShaders.shared.makeTexture(width: width, height: height, format: .bgra8Unorm, mipmapped: spec.mipmapped) else { return nil }
             texture = made
-            let bytes = Array(data as Data)
-            texture.replace(region: region, mipmapLevel: 0, withBytes: bytes, bytesPerRow: raster.bytesPerRow)
+            withExtendedLifetime(ctx) {
+                texture.replace(region: region, mipmapLevel: 0, withBytes: bytes, bytesPerRow: ctx.bytesPerRow)
+            }
         }
         if spec.mipmapped, texture.mipmapLevelCount > 1 {
             guard let queue = LoomShaders.shared.queue, let buffer = queue.makeCommandBuffer(), let blit = buffer.makeBlitCommandEncoder() else { return nil }
@@ -363,34 +361,15 @@ final class LoomShaderTextures {
         }
         let result = LoomShaderTexture(texture: texture, sampler: sampler, reservation: reservation)
         if spec.mipmapped { result.source = rawImage }
-        result.columns = spec.columns
-        result.rows = spec.rows
         if let layout {
-            let cells = layout.cells()
-            result.glyphCells = cells.byGlyph
-            result.orderedCells = cells.ordered
+            result.cells = layout.placements
+            result.glyphs = layout.glyphs
         }
         return result
     }
 }
 
-typealias LoomShaderTextureContext = (host: LoomHost?, scale: CGFloat, generation: Int, theme: LoomTheme)
-
-protocol LoomShaderTextureConsumer: AnyObject {
-    var textureContext: LoomShaderTextureContext? { get }
-    var inputs: LoomShaderTextures? { get }
-    var consumerElement: Element? { get }
-    var usesManualClock: Bool { get }
-    func inputsChanged()
-}
-
-extension LoomShaderState: LoomShaderTextureConsumer {
-    var consumerElement: Element? { owner?.owner }
-    var textureContext: LoomShaderTextureContext? {
-        guard let host = shaderHost, host.trust == .app else { return nil }
-        return (host.hostView, host.scale, host.themeGeneration, host.theme)
-    }
-
+extension LoomShaderState {
     var usesManualClock: Bool {
         #if DEBUG || LOOM_TEST_CLOCK
         return manualClock != nil

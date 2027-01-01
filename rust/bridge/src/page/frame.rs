@@ -167,7 +167,7 @@ impl Writer {
     }
     pub(super) fn shader(&mut self, values: Values<'_>, spec: Value, shader: &SceneShader) -> Option<()> {
         match spec {
-            Value::Record(id) => self.record(values, id, 0, &["passes", "instances"])?,
+            Value::Record(id) => self.record(values, id, 0, &["args", "animatesArgs", "passes", "instances"])?,
             _ => self.value(values, spec, 0)?,
         }
         self.count(shader.passes.len() + shader.blurs.len())?;
@@ -182,17 +182,29 @@ impl Writer {
         for blur in &shader.blurs {
             self.blur(blur)?;
         }
-        if let Some(placed) = &shader.placed {
-            self.byte(2)?;
-            return self.count(placed.count);
+        if shader.placed.is_some() {
+            return self.byte(2);
         }
         let Some(instances) = &shader.instances else { return self.byte(0) };
+        if shader.glyph_atlas.is_none() {
+            if shader.textures[0].is_some() {
+                return self.byte(2);
+            }
+            let textures = values.lookup(spec, "textures").ok()?;
+            let first = values.lookup(textures, "first").ok()?;
+            if !matches!(values.lookup(first, "glyphs").ok()?, Value::String(_)) {
+                return self.byte(2);
+            }
+        }
         self.byte(1)?;
         self.count(instances.len())?;
         for instance in instances.iter() {
-            self.u32(instance.cell.into())?;
             self.byte(instance.glyph.is_some().into())?;
-            self.string(instance.glyph.as_deref().unwrap_or_default())?;
+            if let Some(glyph) = &instance.glyph {
+                self.string(glyph)?;
+            } else {
+                self.u32(instance.cell.into())?;
+            }
         }
         Some(())
     }

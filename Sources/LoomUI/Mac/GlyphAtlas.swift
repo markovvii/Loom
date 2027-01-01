@@ -87,11 +87,11 @@ struct LoomGlyphAtlas {
 }
 
 struct LoomGlyphAtlasLayout {
-    let glyphs: [String]
+    let glyphs: [String: Int]
     let outlines: [(path: CGPath, rect: CGRect)]
     private let lines: [LoomShapedLine]
     private let grid: LoomGlyphGrid
-    private let placements: [LoomGlyphCell]
+    let placements: [LoomGlyphCell]
 
     var pixelWidth: Int { grid.width }
     var pixelHeight: Int { grid.height }
@@ -159,19 +159,12 @@ struct LoomGlyphAtlasLayout {
         cells.removeLast(input.count - grid.count)
         self.grid = grid
         placements = cells
-        self.glyphs = cells.map { glyphs[$0.source] }
+        self.glyphs = Dictionary(cells.indices.lazy.map { (glyphs[cells[$0].source], $0) }, uniquingKeysWith: { $1 })
         self.lines = lines
         outlines = outline ? cells.map { cell in
             let r = cell.rect
             return (paths[cell.source], CGRect(x: r.0, y: r.1, width: r.2, height: r.3))
         } : []
-    }
-
-    func cells() -> (byGlyph: [String: LoomAtlasCell], ordered: [LoomAtlasCell]) {
-        let ordered = placements.map { cell in
-            LoomAtlasCell(uv: [cell.uv.0, cell.uv.1, cell.uv.2, cell.uv.3], size: cell.size, offset: cell.offset)
-        }
-        return (Dictionary(zip(glyphs, ordered), uniquingKeysWith: { $1 }), ordered)
     }
 
     func render() -> CGImage? {

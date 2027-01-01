@@ -1,5 +1,6 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import "loom_shader.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -13,7 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface LoomShaderList : NSObject
 @property (nonatomic, readonly) NSInteger width, height;
 - (nullable instancetype)initWithWords:(const uint64_t *)words count:(size_t)count bytes:(const uint8_t *)bytes length:(size_t)length;
-- (nullable LoomShaderList *)listWithCells:(const float *)cells count:(NSInteger)count NS_SWIFT_NAME(placing(_:count:));
+- (nullable LoomShaderList *)listWithCells:(const LoomGlyphCell *)cells cellCount:(NSInteger)cellCount
+                                   indices:(const NSInteger *)indices count:(NSInteger)count NS_SWIFT_NAME(placing(_:cellCount:indices:count:));
 @end
 
 @protocol LoomTargetPool
