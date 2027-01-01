@@ -538,5 +538,6 @@ fn an_atlas_of_an_unfit_asset_is_refused() {
     };
     assert_eq!(read(r#""asset": "pair", "filter": "linear""#), 1);
     assert_eq!(read(r#""asset": "pair", "filter": "trilinear""#), 0);
+    assert_eq!(read(r#""asset": "pair", "grid": [2, 1]"#), 1);
     assert_eq!(read(r#""asset": "pair", "grid": [2, 0]"#), 0);
 }

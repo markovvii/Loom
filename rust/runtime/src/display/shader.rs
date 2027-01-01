@@ -8,6 +8,7 @@ use crate::layout::tree::Kind;
 use crate::model::Value;
 use crate::values::{Result, Values};
 use loom_motion::{Curve, Preset, Timing};
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -89,6 +90,7 @@ pub enum TextureSource {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShaderTexture {
     pub source: TextureSource,
+    pub grid: Option<[NonZeroU16; 2]>,
     pub wrap: TextureWrap,
     pub filter: TextureFilter,
 }
@@ -512,26 +514,33 @@ fn parse_texture(values: Values<'_>, item: Value) -> Result<Option<ShaderTexture
     if fields.find("glyphs")?.is_some() {
         return Ok(None);
     }
+    let grid = if let Some(value) = fields.find("grid")? {
+        let Value::List(range) = value else { return Ok(None) };
+        let &[columns, rows] = values.list(range)? else { return Ok(None) };
+        let side = |n| NonZeroU16::new(exact_usize(values, n)?.try_into().ok()?).filter(|n| n.get() <= 256);
+        let (Some(x), Some(y)) = (side(columns), side(rows)) else { return Ok(None) };
+        Some([x, y])
+    } else {
+        None
+    };
     let (element, asset) = (fields.find("element")?, fields.find("asset")?);
     if let Some(named) = element.or(asset) {
         let Value::String(id) = named else {
             return Ok(None);
         };
         let id = values.string(id)?;
-        for forbidden in ["values", "noise", "grid"] {
-            if fields.find(forbidden)?.is_some() {
-                return Ok(None);
-            }
+        if fields.find("values")?.is_some() || fields.find("noise")?.is_some() {
+            return Ok(None);
         }
         let is_named = !id.is_empty() && id.len() <= MAX_TEXTURE_NAME && (element.is_none() || asset.is_none());
         let source = if element.is_some() { TextureSource::Element } else { TextureSource::Asset };
-        return Ok(is_named.then(|| ShaderTexture { source: source(id.into()), wrap, filter }));
+        return Ok(is_named.then(|| ShaderTexture { source: source(id.into()), grid, wrap, filter }));
     }
     if filter == TextureFilter::Trilinear {
         return Ok(None);
     }
     if let Some(list) = fields.list("values")? {
-        if fields.find("noise")?.is_some() || fields.find("grid")?.is_some() {
+        if fields.find("noise")?.is_some() || grid.is_some() {
             return Ok(None);
         }
         let (Some(width), Some(height)) = (
@@ -562,6 +571,7 @@ fn parse_texture(values: Values<'_>, item: Value) -> Result<Option<ShaderTexture
         }
         return Ok(Some(ShaderTexture {
             source: TextureSource::Numbers { width: width as u32, height: height as u32, values: numbers.into() },
+            grid: None,
             wrap,
             filter: TextureFilter::Nearest,
         }));
@@ -596,6 +606,7 @@ fn parse_texture(values: Values<'_>, item: Value) -> Result<Option<ShaderTexture
         }
         return Ok(Some(ShaderTexture {
             source: TextureSource::Numbers { width: width as u32, height: height as u32, values: numbers.into() },
+            grid,
             wrap,
             filter,
         }));
@@ -1346,6 +1357,7 @@ impl Shader {
                         source: TextureSource::Asset(_),
                         wrap: TextureWrap::Clamp,
                         filter: TextureFilter::Nearest | TextureFilter::Linear,
+                        ..
                     })
                 );
                 if glyph_atlas.is_none() && !valid_asset {
@@ -1642,7 +1654,7 @@ mod tests {
             (first, partial)
         };
         let base = ("element", Input::Text("base"));
-        let made = |wrap, filter| ShaderTexture { source: TextureSource::Element("base".into()), wrap, filter };
+        let made = |wrap, filter| ShaderTexture { source: TextureSource::Element("base".into()), grid: None, wrap, filter };
         assert_eq!(read(&[base], true), (Some(made(TextureWrap::Clamp, TextureFilter::Linear)), false));
         let full = [base, ("wrap", Input::Text("zero")), ("filter", Input::Text("trilinear"))];
         assert_eq!(read(&full, true), (Some(made(TextureWrap::Zero, TextureFilter::Trilinear)), false));
@@ -1673,11 +1685,25 @@ mod tests {
         let gift = [("asset", Input::Text("giftSymbol:7")), ("wrap", Input::Text("repeat")), ("filter", Input::Text("trilinear"))];
         let made = ShaderTexture {
             source: TextureSource::Asset("giftSymbol:7".into()),
+            grid: None,
             wrap: TextureWrap::Repeat,
             filter: TextureFilter::Trilinear,
         };
         assert_eq!(read(&gift, true), (Some(made), false));
         assert_eq!(read(&gift, false), (None, false));
+        let sheet = [gift[0], ("grid", Input::List(&[Input::Int(256), Input::Double(2.)]))];
+        assert_eq!(read(&sheet, true).0.unwrap().grid.unwrap().map(NonZeroU16::get), [256, 2]);
+        assert_eq!(read(&sheet, false), (None, false));
+        for grid in [
+            Input::Int(3),
+            Input::List(&[Input::Int(2)]),
+            Input::List(&[Input::Int(1), Input::Int(2), Input::Int(3)]),
+            Input::List(&[Input::Int(0), Input::Int(1)]),
+            Input::List(&[Input::Int(1), Input::Int(257)]),
+            Input::List(&[Input::Double(2.5), Input::Int(1)]),
+        ] {
+            assert_eq!(read(&[gift[0], ("grid", grid)], true), (None, true));
+        }
         let long = "e".repeat(201);
         for name in [Input::Text(""), Input::Text(&long), Input::Int(1)] {
             assert_eq!(read(&[("asset", name)], true), (None, true));

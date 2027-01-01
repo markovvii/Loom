@@ -156,6 +156,36 @@ fn shown_shader(display: u64) -> Vec<u8> {
 }
 
 #[test]
+fn the_host_gets_the_cells_only_when_it_places_glyphs() {
+    fn picture(source: &str) -> (Vec<u8>, Vec<u8>) {
+        let page = motion_tests::test_page(&format!("{source}.frame(width: 24, height: 8)"));
+        let shown = crate::page::with_display(page, |s, labels| {
+            let tree = Presenter::default().collect_frame(s, 2., &mut None, Some(labels)).unwrap();
+            let (_, node) = tree.nodes.iter().find(|(_, n)| n.style.kind == 29).unwrap();
+            (labels.label(node.resource_instance).unwrap().to_vec(), drawn(node))
+        }).unwrap();
+        assert!(crate::free(page));
+        shown
+    }
+    let quads = |n| picture(&format!(
+        r#"MetalView("quad", instances: map(range({n}), i => ["x": i * 8 + 4, "y": 4, "width": 8, "height": 8]))"#
+    ));
+    let (one, short) = quads(1);
+    let (three, long) = quads(3);
+    assert_eq!(one, three);
+    assert_eq!(long.len() - short.len(), 2 * 80);
+
+    let (image, list) = picture(r#"MetalView("atlas", instances: [["x": 4, "y": 4, "width": 8, "height": 8, "cell": 1]],
+        textures: [["asset": "pair", "grid": [2, 1]]])"#);
+    assert_eq!(image.last(), Some(&2));
+    assert_eq!(list[192..208], [0.5_f32, 0., 0.5, 1.].map(f32::to_le_bytes).as_flattened()[..]);
+
+    let (glyphs, _) = picture(r#"MetalView("atlas", instances: [["x": 4, "y": 4, "glyph": "A"]],
+        textures: [["glyphs": "AB", "size": 6]])"#);
+    assert!(glyphs.ends_with(&[1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, b'A']));
+}
+
+#[test]
 fn passes_and_instances_in_motion_update_the_layer_until_they_stop() {
     for view in [
         r#"MetalView("quad", "red", instances: [["x": on ? 72 : 12, "y": 10, "width": 4, "height": 4]])"#,

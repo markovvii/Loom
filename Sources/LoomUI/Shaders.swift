@@ -283,20 +283,19 @@ public final class LoomShaders {
         if made.finish() { batchCount += 1 }
     }
 
-    static func refresh(after host: LoomShaderHost? = nil) {
+    static func refresh() {
         guard let s = instance else { return }
         autoreleasepool {
             batched {
                 for state in s.states.all {
-                    if let host, state.fill, state.shaderHost !== host { continue }
-                    if host == nil || state.shaderHost === host { state.inputs?.refresh() }
+                    state.inputs?.refresh()
                     state.refresh()
                 }
             }
         }
     }
 
-    static func refreshElementInputs(after host: LoomShaderHost) {
+    static func refreshElementInputs(after host: LoomPageLayers) {
         for state in instance?.states.all ?? [] where state.shaderHost === host && state.inputs?.capturesElements == true {
             state.inputs?.refresh()
         }
@@ -623,7 +622,7 @@ final class LoomShaderState {
     var still = false
     private(set) var stillKey: Int?
     weak var owner: LoomLayer?
-    weak var shaderHost: LoomShaderHost?
+    weak var shaderHost: LoomPageLayers?
     var name = ""
     var library: Int?
     var budget: Double = 0.008
@@ -1273,13 +1272,7 @@ protocol LoomEffectHost: AnyObject {
     var trust: LoomTrust { get }
 }
 
-protocol LoomShaderHost: LoomEffectHost {
-    var nativeKinds: Set<NodeKind> { get }
-    var shaderLibrary: Int? { get set }
-    var portableShaders: Set<String> { get set }
-}
-
-extension LoomShaderHost {
+extension LoomPageLayers {
     func loadShaders(of document: Document, ready: @escaping () -> Void) {
         var meta = document.meta
         var shaders = LoomShaderCode.shaders(in: meta)
@@ -1300,14 +1293,25 @@ extension LoomShaderHost {
         return (shadedFrameInRoot(owner, frame: owner.bounds).map { CGRect(origin: CGPoint(x: $0.minX + r.minX, y: $0.minY + r.minY), size: r.size) }) ?? owner.convert(r, to: root)
     }
 
-    func bindShader(_ l: LoomLayer, _ kind: NodeKind, _ v: Value, passes: [LoomShaderPass], instances: [LoomShaderInstance]?, list: LoomShaderList?) {
+    func pageShader(_ reader: inout LoomRustReader, _ list: LoomShaderList?, size: CGSize, reusing old: LoomLayer?) -> LoomLayer? {
+        guard reader.byte() == 255, let spec = reader.value(), let (passes, instances) = reader.shaderParts(), reader.isAtEnd else { return nil }
+        let layer = old ?? LoomLayer()
+        layer.bounds.size = size
+        layer.contentsScale = scale
+        bindShader(layer, spec, passes: passes, instances: instances, list: list)
+        layer.shader?.inputs?.refresh()
+        if layer.shader?.fill == true { layer.shader?.refresh() }
+        return layer
+    }
+
+    private func bindShader(_ l: LoomLayer, _ v: Value, passes: [LoomShaderPass], instances: [LoomShaderInstance]?, list: LoomShaderList?) {
         guard v != .null else { return l.endShading() }
         let spec = LoomShaderSpec(v), name = spec.name, trusted = trust == .app
         let library = trusted || portableShaders.contains(name) ? shaderLibrary : nil
         let hasTextures = spec.textures != .null, textures = hasTextures ? LoomShaderTextureSpec.list(spec.textures) : nil
         if hasTextures && (!trusted || textures == nil) { return l.endShading() }
         let software = LoomShaders.softwarePasses && !hasTextures && !spec.fill && !spec.animated && LoomSoftwarePasses.supports(name: name, passes: passes)
-        guard !(l is ScrollLayer), !nativeKinds.contains(kind),
+        guard !(l is ScrollLayer), !nativeKinds.contains(.rect),
               trusted || LoomShaderCode.curated.contains(name) || portableShaders.contains(name),
               software || LoomShaders.isAvailable && !LoomShaders.shared.tripped.contains("\(library ?? 0):\(name)")
                 && (instances != nil ? LoomShaders.shared.instancePipeline(name, library: library, place: spec.place) : LoomShaders.shared.pipeline(name, library: library)) != nil

@@ -4153,6 +4153,37 @@ mod tests {
         assert_eq!(logged, ["[] m=1 a=1 r=1 e=0 p=1 d=-1", "[] m=0 a=0 r=0 e=0 p=1 d=-1"]);
     }
 
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_shader_without_its_image_still_draws() {
+        use super::super::{Capture, Input};
+        let _guard = exclusive();
+        let source = r#"
+        shader framed """
+        LOOM_INSTANCE(framed) { return inputs.sample0(instance.cellUV) + half4(0, 0, 1, 1) * half(instance.cellRect.z); }
+        """
+        MetalView("framed", instances: [["x": 8, "y": 8, "width": 16, "height": 16, "cell": 1]], textures: [["asset": "missing", "grid": [2, 1]]]).frame(width: 16, height: 16)"#;
+        let options = loom_compiler::Options {
+            trust: loom_compiler::Trust::App, prelude: None, libraries: &loom_compiler::libraries::Libraries::standard(),
+            resolver: None, source_id: None, lints: false, pixels: false,
+        };
+        let bytes = loom_compiler::compile(source, &options).unwrap().document.encoded().unwrap();
+        for scale in [1., 2.] {
+            let mut surface = PageSurface { viewport: Size { width: 16., height: 16. }, ..Default::default() };
+            surface.grid.backing = scale;
+            let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut DesktopMeasurer::new(scale)).unwrap();
+            page.set_scene_only(true);
+            let mut native = NativePage::default();
+            let snapshot = page.snapshot().unwrap();
+            native.prepare(&snapshot, |_| false).unwrap();
+            assert!(native.scenes.awaits());
+            let scene = native.resources.scene(&snapshot, Prepared::default());
+            let mut window = Capture::open(16., 16., scale as f32).unwrap();
+            window.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
+            assert!(window.expose().unwrap().pixels().all(|pixel| pixel.0 == [0, 0, 255, 255]));
+        }
+    }
+
     #[test]
     fn a_picture_that_comes_later_is_asked_for_again_and_drawn() {
         let _guard = exclusive();

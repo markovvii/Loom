@@ -4,7 +4,7 @@ import LoomCore
 import LoomCoreAnimation
 import LoomCoreAnimationCA
 
-class LoomPageLayers: LoomHostedMediaHost, LoomSurfaceHost, LoomTextLayerHost, LoomImageLayerHost, LoomShaderHost, LoomGlassHost {
+class LoomPageLayers: LoomHostedMediaHost, LoomSurfaceHost, LoomTextLayerHost, LoomImageLayerHost, LoomGlassHost {
     weak var hostView: LoomHost?
     var theme: LoomTheme { didSet { themeGeneration &+= 1; suppliedWallpaper = nil } }
     var materialTint: (value: Value, generation: Int, color: CGColor)?

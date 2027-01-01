@@ -230,7 +230,8 @@ impl List<'_> {
             self.strips(placed.count);
         } else if let Some(instances) = &shader.instances {
             if !instances.is_empty() {
-                let rows: Vec<f32> = instances.iter().flat_map(|instance| instance_row(instance, None)).collect();
+                let texture = shader.textures[0].as_ref();
+                let rows: Vec<f32> = instances.iter().flat_map(|instance| instance_row(instance, None, texture)).collect();
                 self.table(Stage::Vertex, &rows, instances.len());
             }
             self.strips(instances.len());
@@ -552,6 +553,28 @@ mod tests {
         let drawn = list(&shader, true, [10., 10.], 1.).unwrap();
         assert_eq!(drawn.commands()[4..], [Command::Strip { instances: 30 }, Command::End]);
         assert_eq!(drawn.bytes().len(), 160);
+    }
+
+    #[test]
+    fn grid_cells_wrap_and_keep_an_unsized_instance_unsized() {
+        use loom_runtime::display::{ShaderTexture, TextureFilter, TextureSource, TextureWrap};
+        use std::num::NonZeroU16;
+
+        let mut shader = scene("atlas");
+        let tile = |cell| ShaderInstance { key: None, values: [0.; 11], cell, glyph: None };
+        shader.instances = Some([tile(6), tile(9), tile(1)].into());
+        shader.textures[0] = Some(ShaderTexture {
+            source: TextureSource::Asset("sheet".into()),
+            grid: Some([4, 2].map(|n| NonZeroU16::new(n).unwrap())),
+            wrap: TextureWrap::Clamp,
+            filter: TextureFilter::Nearest,
+        });
+        let drawn = list(&shader, true, [10., 10.], 1.).unwrap();
+        let data = numbers(&drawn, 160, 60);
+        assert_eq!(data[2..4], [0., 0.]);
+        assert_eq!(data[8..12], [0.5, 0.5, 0.25, 0.5]);
+        assert_eq!(data[28..32], [0.25, 0., 0.25, 0.5]);
+        assert_eq!(data[28..32], data[48..52]);
     }
 
     #[test]

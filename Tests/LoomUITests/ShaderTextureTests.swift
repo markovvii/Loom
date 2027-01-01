@@ -39,18 +39,6 @@ final class ShaderTextureTests: XCTestCase {
     }
 
     #if DEBUG || LOOM_TEST_CLOCK
-    private final class Consumer: LoomShaderTextureConsumer {
-        var inputs: LoomShaderTextures?
-        let consumerElement: Element? = nil, usesManualClock = true
-        private let view: LoomView
-
-        init(_ view: LoomView) { self.view = view }
-
-        var textureContext: LoomShaderTextureContext? { (view, view.themeScale, view.appliedTheme.identity, view.appliedTheme) }
-
-        func inputsChanged() {}
-    }
-
     @MainActor func testGeneratedTexturesKeepTheirPixelsAcrossRefreshes() throws {
         guard LoomShaders.shared.device != nil else { throw XCTSkip("Metal device required") }
         let document = try LoomCompiler.compile("Rect()", trust: .app)
@@ -61,9 +49,12 @@ final class ShaderTextureTests: XCTestCase {
             .record(["values": .list(values.map { .double(Double($0)) }), "width": .int(3), "height": .int(2)]),
             .record(["noise": .int(7), "width": .int(4), "height": .int(2)])
         ])))
-        let consumer = Consumer(view)
-        let inputs = LoomShaderTextures(specs, state: consumer)
-        consumer.inputs = inputs
+        let owner = LoomLayer(), shader = owner.beginShading()
+        defer { withExtendedLifetime(view) { owner.endShading() } }
+        shader.shaderHost = view.renderer
+        shader.useManualTime(try XCTUnwrap(view.frameClock))
+        let inputs = LoomShaderTextures(specs, state: shader)
+        shader.inputs = inputs
         inputs.refresh()
         let numbers = try XCTUnwrap(inputs.binding(0)?.texture)
         let noise = try XCTUnwrap(inputs.binding(1)?.texture)

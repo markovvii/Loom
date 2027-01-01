@@ -263,7 +263,7 @@ mod tests {
     use super::*;
 
     fn element(wrap: TextureWrap, filter: TextureFilter) -> ShaderTexture {
-        ShaderTexture { source: TextureSource::Element("base".into()), wrap, filter }
+        ShaderTexture { source: TextureSource::Element("base".into()), grid: None, wrap, filter }
     }
 
     #[test]

@@ -182,11 +182,15 @@ impl Writer {
         for blur in &shader.blurs {
             self.blur(blur)?;
         }
-        if let Some(placed) = &shader.placed {
-            self.byte(2)?;
-            return self.count(placed.count);
+        if shader.placed.is_some() {
+            return self.byte(2);
         }
         let Some(instances) = &shader.instances else { return self.byte(0) };
+        let textures = values.lookup(spec, "textures").ok()?;
+        let first = values.lookup(textures, "first").ok()?;
+        if !matches!(values.lookup(first, "glyphs").ok()?, Value::String(_)) {
+            return self.byte(2);
+        }
         self.byte(1)?;
         self.count(instances.len())?;
         for instance in instances.iter() {

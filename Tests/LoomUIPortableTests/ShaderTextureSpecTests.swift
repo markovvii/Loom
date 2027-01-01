@@ -11,11 +11,10 @@ final class ShaderTextureSpecTests: XCTestCase {
                                                    "filter": .string("trilinear"), "grid": .list([.int(2), .int(3)])])))
             XCTAssertEqual(spec.wrap, wrap)
             XCTAssertTrue(spec.mipmapped)
-            XCTAssertEqual(spec.columns, 2)
-            XCTAssertEqual(spec.rows, 3)
         }
         XCTAssertEqual(Spec(.record(["asset": .string("tile"), "filter": .string("nearest")]))?.filter, .nearest)
         XCTAssertNil(Spec(.record(["asset": .string("tile"), "grid": .list([.int(0), .int(3)])])))
+        XCTAssertNil(Spec(.record(["asset": .string("tile"), "grid": .list([.int(2), .int(257)])])))
         XCTAssertNil(Spec(.record(["element": .string("view"), "wrap": .string("unknown")])))
         XCTAssertNil(Spec(.record(["asset": .string("tile"), "filter": .string("unknown")])))
         XCTAssertNil(Spec(.record(["asset": .string("")])))

@@ -6,7 +6,7 @@ extension LoomRustReader {
         switch kind {
         case 0: return (passes, nil)
         case 1: return items(minimum: 9) { $0.shaderInstance() }.map { (passes, $0) }
-        case 2: return count().map { (passes, Array(repeating: LoomShaderInstance(cell: 0), count: $0)) }
+        case 2: return (passes, [])
         default: return nil
         }
     }

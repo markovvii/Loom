@@ -904,7 +904,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage, Loom
         }
         if let cached, kind != .shader || (cached as? LoomLayer)?.shader?.list == shader { return cached }
         if kind == .shader, raw.first == 255 {
-            guard let layer = view.pipeline.pageShader(&reader, shader, size: frame.size, reusing: old?.layer as? LoomLayer) else { return nil }
+            guard let layer = view.pipeline.renderer.pageShader(&reader, shader, size: frame.size, reusing: old?.layer as? LoomLayer) else { return nil }
             return keep(layer, [])
         }
         var leaf = reader
@@ -2791,18 +2791,6 @@ enum LoomRustFallbacks {
     }
 }
 
-private extension LoomPipeline {
-    func pageShader(_ reader: inout LoomRustReader, _ list: LoomShaderList?, size: CGSize, reusing old: LoomLayer?) -> LoomLayer? {
-        guard reader.byte() != nil, let spec = reader.value(), let (passes, instances) = reader.shaderParts(), reader.isAtEnd else { return nil }
-        let layer = old ?? LoomLayer()
-        layer.bounds.size = size; layer.contentsScale = renderer.scale
-        renderer.bindShader(layer, .rect, spec, passes: passes, instances: instances, list: list)
-        layer.shader?.inputs?.refresh()
-        if layer.shader?.fill == true { layer.shader?.refresh() }
-        return layer
-    }
-}
-
 final class LoomRustLayerPage {
     private unowned let host: LoomLayerHost
     private var cleanup: Timer? { didSet { oldValue?.invalidate() } }
@@ -2876,7 +2864,7 @@ final class LoomRustLayerPage {
         guard result.state == 0, let raw = result.id == 0 ? bytes : (try? result.bytes()) else { return nil }
         var reader = LoomRustReader(raw, count: result.length), style = Style()
         let pipeline = host.pipeline, key = id << 8 | UInt64(kind.rawValue), old = parts[key]?.0
-        if kind == .shader, raw.first == 255, let layer = pipeline.pageShader(&reader, shader, size: frame.size, reusing: old) {
+        if kind == .shader, raw.first == 255, let layer = pipeline.renderer.pageShader(&reader, shader, size: frame.size, reusing: old) {
             parts[key] = (layer, nil); return layer
         }
         let isParticles = kind == .control && raw.first == NodeKind.particles.rawValue

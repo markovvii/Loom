@@ -862,6 +862,10 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
                 NSUInteger index = a & 15, stage = a >> 4 & 1, stride = head >> 16 & 0xffff;
                 if (index >= mostPlaces || !stride || !more || high > length || (high & 15) || more > (length - high) / stride) return NO;
                 bound[stage][index] = (Records){stride, more};
+                if (_list && !stage && index == 1 && stride == sizeof(float[20])) {
+                    uint32_t hasAtlas = _inputs[1] != _inputs[0];
+                    [_pass setVertexBytes:&hasAtlas length:sizeof hasAtlas atIndex:2];
+                }
                 if (_list && stride * more <= mostCopied) {
                     if (stage) [_pass setFragmentBytes:bytes + high length:stride * more atIndex:index];
                     else [_pass setVertexBytes:bytes + high length:stride * more atIndex:index];

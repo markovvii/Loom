@@ -44,7 +44,7 @@ final class ShaderInstanceTests: XCTestCase {
             tries += 1
         }
         let state = try XCTUnwrap(view.mountedLayer("target")?.shader), scale = Int(view.renderer.scale)
-        XCTAssertEqual(state.instances?.count, 3)
+        XCTAssertEqual(state.instances, [])
         XCTAssertEqual(state.place, "dotsPlace")
         var picture = try state.picture()
         XCTAssertEqual(pixel(picture, 4, 4, scale: scale), [255, 0, 0, 255])
@@ -88,7 +88,7 @@ final class ShaderInstanceTests: XCTestCase {
         ]).frame(width: 16, height: 16).id("target")
         """##, trust: .user)
         let page = try ShadedPage(document, width: 16, height: 16), state = page.state
-        XCTAssertEqual(state.instances?.count, 3)
+        XCTAssertEqual(state.instances, [])
         XCTAssertGreaterThan(state.draws, 0)
         var p = try state.picture()
         XCTAssertEqual(pixel(p, 4, 4), [255, 0, 0, 255])
@@ -135,6 +135,7 @@ final class ShaderInstanceTests: XCTestCase {
         clock.advance()
         let state = try XCTUnwrap(view.mountedLayer("target")?.shader)
         XCTAssertNotNil(state.inputs?.bindings.first ?? nil)
+        XCTAssertEqual(state.instances, [])
         let picture = try state.picture(), scale = picture.width / 8
         XCTAssertEqual(pixel(picture, 1, 1, scale: scale), [0, 0, 255, 255])
         XCTAssertEqual(pixel(picture, 6, 1, scale: scale), [255, 0, 0, 255])
