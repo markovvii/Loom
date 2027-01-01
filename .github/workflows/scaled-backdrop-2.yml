@@ -1,0 +1,93 @@
+name: Scaled backdrop
+on:
+  push:
+    branches: [codex/qa28-scaled-backdrop-2]
+permissions:
+  contents: read
+env:
+  BASE: fdddcfe580203ce6ae45410a7ad8c4f9e03c7eb3
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  window:
+    name: window tests (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - name: Loom with the new tests only
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout --branch rust https://github.com/TelegramMessenger/Loom.git loom
+          cd loom
+          git checkout --quiet "$BASE"
+          git apply --check ../check/fix.patch
+          git apply --stat --apply ../check/tests.patch
+          git log -1 --format='%H %s'
+      - name: Linux libraries
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core pkg-config
+          rustup default stable
+          rustc --version
+          mkdir -m700 -p "$RUNNER_TEMP/desktop"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/desktop" >> "$GITHUB_ENV"
+      - name: The new tests and the fix compile
+        run: |
+          cd loom
+          git apply ../check/fix.patch
+          cd Devkit/gpui
+          cargo check --tests --locked --features capture > "$RUNNER_TEMP/check.log" 2>&1 || { grep -aE -A12 '^error' "$RUNNER_TEMP/check.log" | head -120; exit 1; }
+          tail -1 "$RUNNER_TEMP/check.log"
+          cd ../..
+          git apply -R ../check/fix.patch
+      - name: The tests on the unchanged code
+        run: |
+          set -uo pipefail
+          cd loom/Devkit/gpui
+          cargo test --release --locked --features capture --lib -- --test-threads=1 surface_tests > "$RUNNER_TEMP/before.log" 2>&1 || true
+          grep -aE '^error|^ *--> |^test |panicked at|left:|right:|menu |test result:' "$RUNNER_TEMP/before.log" | cut -c1-300 | tail -80
+          grep -aqE 'test result:' "$RUNNER_TEMP/before.log"
+      - name: What the unchanged code must do
+        run: |
+          log="$RUNNER_TEMP/before.log"
+          for name in a_growing_menu_on_a_plain_plate_stays_in_rust a_blur_the_window_cannot_pose_stays_with_the_host overlays_keep_the_underlying_page_and_present_without_host_work; do
+            grep -aE "^test .*$name \.\.\. ok" "$log"
+          done
+          for name in a_growing_menu_over_a_blur_stays_in_rust_from_the_first_frame_to_the_last a_strip_of_reactions_over_a_blur_stays_in_rust an_emoji_panel_over_a_blur_stays_in_rust a_carried_blur_looks_like_the_staged_frame_of_the_same_time; do
+            grep -aE "^test .*$name \.\.\. FAILED" "$log"
+          done
+      - name: Apply the fix
+        run: |
+          cd loom
+          git apply --stat --apply ../check/fix.patch
+          git diff --check
+      - name: The same tests with the fix
+        run: |
+          cd loom/Devkit/gpui
+          state=0
+          cargo test --release --locked --features capture --lib -- --test-threads=1 surface_tests > "$RUNNER_TEMP/after.log" 2>&1 || state=$?
+          grep -aE '^error|FAILED|panicked at|left:|right:|BUBBLE|Grown|surface_tests.*ok|test result:' "$RUNNER_TEMP/after.log" | cut -c1-420 | tail -70 || true
+          exit $state
+      - name: All window step tests and the neighbours
+        if: always()
+        run: |
+          cd loom/Devkit/gpui
+          state=0
+          cargo test --release --locked --features capture --lib -- --test-threads=1 step_tests navigation backdrop replay cover soft > "$RUNNER_TEMP/neighbours.log" 2>&1 || state=$?
+          grep -aE '^error|FAILED|panicked at|left:|right:|BUBBLE|Grown|surface_tests.*ok|test result:' "$RUNNER_TEMP/neighbours.log" | cut -c1-420 | tail -70 || true
+          exit $state
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scaled-backdrop
+          path: ${{ runner.temp }}/*.log
+          retention-days: 3
