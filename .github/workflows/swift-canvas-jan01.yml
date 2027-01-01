@@ -1,12 +1,12 @@
-name: Trace the differences in the recorded Swift canvas on Linux
+name: Check the recorded Swift canvas following the desktop migration
 on:
   push:
     branches: [codex/qa28-swift-canvas-jan01]
 permissions:
   contents: read
 env:
-  REF: 9abe6a54c704feb9e49cf1905f817e555b350240
-  TREE: 2848e6aa1523b3e9919711a2ecb790a88455876c
+  REF: 86241d47f42f5525e06368572628a8317bb96ff7
+  TREE: 2cae432fb54384a9d119bfd265ae0295518e43dd
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_BUILD_JOBS: '4'
@@ -22,7 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 195
           repository: TelegramMessenger/Loom
           ref: ${{ env.REF }}
           persist-credentials: false
@@ -47,7 +46,7 @@ jobs:
           dpkg-query -W mesa-vulkan-drivers libvulkan1
           vulkaninfo --summary
           sha256sum rust/render/proof/pixels/swift-*.png
-      - name: Read the original screenshots at successive unmodified commits
+      - name: Read the original screenshots on the updated Linux renderer
         run: |
           set -euo pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/objects"
@@ -114,24 +113,14 @@ jobs:
                       xs,ys,d=zip(*changed)
                       print('Delta',tag,name,scale,'pixels',len(d),'bounding box',(min(xs),min(ys),max(xs),max(ys)),'maximum',max(d),'histogram',collections.Counter(d).most_common(4),'left',sum(x<w//2 for x in xs))
                       if tag=='current':
+                          if name=='scaled' and scale=='1':
+                              for y in range(31,37):
+                                  print('Blue',y,'Swift',[old.getpixel((x,y))[2] for x in range(13,25)],'Rust',[shot.getpixel((x,y))[2] for x in range(13,25)])
                           for x,y,z in sorted(changed,key=lambda t:-t[2])[:3]:
                               print((x,y),'Swift',old.getpixel((x,y)),'Rust',shot.getpixel((x,y)))
           PY
           }
-          compare_canvas_at_revision 9abe6a54c704feb9e49cf1905f817e555b350240 2848e6aa1523b3e9919711a2ecb790a88455876c current
-          compare_canvas_at_revision e7920ba67979f84b1c401a2f16310f91bda3c705 ca90451199e40ce82df990b1ad0d1c7b0ac42efd pre-soft
-          compare_canvas_at_revision 0634a7f1ae0e9182782033646153beccbe8a3e54 3ed4779ecd955cb78abe6b21940e986d60e5db3e pre-path
-          compare_canvas_at_revision c6934f6b14f3e3711f975a76b637554e4ca335e3 74550a8ce252b6042f2c620b5ae9b2158de175dc post-path
-          compare_canvas_at_revision e568fb4b82ec4198cc3c4e3736d88a6b9fd0eebc 4d38295d4d9f038d505d78228655f04f870deb25 pre-quad
-          compare_canvas_at_revision f8885416d2697005eb887c2b8ed7f9b33c9141fc f1d576624d3b2900f0e4fd2d52dbd1265ee7e176 post-quad
-          if grep -q 'at 1x:' "$RUNNER_TEMP/pre-soft.log"; then
-            compare_canvas_at_revision 2470fbb0a1c810f983009cae7057f611eb3c1e1c 82f2a881334f138167399feed25c66298bf65342 after-gradient
-            compare_canvas_at_revision 6397c9458260e511ec52a5b1b40e98b7365d22e5 a36dd20e552568f6fa5759b3f4c649a642d8566d before-gradient
-            if ! grep -q 'at 1x:' "$RUNNER_TEMP/after-gradient.log"; then
-              compare_canvas_at_revision 31890d98841b13453bc2cf4eb25b7bfc2b059979 7408949107e6ff930a9a7201b09cd2da49b5d127 pre-gpui
-              compare_canvas_at_revision 40967dac2b830fbe3b14c53f2d917f2877e066de 43a7bdade53407cb5b60f631f73d6fc02e5908e5 post-gpui
-            fi
-          fi
+          compare_canvas_at_revision "$REF" "$TREE" current
           git checkout --quiet --detach "$REF"
           test "$(git rev-parse HEAD^{tree})" = "$TREE"
           git diff --exit-code --stat
