@@ -1,0 +1,54 @@
+diff --git a/Devkit/gpui/src/desktop/stage/navigation.rs b/Devkit/gpui/src/desktop/stage/navigation.rs
+index b8c9316e1..309565172 100644
+--- a/Devkit/gpui/src/desktop/stage/navigation.rs
++++ b/Devkit/gpui/src/desktop/stage/navigation.rs
+@@ -100,6 +100,21 @@ impl Track {
+             && (0.0..32.).contains(&(y - self.position(time)))
+     }
+ 
++    fn carries(&self, item: &super::Item, scale: f32) -> bool {
++        let spec = self.spec;
++        let Shape::Backdrop(blur) = &item.shape else { return spec.property < 5 || !matches!(item.shape, Shape::Glass(_)) };
++        let fills = |area| crate::desktop::blend::area(area, scale) == crate::desktop::blend::area(blur.bounds, scale);
++        match spec.property {
++            0..5 => true,
++            5 => fills(item.clip.intersect(&blur.bounds)),
++            6 => {
++                let [x, y, w, h] = [spec.shape_x, spec.shape_y, spec.shape_width, spec.shape_height].map(|side| side as f32);
++                spec.stroke_width == 0. && blur.radii == Default::default() && fills(super::rect(x, y, w, h))
++            }
++            _ => false,
++        }
++    }
++
+     fn drag(&mut self, phase: gpui::TouchPhase, y: f64, time: f64) {
+         use gpui::TouchPhase::*;
+         let Some(clock) = &self.clock else { return };
+@@ -583,8 +598,7 @@ impl Scene {
+                 continue;
+             }
+             let item = &self.items()[span.items.start];
+-            if matches!(item.shape, Shape::Backdrop(_) | Shape::Glass(_)) && plan.tracks.iter().enumerate()
+-                .any(|(i,t)| t.spec.property >= 5 && span.tracks & (1 << i) != 0) { return false; }
++            if plan.tracks.iter().enumerate().any(|(i,t)| span.tracks & (1 << i) != 0 && !t.carries(item, scale)) { return false; }
+             match &item.shape {
+                 Shape::Backdrop(blur) if span.items.len() == 1 => {
+                     layers.push(Layer::Blur(item.clip, blur.clone()));
+@@ -937,9 +951,15 @@ impl Navigation {
+                 }
+                 Layer::Blur(mask, blur) => {
+                     let offset = gpui::point(gpui::px(by[0] / self.plan.scale), gpui::px(by[1] / self.plan.scale));
+-                    let bounds = (*mask + offset).intersect(&clip.map(|v| gpui::px(v.as_f32() / self.plan.scale)));
++                    let zoom = shape.zoom[0];
++                    let bounds = (mask.map(|v| v * zoom) + offset).intersect(&clip.map(|v| gpui::px(v.as_f32() / self.plan.scale)));
+                     let mut live = blur.as_ref().clone();
+-                    live.place(live.bounds + offset, 1., opacity);
++                    let [_, _, w, h] = shape.rect;
++                    if w > 0. {
++                        let radius = shape.radius.min(w / 2.).min(h / 2.) / self.plan.scale;
++                        live.radii = super::corners(radius, radius, radius, radius);
++                    }
++                    live.place(live.bounds.map(|v| v * zoom) + offset, zoom, opacity);
+                     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                         if direct.is_some() { live.paint_opening(window, cx); } else { live.paint(window); }
+                     });
