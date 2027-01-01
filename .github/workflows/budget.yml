@@ -1,0 +1,60 @@
+name: Compare the bridge inventory and Swift counts on both changes
+on:
+  push:
+    branches: [codex/qa28-budgets-jan01]
+permissions:
+  contents: read
+jobs:
+  budgets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/Loom
+          ref: cd42b8b3bf501ab66b35127230a3c418d96aee12
+          fetch-depth: 2
+          path: clip
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/Loom
+          ref: 3c0797b17391f7981a122946b3c0390727ff1b59
+          path: grid
+          persist-credentials: false
+      - name: Inventory the clipboard, both trees
+        working-directory: clip
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = bf89e237438fc95d989aaa118b0512fc132ce5c6
+          test "$(git rev-parse HEAD^{tree})" = 2ba77233dc47ba929e3be0ebd1c95b145b2522ae
+          git diff --check HEAD^ HEAD
+          git diff --exit-code HEAD^ HEAD -- '*.swift'
+          bash scripts/unsafe-diff.sh HEAD^ HEAD
+          python3 -B tools/lint-bridges --ci | tee ../clip-after
+          git switch --detach HEAD^
+          python3 -B tools/lint-bridges --ci | tee ../clip-before
+          diff -u ../clip-before ../clip-after
+          python3 -B tools/test_lint_bridges.py
+      - name: Inventory the grid changes
+        working-directory: grid
+        run: |
+          set -euo pipefail
+          python3 -B tools/lint-bridges --ci | tee ../grid-before
+          for variant in lazy cold; do
+            git apply --index --whitespace=error ../checks/grid-$variant.patch
+            tree=$(git write-tree)
+            echo "$variant $tree"
+            if [[ "$variant" = cold ]];then test "$tree" = "d8d4f4e715a58b83c5ad8c184f5bf5686f83745e";else test "$tree" = "028dfda83b3f2e3e5cacd0c9f54665fb34d477b0";fi
+            git diff --cached --check
+            git diff --cached --exit-code -- '*.swift'
+            git diff --cached -U0 | bash scripts/unsafe-diff.sh -
+            python3 -B tools/lint-bridges --ci | tee ../grid-after
+            diff -u ../grid-before ../grid-after
+            git apply --reverse --index ../checks/grid-$variant.patch
+            git diff --exit-code HEAD
+          done
