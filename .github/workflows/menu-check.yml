@@ -1,0 +1,134 @@
+name: Compare menu rendering and input on Linux
+on:
+  push:
+    branches: [codex/qa28-menu-frame-jan01]
+permissions:
+  contents: read
+env:
+  BASE: 5df24fa5d39910e556bcb0b6ab8cfa8ba9a277d7
+  HEAD_SHA: 6333e555602f07fe67e4eff3ead2750f0eaea1a8
+  HEAD_TREE: 4501bc277fafe436459b598bc8a2b9c149ab56ed
+  LOOM_PORTABLE: '1'
+  LOOM_HOST_CAPTURE: '1'
+  SWIFT_DETERMINISTIC_HASHING: '1'
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    name: ${{ matrix.package }} / ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [desktop]
+        side: [after]
+    env:
+      PACKAGE: ${{ matrix.package }}
+      SIDE: ${{ matrix.side }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: loom
+          persist-credentials: false
+      - name: Verify the exact source tree
+        run: |
+          mkdir logs
+          cd loom
+          test "$(git rev-parse HEAD)" = "$BASE"
+          if [[ "$SIDE" == after ]]; then
+            git apply --index --whitespace=error ../check/menu.patch
+            test "$(git write-tree)" = "$HEAD_TREE"
+            git diff --cached --stat
+            echo "$HEAD_SHA" > ../logs/revision
+          else
+            git diff --exit-code HEAD
+            echo "$BASE" > ../logs/revision
+          fi
+          git write-tree | tee ../logs/tree
+          cat ../logs/revision
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+          echo "LOOM_RUST_LIBRARY=$RUNNER_TEMP/target/release" >> "$GITHUB_ENV"
+          echo "LOOM_HOST_LIBRARY=$RUNNER_TEMP/target/release" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/target/release${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+      - name: Check the bridge inventory
+        if: matrix.package == 'portable'
+        working-directory: loom
+        run: |
+          python3 -B tools/lint-bridges --ci | tee ../logs/lint-bridges.log
+          python3 -B tools/test_lint_bridges.py
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core pkg-config
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        if: matrix.package == 'desktop'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: matrix.package == 'portable'
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Build the native library for this package
+        run: |
+          swift --version
+          cargo --version
+          cd loom
+          if [[ "$PACKAGE" == portable ]]; then
+            cargo build --release --manifest-path rust/Cargo.toml --locked -p loom-bridge --features language-server 2>&1 | tee ../logs/rust.log | tail -25
+            bash Scripts/build-rust.sh --check
+            ls -lh "$LOOM_RUST_LIBRARY/libloom_bridge.a"
+          else
+            (cd Devkit/gpui && cargo rustc --release --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server) 2>&1 | tee ../logs/rust.log | tail -25
+            ls -lh "$LOOM_HOST_LIBRARY/libloom_gpui.so"
+          fi
+      - name: Clean Swift test build
+        id: clean
+        run: |
+          package=loom
+          if [[ "$PACKAGE" == desktop ]]; then package=loom/Devkit/desktop; fi
+          swift build --package-path "$package" --build-tests > logs/clean.log 2>&1 || {
+            grep -a -m 8 -A 4 'error:' logs/clean.log | cut -c1-400 || true
+            tail -10 logs/clean.log
+            exit 1
+          }
+          tail -3 logs/clean.log
+      - name: Diagnostic retry only for the fields type checker timeout
+        id: retry
+        if: failure() && matrix.package == 'portable' && steps.clean.outcome == 'failure'
+        run: |
+          grep -aFq 'HostedMotionPlanTests.swift:36:63: error: the compiler is unable to type-check this expression' logs/clean.log
+          echo '::warning::The clean build failed. Retrying with a test-only change in HostedMotionPlanTests.fields.'
+          git -C loom apply --whitespace=error ../check/fields.patch
+          git -C loom diff | tee logs/diagnostic.patch
+          swift build --package-path loom --build-tests > logs/diagnostic.log 2>&1 || {
+            grep -a -m 8 -A 4 'error:' logs/diagnostic.log | cut -c1-400 || true
+            tail -10 logs/diagnostic.log
+            exit 1
+          }
+          tail -3 logs/diagnostic.log
+      - name: Run selected XCTest cases and record each outcome
+        if: "!cancelled() && (steps.clean.outcome == 'success' || steps.retry.outcome == 'success')"
+        run: python3 -u check/menu.py run
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: menu-${{ matrix.package }}-${{ matrix.side }}
+          path: logs/
+          if-no-files-found: error
+          retention-days: 4
