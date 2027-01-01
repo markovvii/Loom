@@ -1,12 +1,12 @@
-name: Check the recorded Swift canvas following the desktop migration
+name: Compare tinted pictures on adjacent Linux painter commits
 on:
   push:
     branches: [codex/qa28-swift-canvas-jan01]
 permissions:
   contents: read
 env:
-  REF: 86241d47f42f5525e06368572628a8317bb96ff7
-  TREE: 2cae432fb54384a9d119bfd265ae0295518e43dd
+  REF: eec838ca31302af257e8b2d73f5792bda65743e5
+  TREE: 3a1d280e74588111fe034a18a8086bb208954f92
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_BUILD_JOBS: '4'
@@ -22,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          fetch-depth: 5
           repository: TelegramMessenger/Loom
           ref: ${{ env.REF }}
           persist-credentials: false
@@ -46,7 +47,7 @@ jobs:
           dpkg-query -W mesa-vulkan-drivers libvulkan1
           vulkaninfo --summary
           sha256sum rust/render/proof/pixels/swift-*.png
-      - name: Read the original screenshots on the updated Linux renderer
+      - name: Compare just the tint changes on pristine parent and child revisions
         run: |
           set -euo pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/objects"
@@ -99,12 +100,15 @@ jobs:
           names='runtime display-mix linear-mix nested-mix tints scaled tiles masks rings clips turns paths gradients edges paint layers resources'.split()
           tag=sys.argv[1]
           print(tag,'read temporary shots',len(list(root.glob('*.png'))))
+          seen=0
           for scale in ('1','1.5','2'):
               bank=Image.open('rust/render/proof/pixels/swift-'+scale+'.png').convert('RGBA')
               w,h=bank.width,bank.height//len(names)
               for i,name in enumerate(names):
                   target=root/(name+'-'+scale+'.png')
-                  if not target.exists(): continue
+                  if name!="tints": continue
+                  assert target.exists(),target
+                  seen+=1
                   shot=Image.open(target).convert('RGBA')
                   old=bank.crop((0,h*i,w,(i+1)*h))
                   diff=ImageChops.difference(shot,old)
@@ -112,19 +116,34 @@ jobs:
                   if changed:
                       xs,ys,d=zip(*changed)
                       print('Delta',tag,name,scale,'pixels',len(d),'bounding box',(min(xs),min(ys),max(xs),max(ys)),'maximum',max(d),'histogram',collections.Counter(d).most_common(4),'left',sum(x<w//2 for x in xs))
-                      if tag=='current':
-                          if name=='scaled' and scale=='1':
-                              for y in range(31,37):
-                                  print('Blue',y,'Swift',[old.getpixel((x,y))[2] for x in range(13,25)],'Rust',[shot.getpixel((x,y))[2] for x in range(13,25)])
+                      if name=='tints':
                           for x,y,z in sorted(changed,key=lambda t:-t[2])[:3]:
                               print((x,y),'Swift',old.getpixel((x,y)),'Rust',shot.getpixel((x,y)))
+                  else:
+                      print("Delta",tag,name,scale,"pixels",0)
+          assert seen==3
           PY
           }
-          compare_canvas_at_revision "$REF" "$TREE" current
-          git checkout --quiet --detach "$REF"
-          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          compare_canvas_at_revision 1b0e48c6456a50b20c79a482ae92cdca3dc89527 5009d9d41d7c745f114679a3ad9f1079cb30ebfe stamp
+          if grep -q 'tints at ' "$RUNNER_TEMP/stamp.log"; then
+            echo "Stamp change reproduced. Checking its immediate parent."
+            test "$(git rev-parse HEAD^)" = "08dabac52c174a7658aa89f8d55af9fb1c0e064c"
+            compare_canvas_at_revision 08dabac52c174a7658aa89f8d55af9fb1c0e064c 16c36bdd402f4ecf5a191816426b5d7249ed4fae parent
+            if grep -q 'tints at ' "$RUNNER_TEMP/parent.log"; then
+              echo "::error::The original parent also changed the tints."; exit 1
+            fi
+            echo "First changed tints at 1b0e48c6456a50b20c79a482ae92cdca3dc89527"
+          else
+            compare_canvas_at_revision b0c6779161fc860f7c5f0c7b91cd6866f1520d1d bc4692298c96f935923ed147052717ec383dce28 canvas
+            test "$(git rev-parse HEAD^)" = "1b0e48c6456a50b20c79a482ae92cdca3dc89527"
+            if grep -q 'tints at ' "$RUNNER_TEMP/canvas.log"; then
+              echo "First changed tints at b0c6779161fc860f7c5f0c7b91cd6866f1520d1d"
+            else
+              compare_canvas_at_revision "$REF" "$TREE" dependencies
+              test "$(git rev-parse HEAD^)" = "b0c6779161fc860f7c5f0c7b91cd6866f1520d1d"
+              grep -q 'tints at ' "$RUNNER_TEMP/dependencies.log"
+              echo "First changed tints at $REF"
+            fi
+          fi
           git diff --exit-code --stat
           git diff --cached --exit-code --stat
-          printf 'Recorded Swift parity on current:\n'
-          grep 'test result:' "$RUNNER_TEMP/current.log"
-          grep -q 'test result: ok' "$RUNNER_TEMP/current.log"
