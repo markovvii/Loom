@@ -151,6 +151,8 @@ final class DocumentMenuTests: DocumentMenuCase {
             Desktop.window.followSystemTheme()
             draw()
             XCTAssertEqual(menu?.presenter.style.dark, dark)
+            XCTAssertEqual(menu?.presenter.style.backdrop, .blur)
+            XCTAssertEqual(menu.map { Double($0.presenter.style.fill.alpha) } ?? 0, dark ? 0.35 : 0.45, accuracy: 0.01)
             XCTAssertEqual(levels.map { $0.content.screen?.type.palette.isDark }, [dark])
         }
     }

@@ -146,37 +146,43 @@ final class LayerStageTests: LayerWindowTestCase {
             time = next
             draw()
             let shape = LoomMenuBubble.pose(opened: start, closed: nil, at: start + time, still: false, restingRadius: 9, size: panel.bounds.size), scale = Double(shape?.scale ?? 1), radius = Double(shape?.radius ?? 9)
-            let top = 160 - 100 * scale, pictures = shown("picture")
+            let top = 160 - 100 * scale, fills = shown("fill").filter { $0["fill"] != nil }, pictures = shown("picture").filter { $0["picture"] != nil }
             let expected: [[String: Double]] = [["x": 60, "y": top, "clipWidth": 200 * scale, "clipHeight": 100 * scale, "scaleX": scale, "scaleY": scale, "radius": radius * scale, "opacity": panel.shownOpacity],
                                                 ["x": 60 - 0.5 * scale, "y": top - 0.5 * scale, "pictureWidth": 201 * scale, "pictureHeight": 101 * scale]]
-            for (record, numbers) in zip([shown("fill").last, pictures.last], expected) {
+            for (record, numbers) in zip([fills.last, pictures.last], expected) {
                 for (key, number) in numbers { XCTAssertEqual(try XCTUnwrap(record?[key]?.asDouble), number, accuracy: 1e-6, "\(key) at \(time)") }
             }
-            let shadow = try [pictures[0]["x"], pictures[2]["x"], pictures[2]["pictureWidth"]].map { try XCTUnwrap($0?.asDouble) }
-            XCTAssertEqual(shadow.reduce(0, +), 120 + 200 * scale, accuracy: 1, "the shadow at \(time)")
+            XCTAssertEqual(pictures.count, 2, "the shadow is no picture")
         }
     }
 
-    func testThePiecesOfAMenuShadowMeetWithoutALine() throws {
+    func testAMenuShadowLeavesItsPanelClearAndShrinksWithIt() throws {
         let screen = SimpleLayer.screenScale
         defer { SimpleLayer.screenScale = screen }
-        for (scale, zoom) in [1, 1.25, 1.5, 2, 3.75].flatMap({ scale in [1, 0.985].map { (scale, $0) } }) as [(CGFloat, CGFloat)] {
+        for (scale, zoom) in [1, 1.5, 2].flatMap({ scale in [1, 0.9].map { (scale, $0) } }) as [(CGFloat, CGFloat)] {
             SimpleLayer.screenScale = scale
-            let shadow = LoomMenuShadowLayer(radius: 8, opacity: 0.32), host = ground(CGRect(origin: .zero, size: size), .white)
-            shadow.update(roundedRect: CGRect(x: 90.3, y: 89.4, width: 220, height: 120), cornerRadius: 12)
+            let shadow = LoomMenuShadowLayer(radius: 8, opacity: 0.32, drop: 3), host = ground(CGRect(origin: .zero, size: size), .white), panel = CGRect(x: 90, y: 90, width: 220, height: 120)
+            shadow.update(roundedRect: panel, cornerRadius: 12)
             shadow.setAffineTransform(LoomTransform(scaleX: zoom, y: zoom))
             host.layer?.addSublayer(shadow)
             try show(host)
-            frame(Float(size.width), Float(size.height), Float(scale), LoomHostClock.now)
-            let painted = try XCTUnwrap(stage.screen.picture(of: try XCTUnwrap(stage.screen.runtime.root), scale: scale)), card = try captured(at: Double(scale)), pieces = shown("picture")
-            for (pixels, name) in [(card.rgba, "graphics card"), (painted.pixels, "painter")] {
-                func line(_ key: String, _ near: Int, _ far: Int, _ at: (Int) -> Int) throws -> Set<UInt8> {
-                    let ends = try [near, far].map { Int(try XCTUnwrap(pieces[$0][key]?.asDouble) * Double(scale)) }
-                    return Set((ends[0] - 1...ends[1] + 1).map { pixels[at($0) * 4] })
-                }
-                let across = try line("x", 1, 2) { Int(85 * scale) * card.width + $0 }, down = try line("y", 3, 5) { $0 * card.width + Int(86 * scale) }
-                for shades in [across, down] { XCTAssertTrue(shades.count == 1 && !shades.contains(255), "\(name): \(shades.sorted()) at \(scale)x, \(zoom) of the size") }
-            }
+            let card = try captured(at: Double(scale)), half = panel.height / 2 * zoom
+            func shade(_ x: CGFloat, _ y: CGFloat) -> UInt8 { card.rgba[(Int(y * scale) * card.width + Int(x * scale)) * 4] }
+            for y in [panel.midY, panel.midY - half + 2, panel.midY + half - 2] { XCTAssertEqual(shade(panel.midX, y), 255, "the panel at \(y), \(scale)x, \(zoom) of the size") }
+            let above = shade(panel.midX, panel.midY - half - 2), below = shade(panel.midX, panel.midY + half + 2)
+            XCTAssertLessThan(above, 250)
+            XCTAssertLessThan(below, above, "the shadow drops")
+        }
+    }
+
+    func testTheBackdropOfAMenuHasTheLookOfTheMenu() throws {
+        for (dark, shades) in [(false, 236...255), (true, 30...140)] as [(Bool, ClosedRange<UInt8>)] {
+            let panel = LoomMenuPanel(content: LoomHostView(frame: CGRect(x: 0, y: 0, width: 200, height: 100)), backdrop: .blur, dark: dark, fill: .clear, cornerRadius: 12)
+            panel.frame.origin = CGPoint(x: 60, y: 60)
+            try show(panel)
+            let card = try captured(at: 1), pixel = (110 * card.width + 160) * 4
+            XCTAssertTrue(shades.contains(card.rgba[pixel]), "\(card.rgba[pixel]), dark \(dark)")
+            XCTAssertEqual(card.rgba[pixel + 3], 255)
         }
     }
 

@@ -82,7 +82,7 @@ final class DocumentMenu {
     }
 
     private static func style(_ palette: Palette) -> LoomMenuPresenter.Style {
-        LoomMenuPresenter.Style(backdrop: .veil, dark: palette.isDark, fill: .ink(palette.ink(ColorRef(string: "card"), "card").opaque(1)), consumeOutsideClick: true, keyboardSubmenus: true)
+        LoomMenuPresenter.Style(backdrop: .blur, dark: palette.isDark, fill: .ink(palette.isDark ? palette.ink(ColorRef(string: "card"), "card").opaque(0.35) : Ink(1, 1, 1, 0.45)), consumeOutsideClick: true, keyboardSubmenus: true)
     }
 
     func followTheme() {
