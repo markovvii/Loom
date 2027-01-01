@@ -1,0 +1,123 @@
+name: Keep whole grid rows across clip changes on 54ca3bbf9
+on:
+  push:
+    branches: [codex/qa28-grid-groups-jan01]
+permissions:
+  contents: read
+env:
+  BASE: 54ca3bbf918525a1b803983d4a11bcb804e72964
+  AFTER_TREE: 04fe4ccc8e7076e6a94c07315d5167b86682014f
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Get Linux profilers
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends heaptrack valgrind time
+      - name: Compare every frame, then time and count allocations
+        run: bash qa/probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grid-results
+          path: |
+            logs/*.txt
+            logs/*.json
+            logs/*.gz
+            logs/*.zst
+          retention-days: 4
+  tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Confirm tree and compile
+        shell: bash
+        working-directory: src
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASE"
+          if [[ "${{ matrix.side }}" == after ]]; then
+            git apply --index --whitespace=error ../qa/inline.patch
+            test "$(git write-tree)" = "$AFTER_TREE"
+          fi
+          mkdir ../logs
+          python3 -B tools/lint-bridges --ci | tee ../logs/bridges.txt
+          rustc --version
+          echo 'CARGO_PROFILE_TEST_DEBUG=0' >> "$GITHUB_ENV"
+          echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
+          echo 'CARGO_TERM_COLOR=never' >> "$GITHUB_ENV"
+      - name: Check that the added painted grid test catches the old walk
+        if: matrix.side == 'before'
+        working-directory: src/rust
+        run: |
+          git -C .. apply --include='rust/runtime/tests/fixtures/grouped-tiles.*' ../qa/inline.patch
+          S=runtime/src/display/scene/keep_tests.rs
+          python3 -B - "$S" <<'PY'
+          from pathlib import Path
+          import sys
+          f=Path(sys.argv[1])
+          t=f.read_text()
+          p=Path('../../qa/inline.patch').read_text()
+          begin=p.index('+fn the_edges_of_a_grid_match_a_fresh_draw')
+          test=chr(10).join(l[1:] for l in p[begin:].split("diff --git")[0].splitlines() if l.startswith('+'))
+          f.write_text(t+chr(10)+'#[test]'+chr(10)+test+chr(10))
+          PY
+          result=0
+          cargo test --locked --offline -p loom-runtime --lib the_edges_of_a_grid > ../../logs/negative.log 2>&1 || result=$?
+          git restore --worktree -- "$S"
+          rm -- runtime/tests/fixtures/grouped-tiles.{txt,loom}
+          tail -14 ../../logs/negative.log
+          test "$result" = 101
+          grep -F 'the five common rows should keep all three tiles' ../../logs/negative.log
+          git diff --exit-code
+      - name: Run Loom runtime including the layout replay
+        working-directory: src/rust
+        shell: bash
+        run: |
+          cargo test --locked --offline --no-fail-fast -p loom-runtime > ../../logs/runtime.log 2>&1 || { tail -50 ../../logs/runtime.log; exit 1; }
+          grep 'test result:' ../../logs/runtime.log | tail -5
+      - name: Run pinned header draw and pointer tests
+        if: "!cancelled()"
+        working-directory: src/rust
+        shell: bash
+        run: |
+          cargo test --locked --offline --no-fail-fast -p loom-render --test pinned_headers --test pinned_pointer > ../../logs/pinned.log 2>&1 || { tail -40 ../../logs/pinned.log; exit 1; }
+          grep 'test result:' ../../logs/pinned.log
+      - name: Run existing CLI profile and bench tests
+        if: "!cancelled()"
+        working-directory: src/rust
+        run: |
+          cargo test --locked --offline --no-fail-fast -p loom-cli -p loom-tools --test bench --test profile > ../../logs/cli.log 2>&1 || { tail -40 ../../logs/cli.log; exit 1; }
+          grep 'test result:' ../../logs/cli.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grid-tests-${{ matrix.side }}
+          path: logs/
+          retention-days: 4
+
