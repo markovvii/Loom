@@ -1,0 +1,107 @@
+diff --git a/rust/runtime/src/display/list.rs b/rust/runtime/src/display/list.rs
+index a0563563206082bf18e4c693bd465a698cbf10b7..1e44f64388370996e4c2264e5e7f99e73916ea3a 100644
+--- a/rust/runtime/src/display/list.rs
++++ b/rust/runtime/src/display/list.rs
+@@ -1063,7 +1063,7 @@ impl PageLayout {
+         into.breaks += usize::from(held.is_some());
+         let mut inner = Scope {
+             pinned: match &held {
+-                Some(held) => &held.views,
++                Some(held) => held.views(),
+                 None if transparent => scope.pinned,
+                 None => &[],
+             },
+diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
+index 7f5bf8079f46537d5d4d3ae185f2c9553922c0c3..852c821a2a76b5c1f1ecc063ff477b023e48397b 100644
+--- a/rust/runtime/src/display/scene.rs
++++ b/rust/runtime/src/display/scene.rs
+@@ -5416,7 +5416,7 @@ impl Traversal<'_> {
+         let below_rare;
+         let below;
+         let inner = if let Some(held) = &held {
+-            below_rare = ScopeRare { pinned: &held.views, ..scope.rare_or_empty() };
++            below_rare = ScopeRare { pinned: held.views(), ..scope.rare_or_empty() };
+             below = Scope { rare: Some(&below_rare), ..*scope };
+             &below
+         } else {
+diff --git a/rust/runtime/src/layout/headers.rs b/rust/runtime/src/layout/headers.rs
+index fbfc5aa8b4ca339b3e37d8cdf3e88a52495fd684..b45b693e0ccbbc70d959080f36c8d3f4e7bebbf1 100644
+--- a/rust/runtime/src/layout/headers.rs
++++ b/rust/runtime/src/layout/headers.rs
+@@ -280,15 +280,27 @@ impl PinnedViews {
+     }
+ }
+ 
+-#[derive(Default)]
+-pub(crate) struct HeldHeaders {
+-    pub views: Vec<u32>,
+-    shifts: Vec<f64>,
++pub(crate) enum HeldHeaders {
++    One(PinnedViews, f64),
++    Many(Vec<u32>, Vec<f64>),
+ }
+ 
+ impl HeldHeaders {
++    pub(crate) fn views(&self) -> &[u32] {
++        match self {
++            Self::One(views, _) => views.as_slice(),
++            Self::Many(views, _) => views,
++        }
++    }
++
+     pub(crate) fn placed(&self) -> impl Iterator<Item = (u32, f64)> + '_ {
+-        self.views.iter().copied().zip(self.shifts.iter().copied())
++        self.views().iter().enumerate().map(|(i, &view)| {
++            let shift = match self {
++                Self::One(_, shift) => *shift,
++                Self::Many(_, shifts) => shifts[i],
++            };
++            (view, shift)
++        })
+     }
+ }
+ 
+@@ -322,24 +334,35 @@ impl PageLayout {
+             return None;
+         }
+         let tree = &self.layout.tree;
+-        let hosted = |&rows: &u32| tree.is_lazy(rows) && self.has_headers(rows) && self.header_host(rows) == host;
+-        let mut lists: Vec<u32> = self.lists.iter().copied().filter(hosted).collect();
+-        if lists.is_empty() {
++        let node = tree.n(host);
++        if node.kind != Kind::ForEach && node.kids.is_empty() {
+             return None;
+         }
++        let mut matched = self.lists.iter().copied().filter(|&rows| {
++            tree.is_lazy(rows) && self.header_host(rows) == host && self.has_headers(rows)
++        }).peekable();
++        let first = matched.next()?;
+         let stacks = self.stacks_rows(host);
++        if !stacks && matched.peek().is_none() {
++            return Some(match self.pinned_views_inline(first) {
++                Some((views, shift)) => HeldHeaders::One(views, shift),
++                None => HeldHeaders::Many(Vec::new(), Vec::new()),
++            });
++        }
++        let mut lists: Vec<u32> = std::iter::once(first).chain(matched).collect();
+         lists.sort_unstable_by_key(|&rows| self.instance_of(rows));
+-        let mut held = HeldHeaders::default();
++        let mut ordered = Vec::new();
++        let mut shifts = Vec::new();
+         for rows in lists {
+             let Some((views, shift)) = self.pinned_views_inline(rows) else { continue };
+             if stacks {
+-                self.stacked_views(views.as_slice(), &mut held.views);
++                self.stacked_views(views.as_slice(), &mut ordered);
+             } else {
+-                held.views.extend_from_slice(views.as_slice());
++                ordered.extend_from_slice(views.as_slice());
+             }
+-            held.shifts.resize(held.views.len(), shift);
++            shifts.resize(ordered.len(), shift);
+         }
+-        Some(held)
++        Some(HeldHeaders::Many(ordered, shifts))
+     }
+ 
+     fn pinned_row(&self, rows: u32) -> Option<(&[usize], &[u32], u32, f64)> {
