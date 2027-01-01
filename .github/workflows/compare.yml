@@ -1,0 +1,116 @@
+name: Verify offset 138, fractional reversals and fast grid flings
+on:
+  push:
+    branches: [codex/qa28-grid-misses-jan01]
+permissions:
+  contents: read
+env:
+  BASE: 3c0797b17391f7981a122946b3c0390727ff1b59
+  AFTER_TREE: d8d4f4e715a58b83c5ad8c184f5bf5686f83745e
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Compare commands, layers, rows and offsets in both modes
+        run: bash qa/probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grid-offset-results
+          path: |
+            logs/*.txt
+            logs/*.json
+            logs/*.gz
+            logs/*.zst
+          retention-days: 4
+  tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Confirm tree and compile
+        shell: bash
+        working-directory: src
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASE"
+          if [[ "${{ matrix.side }}" == after ]]; then
+            git apply --index --whitespace=error ../qa/inline.patch
+            test "$(git write-tree)" = "$AFTER_TREE"
+          fi
+          mkdir ../logs
+          rustc --version
+          echo 'CARGO_PROFILE_TEST_DEBUG=0' >> "$GITHUB_ENV"
+          echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
+          echo 'CARGO_TERM_COLOR=never' >> "$GITHUB_ENV"
+      - name: Check that the added painted grid test catches the old walk
+        if: matrix.side == 'before'
+        working-directory: src/rust
+        run: |
+          S=runtime/src/display/scene/keep_tests.rs
+          python3 -B - "$S" <<'PY'
+          from pathlib import Path
+          import sys
+          f=Path(sys.argv[1])
+          t=f.read_text()
+          p=Path('../../qa/inline.patch').read_text()
+          begin=p.index('+fn the_edges_of_a_grid_match_a_fresh_draw')
+          test=chr(10).join(l[1:] for l in p[begin:].splitlines() if l.startswith('+'))
+          f.write_text(t+chr(10)+'#[test]'+chr(10)+test+chr(10))
+          PY
+          result=0
+          cargo test --locked --offline -p loom-runtime --lib the_edges_of_a_grid > ../../logs/negative.log 2>&1 || result=$?
+          git restore --worktree -- "$S"
+          tail -14 ../../logs/negative.log
+          test "$result" = 101
+          grep -F 'the five common rows should keep all three tiles' ../../logs/negative.log
+          git diff --exit-code
+      - name: Run Loom runtime including the layout replay
+        working-directory: src/rust
+        shell: bash
+        run: |
+          cargo test --locked --offline --no-fail-fast -p loom-runtime > ../../logs/runtime.log 2>&1 || { tail -50 ../../logs/runtime.log; exit 1; }
+          grep 'test result:' ../../logs/runtime.log | tail -5
+      - name: Run pinned header draw and pointer tests
+        if: "!cancelled()"
+        working-directory: src/rust
+        shell: bash
+        run: |
+          cargo test --locked --offline --no-fail-fast -p loom-render --test pinned_headers --test pinned_pointer > ../../logs/pinned.log 2>&1 || { tail -40 ../../logs/pinned.log; exit 1; }
+          grep 'test result:' ../../logs/pinned.log
+      - name: Run existing CLI profile and bench tests
+        if: "!cancelled()"
+        working-directory: src/rust
+        run: |
+          cargo test --locked --offline --no-fail-fast -p loom-cli -p loom-tools --test bench --test profile > ../../logs/cli.log 2>&1 || { tail -40 ../../logs/cli.log; exit 1; }
+          grep 'test result:' ../../logs/cli.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grid-tests-${{ matrix.side }}
+          path: logs/
+          retention-days: 4
+
