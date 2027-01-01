@@ -1,0 +1,77 @@
+name: Recheck clipboard timing using the same two GPUI libraries and one Swift binary
+on:
+  push:
+    branches: [codex/qa28-board-perf-jan01-repeat]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: bf89e237438fc95d989aaa118b0512fc132ce5c6
+  CLIENT: 79be8e5f7fcd25ab4848728e7933e6e7d0e8bf30
+  MODIFIED_TREE: 4349d220b3e6f7a9a319ef892f4d6256fe920280
+  LOOM_PORTABLE: '1'
+  LOOM_HOST_CAPTURE: '1'
+  SWIFT_DETERMINISTIC_HASHING: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: suite
+          path: suite
+          github-token: ${{ github.token }}
+          run-id: 53171429880
+      - uses: actions/download-artifact@v4
+        with:
+          name: host
+          path: packages/before
+          github-token: ${{ github.token }}
+          run-id: 53169133313
+      - uses: actions/download-artifact@v4
+        with:
+          name: host
+          path: packages/after
+          github-token: ${{ github.token }}
+          run-id: 53169222796
+      - name: Dependencies for X11, Wayland and Swift
+        run: |
+          bash check/libraries.sh
+          ls -lR libs suite
+          sudo apt-get -q update
+          sudo apt-get -qy --no-install-recommends install dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core pkg-config python3-xlib xauth xvfb xclip sway wl-clipboard wayland-utils
+      - name: Verify the original binaries
+        id: setup
+        run: |
+          tar xzf suite/suite.tgz
+          sha256sum --check <<'HASH'
+          685890a344739fc8da848005bb69056ae025eac2b440ce3b0179c27ea2a6a5b2  runner/LinuxPortalTests-test-runner
+          0c0323e858856aae081e255387aaabefe057bf01c7ffca0cff7e8f78f66090d9  runner/LinuxPortalTests.so
+          HASH
+          bash check/check.sh
+      - name: X11, Xvfb with no window clipboard manager
+        id: x11
+        run: timeout 300 bash check/displays.sh x11
+      - name: Wayland, headless Sway and no XWayland
+        if: always() && steps.setup.outcome == 'success'
+        run: timeout 300 dbus-run-session -- bash check/displays.sh wayland
+      - name: Summarize only measured samples
+        if: always() && steps.setup.outcome == 'success'
+        run: |
+          sha256sum --check logs/libraries.sha256
+          python3 check/stats.py |tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: observations
+          path: logs/
+          retention-days: 3
+          if-no-files-found: warn
