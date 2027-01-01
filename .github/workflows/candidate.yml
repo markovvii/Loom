@@ -1,0 +1,55 @@
+name: Linux Release pasteboard libraries
+on:
+  push:
+    branches: [codex/qa28-board-perf-jan01-candidate]
+permissions:
+  contents: read
+env:
+  BASE: bf89e237438fc95d989aaa118b0512fc132ce5c6
+  CLIENT: 79be8e5f7fcd25ab4848728e7933e6e7d0e8bf30
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  LOOM_PORTABLE: '1'
+  LOOM_HOST_CAPTURE: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: loom
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          test "$(git -C loom rev-parse HEAD)" = "$BASE"
+          git -C loom apply --index --whitespace=error "$PWD/check/candidate.patch"
+          test "$(git -C loom write-tree)" = 4349d220b3e6f7a9a319ef892f4d6256fe920280
+          git -C loom diff --cached --stat
+          sudo apt-get -q update
+          sudo apt-get -qy install libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+      - name: Release libloom_gpui
+        run: |
+          mkdir -p package/after
+          cd loom/Devkit/gpui
+          cargo rustc --release --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server 2>&1 |tail -35
+          cd ../../..
+          cp loom/Devkit/gpui/target/release/libloom_gpui.so package/after/
+          git -C loom rev-parse HEAD > package/after/revision
+          git -C loom write-tree > package/after/tree
+          sha256sum package/after/*.so
+          rustc -Vv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host
+          path: package/
+          retention-days: 2
