@@ -1,0 +1,49 @@
+name: Linux Release linked application library
+on:
+  push:
+    branches: [codex/qa28-board-perf-jan01-client]
+permissions:
+  contents: read
+env:
+  BASE: bf89e237438fc95d989aaa118b0512fc132ce5c6
+  CLIENT: 79be8e5f7fcd25ab4848728e7933e6e7d0e8bf30
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  LOOM_PORTABLE: '1'
+  LOOM_HOST_CAPTURE: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.CLIENT }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: app/packages/Loom
+          persist-credentials: false
+      - name: Real Linux platform package and app library
+        run: |
+          test "$(git -C app rev-parse HEAD)" = "$CLIENT"
+          test "$(git -C app/packages/Loom rev-parse HEAD)" = "$BASE"
+          sudo apt-get -q update
+          sudo apt-get -qy install libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
+          cd app/rust/app
+          cargo fetch --locked --target x86_64-unknown-linux-gnu 2>&1 |tail -16
+          bash build.sh
+          ls -lh build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: app/rust/app/build/libloom_bridge.a
+          retention-days: 2
+          if-no-files-found: error
