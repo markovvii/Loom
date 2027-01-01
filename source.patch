@@ -1,0 +1,1115 @@
+diff --git a/Devkit/desktop/Tests/LoomDesktopTests/LayerStageTests.swift b/Devkit/desktop/Tests/LoomDesktopTests/LayerStageTests.swift
+index e4d6eb540..7eb4e6169 100644
+--- a/Devkit/desktop/Tests/LoomDesktopTests/LayerStageTests.swift
++++ b/Devkit/desktop/Tests/LoomDesktopTests/LayerStageTests.swift
+@@ -72,14 +72,16 @@ final class LayerStageTests: LayerWindowTestCase {
+         XCTAssertNil(view.artworkImage(source: "hidden", scale: 0))
+     }
+ 
+-    func testAGradientAndAShapeAreDrawnAsPictures() throws {
++    func testAGradientAndAShapeMaskTwoPictures() throws {
+         let parent = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+-        let gradient = LoomEffects.gradientLayer(scale: 1), shape = LoomEffects.shapeLayer(scale: 1)
+-        gradient.frame = CGRect(x: 0, y: 0, width: 50, height: 20)
+-        gradient.colors = [red, .white]
+-        shape.frame = CGRect(x: 10, y: 30, width: 40, height: 40)
++        let strip = part(CGRect(x: 0, y: 0, width: 50, height: 20), red)
++        let disk = part(CGRect(x: 10, y: 30, width: 40, height: 40), .black)
++        let gradient = LoomGradientLayer(frame: strip.bounds), shape = LoomEffects.shapeLayer(scale: 1)
++        gradient.colors = [.black, .clear]
++        strip.mask = gradient
+         shape.path = try XCTUnwrap(LoomShapePath(data: "M40 20 C40 31.04569499661587 31.04569499661587 40 20 40 S0 31.04569499661587 0 20 S8.954305003384128 0 20 0 S40 8.954305003384128 40 20 Z"))
+-        [gradient, shape].forEach(parent.addSublayer)
++        disk.mask = shape
++        [strip, disk].forEach(parent.addSublayer)
+         try hosted(parent)
+         XCTAssertEqual(shown("picture").map { $0["pictureWidth"] }, [.double(50), .double(40)])
+         XCTAssertEqual(shown("picture").map { $0["x"] }, [.double(100), .double(110)])
+diff --git a/Sources/LoomUI/Portable/PortableDrawnLayers.swift b/Sources/LoomUI/Portable/PortableDrawnLayers.swift
+index a6abfa55f..1f609a62e 100644
+--- a/Sources/LoomUI/Portable/PortableDrawnLayers.swift
++++ b/Sources/LoomUI/Portable/PortableDrawnLayers.swift
+@@ -7,42 +7,18 @@ import LoomNavigation
+ public final class LoomGradientLayer: SimpleLayer {
+     public enum Kind { case axial, radial, conic }
+ 
+-    struct Look: Equatable {
+-        var type: Kind
+-        var colors: [LoomColor]
+-        var locations: [Double]?
+-        var start: CGPoint
+-        var end: CGPoint
+-        var radius: CGFloat
+-        var corners: CACornerMask
+-        var size: CGSize
+-        var scale: CGFloat
+-    }
+-
+     public var type = Kind.axial { didSet { if type != oldValue { changed(305) } } }
+     public var colors: [LoomColor]? { didSet { if colors != oldValue { changed(306) } } }
+     public var locations: [NSNumber]? { didSet { if locations != oldValue { changed(307) } } }
+     public var startPoint = CGPoint(x: 0.5, y: 0) { didSet { if startPoint != oldValue { changed(308) } } }
+     public var endPoint = CGPoint(x: 0.5, y: 1) { didSet { if endPoint != oldValue { changed(309) } } }
+-    private var drawn: (look: Look, image: LoomPixelImage?)?
+ 
+     override var drawsItself: Bool { true }
+ 
+-    var shownLocations: [Double]? {
+-        runs?.pose.locations(over: locations) ?? locations?.map(\.doubleValue)
+-    }
+-
+-    var look: Look {
+-        let pose = runs?.pose
+-        return Look(type: type, colors: pose?.colors(over: colors) ?? colors ?? [], locations: shownLocations, start: pose?.point(.startPoint, over: startPoint) ?? startPoint, end: pose?.point(.endPoint, over: endPoint) ?? endPoint, radius: shownCornerRadius, corners: maskedCorners, size: runFrame.size, scale: max(1, contentsScale))
+-    }
+-
+-    override var drawnContent: (image: LoomPixelImage, frame: CGRect)? {
+-        let look = look
+-        guard !look.colors.isEmpty else { return nil }
+-        if drawn?.look != look { drawn = (look, LoomLayerRaster.gradient(look)) }
+-        return drawn?.image.map { ($0, CGRect(origin: .zero, size: look.size)) }
+-    }
++    var shownColors: [LoomColor] { runs?.pose.colors(over: colors) ?? colors ?? [] }
++    var shownLocations: [Double]? { runs?.pose.locations(over: locations) ?? locations?.map(\.doubleValue) }
++    var shownStartPoint: CGPoint { runs?.pose.point(.startPoint, over: startPoint) ?? startPoint }
++    var shownEndPoint: CGPoint { runs?.pose.point(.endPoint, over: endPoint) ?? endPoint }
+ 
+     override func modelValue(of property: String) -> LoomAnimatedValue? {
+         switch property {
+@@ -56,20 +32,6 @@ public final class LoomGradientLayer: SimpleLayer {
+ }
+ 
+ public final class LoomShapeLayer: SimpleLayer {
+-    struct Look: Equatable {
+-        var path: LoomShapePath
+-        var fill: LoomColor?
+-        var stroke: LoomColor?
+-        var lineWidth: CGFloat
+-        var cap: LoomStrokeCap
+-        var join: LoomStrokeJoin
+-        var miterLimit: CGFloat
+-        var rule: LoomPathFillRule
+-        var strokeStart: CGFloat
+-        var strokeEnd: CGFloat
+-        var scale: CGFloat
+-    }
+-
+     public var path: LoomShapePath? { didSet { if path != oldValue { changed(310) } } }
+     public var fillColor: LoomColor? = .black { didSet { if fillColor != oldValue { changed(311) } } }
+     public var strokeColor: LoomColor? { didSet { if strokeColor != oldValue { changed(312) } } }
+@@ -80,31 +42,21 @@ public final class LoomShapeLayer: SimpleLayer {
+     public var fillRule = LoomPathFillRule.winding { didSet { if fillRule != oldValue { changed(317) } } }
+     public var strokeStart: CGFloat = 0 { didSet { if strokeStart != oldValue { changed(318) } } }
+     public var strokeEnd: CGFloat = 1 { didSet { if strokeEnd != oldValue { changed(319) } } }
+-    private var drawn: (look: Look, content: (image: LoomPixelImage, frame: CGRect)?)?
+ 
+     override var drawsItself: Bool { true }
+ 
+     var shownPath: LoomShapePath? { runs?.pose.path ?? path }
+-
+-    var look: Look? {
+-        guard let shown = shownPath else { return nil }
+-        let pose = runs?.pose
+-        return Look(path: shown, fill: pose?.color(.fillColor, over: fillColor) ?? fillColor, stroke: pose?.color(.strokeColor, over: strokeColor) ?? strokeColor,
+-                    lineWidth: pose?.number(.lineWidth, over: lineWidth) ?? lineWidth, cap: lineCap, join: lineJoin, miterLimit: pose?.number(.miterLimit, over: miterLimit) ?? miterLimit,
+-                    rule: fillRule, strokeStart: pose?.number(.strokeStart, over: strokeStart, in: 0 ... 1) ?? strokeStart, strokeEnd: pose?.number(.strokeEnd, over: strokeEnd, in: 0 ... 1) ?? strokeEnd, scale: max(1, contentsScale))
+-    }
++    var shownFill: LoomColor? { runs?.pose.color(.fillColor, over: fillColor) ?? fillColor }
++    var shownStroke: LoomColor? { runs?.pose.color(.strokeColor, over: strokeColor) ?? strokeColor }
++    var shownLineWidth: CGFloat { runs?.pose.number(.lineWidth, over: lineWidth) ?? lineWidth }
++    var shownMiterLimit: CGFloat { runs?.pose.number(.miterLimit, over: miterLimit) ?? miterLimit }
++    var shownStrokeStart: CGFloat { runs?.pose.number(.strokeStart, over: strokeStart, in: 0 ... 1) ?? strokeStart }
++    var shownStrokeEnd: CGFloat { runs?.pose.number(.strokeEnd, over: strokeEnd, in: 0 ... 1) ?? strokeEnd }
+ 
+     var roundedCut: LoomShapePath.Rounded? {
+-        guard strokeColor == nil, sublayers?.isEmpty != false, mask == nil, shownOpacity == 1, placedTransform.isIdentity, let look, look.fill?.alpha == 1 else { return nil }
++        guard strokeColor == nil, sublayers?.isEmpty != false, mask == nil, shownOpacity == 1, placedTransform.isIdentity, let rounded = shownPath?.rounded, shownFill?.alpha == 1 else { return nil }
+         let scrolled = playedScroll ?? .zero
+-        return look.path.rounded.map { LoomShapePath.Rounded(rect: $0.rect.offsetBy(dx: runFrame.minX + scrolled.x, dy: runFrame.minY + scrolled.y), corners: $0.corners) }
+-    }
+-
+-    override var drawnContent: (image: LoomPixelImage, frame: CGRect)? {
+-        guard let look else { return nil }
+-        if drawn?.look != look { drawn = (look, LoomLayerRaster.shape(look)) }
+-        guard let scrolled = playedScroll, let content = drawn?.content else { return drawn?.content }
+-        return (content.image, content.frame.offsetBy(dx: scrolled.x, dy: scrolled.y))
++        return LoomShapePath.Rounded(rect: rounded.rect.offsetBy(dx: runFrame.minX + scrolled.x, dy: runFrame.minY + scrolled.y), corners: rounded.corners)
+     }
+ 
+     override func modelValue(of property: String) -> LoomAnimatedValue? {
+@@ -203,7 +155,10 @@ public extension SimpleLayer {
+     }
+ 
+     internal var maskClip: LoomRoundedClip? {
+-        guard let mask, slotFade == nil, mask.name != LoomKeyframeMirrorSampling.maskName, mask.paintedFill?.alpha == 1, mask.paintedPicture == nil, mask.sublayers?.isEmpty != false else { return nil }
++        guard let mask, slotFade == nil, mask.name != LoomKeyframeMirrorSampling.maskName, mask.paintedFill?.alpha == 1,
++              mask.picture == nil, mask.sublayers?.isEmpty != false else { return nil }
++        if let shape = mask as? LoomShapeLayer, shape.shownPath?.isEmpty == false { return nil }
++        if let gradient = mask as? LoomGradientLayer, !gradient.runFrame.isEmpty, !gradient.shownColors.isEmpty { return nil }
+         return LoomRoundedClip(mask.runFrame, corners: mask.cutCorners ?? LoomCornerGeometry(topLeading: 0, topTrailing: 0, bottomLeading: 0, bottomTrailing: 0))
+     }
+ 
+@@ -221,11 +176,5 @@ public extension LoomEffects {
+         layer.contentsScale = scale
+         return layer
+     }
+-
+-    static func gradientLayer(scale: CGFloat) -> LoomGradientLayer {
+-        let layer = LoomGradientLayer()
+-        layer.contentsScale = scale
+-        return layer
+-    }
+ }
+ #endif
+diff --git a/Sources/LoomUI/Portable/PortableLayerRaster.swift b/Sources/LoomUI/Portable/PortableLayerRaster.swift
+index 8b5944463..2196b297a 100644
+--- a/Sources/LoomUI/Portable/PortableLayerRaster.swift
++++ b/Sources/LoomUI/Portable/PortableLayerRaster.swift
+@@ -97,10 +97,13 @@ final class LoomLayerRaster {
+             n.hasPicture = true
+             n.picture = LoomLayerImage(width: Double(image.width), height: Double(image.height), scale: layer.contentsScale, gravity: layer.contentsGravity.rawValue, minifyNearest: layer.minificationFilter == .nearest, magnifyNearest: layer.magnificationFilter == .nearest)
+         }
+-        if let shape = layer as? LoomShapeLayer {
+-            let look = measuring ? shape.look : nil
+-            n.hasPath = measuring ? look != nil : shape.shownPath != nil
+-            if let look { n.path = LoomPictureRect(Self.area(look).offsetBy(dx: scroll.x, dy: scroll.y)) }
++        if let shape = layer as? LoomShapeLayer, let path = shape.shownPath {
++            n.hasPath = true
++            if measuring {
++                let reach = (shape.shownStroke == nil ? 0 : shape.shownLineWidth) / 2 * max(1, shape.lineJoin == .miter ? shape.shownMiterLimit : 1.5)
++                let bounds = path.boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
++                n.path = LoomPictureRect(bounds.offsetBy(dx: scroll.x, dy: scroll.y))
++            }
+         }
+         if let host = (layer as? LoomLayerHostRootLayer)?.host {
+             n.hasPage = true
+@@ -123,25 +126,35 @@ final class LoomLayerRaster {
+         return n
+     }
+ 
+-    private static func area(_ look: LoomShapeLayer.Look) -> CGRect {
+-        let reach = (look.stroke == nil ? 0 : look.lineWidth) / 2 * max(1, look.join == .miter ? look.miterLimit : 1.5)
+-        return look.path.boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
+-    }
+-
+     private static func transform(_ t: LoomTransform, into b: inout [UInt8]) { [t.a, t.b, t.c, t.d, t.tx, t.ty].forEach { LoomBitmapContext.f64($0, into: &b) } }
+     private static func color(_ c: LoomColor?, into b: inout [UInt8]) { let p = LoomPicturePixel(c); [p.blue, p.green, p.red, p.alpha].forEach { LoomBitmapContext.int($0.bitPattern, into: &b) } }
+     private static func corners(_ f: CGRect, _ r: CGFloat, _ c: CACornerMask, into b: inout [UInt8]) { LoomBitmapContext.frame(f, into: &b); LoomBitmapContext.f64(r, into: &b); b.append(UInt8(c.rawValue & 15)) }
+-    private static func gradientBody(_ l: LoomGradientLayer.Look, into b: inout [UInt8]) {
+-        b.append(l.type == .axial ? 0 : l.type == .radial ? 1 : 2)
+-        [l.start.x, l.start.y, l.end.x, l.end.y].forEach { LoomBitmapContext.f64($0, into: &b) }
+-        LoomBitmapContext.int(UInt32(l.colors.count), into: &b); l.colors.forEach { color($0, into: &b) }
+-        let places = l.locations ?? []; LoomBitmapContext.int(UInt32(places.count), into: &b); places.forEach { LoomBitmapContext.int($0.bitPattern, into: &b) }
++
++    private static func gradientBody(_ layer: LoomGradientLayer?, into b: inout [UInt8]) {
++        guard let layer else { b.append(0); return }
++        let size = layer.runFrame.size, colors = layer.shownColors
++        guard size.width > 0, size.height > 0, !colors.isEmpty else { b.append(0); return }
++        b.append(1)
++        b.append(layer.type == .axial ? 0 : layer.type == .radial ? 1 : 2)
++        let start = layer.shownStartPoint, end = layer.shownEndPoint
++        [start.x, start.y, end.x, end.y].forEach { LoomBitmapContext.f64($0, into: &b) }
++        LoomBitmapContext.int(UInt32(colors.count), into: &b)
++        colors.forEach { color($0, into: &b) }
++        let places = layer.shownLocations ?? []
++        LoomBitmapContext.int(UInt32(places.count), into: &b)
++        places.forEach { LoomBitmapContext.int($0.bitPattern, into: &b) }
+     }
+-    private static func pathBody(_ l: LoomShapeLayer.Look, into b: inout [UInt8]) {
+-        color(l.fill, into: &b); color(l.stroke, into: &b)
+-        [l.lineWidth, l.miterLimit, l.strokeStart, l.strokeEnd].forEach { LoomBitmapContext.f64($0, into: &b) }
+-        b += [UInt8(l.cap.rawValue), UInt8(l.join.rawValue), l.rule == .evenOdd ? 1 : 0]; LoomBitmapContext.path(l.path, into: &b)
++
++    private static func pathBody(_ layer: LoomShapeLayer?, into b: inout [UInt8]) {
++        guard let layer, let path = layer.shownPath else { b.append(0); return }
++        b.append(1)
++        color(layer.shownFill, into: &b)
++        color(layer.shownStroke, into: &b)
++        [layer.shownLineWidth, layer.shownMiterLimit, layer.shownStrokeStart, layer.shownStrokeEnd].forEach { LoomBitmapContext.f64($0, into: &b) }
++        b += [UInt8(layer.lineCap.rawValue), UInt8(layer.lineJoin.rawValue), layer.fillRule == .evenOdd ? 1 : 0]
++        LoomBitmapContext.path(path, into: &b)
+     }
++
+     private static func layerDraw(_ canvas: LoomLayerCanvas, _ op: UInt8, _ write: (inout [UInt8]) -> Void) {
+         _ = canvas.layer.use { id in var b: [UInt8] = [3]; LoomBitmapContext.int(id, into: &b); b.append(op); write(&b); return LoomBitmapContext.render(b) }
+     }
+@@ -168,8 +181,8 @@ final class LoomLayerRaster {
+                     guard let index = r.count(), let kind = r.byte(), layers.indices.contains(index) else { return false }
+                     let node = layers[index]
+                     switch kind {
+-                    case 0: if let l = (node as? LoomGradientLayer)?.look, l.size.width > 0, l.size.height > 0, !l.colors.isEmpty { b.append(1); Self.gradientBody(l, into: &b) } else { b.append(0) }
+-                    case 1: if let l = (node as? LoomShapeLayer)?.look { b.append(1); Self.pathBody(l, into: &b) } else { b.append(0) }
++                    case 0: Self.gradientBody(node as? LoomGradientLayer, into: &b)
++                    case 1: Self.pathBody(node as? LoomShapeLayer, into: &b)
+                     case 2: guard let s = r.double() else { return false }; let v = (node as? LoomLayerHostRootLayer)?.host?.view; _ = put(capture ? v?.capture(scale: s) : v?.nextPicture(scale: s))
+                     case 3: if put(node.picture) { if let tint = node.contentsTint { b.append(1); Self.color(tint, into: &b) } else { b.append(0) } }
+                     case 4: _ = put(node.runs?.pose.transition?.image)
+@@ -211,21 +224,6 @@ final class LoomLayerRaster {
+         }
+     }
+ 
+-    static func gradient(_ look: LoomGradientLayer.Look) -> LoomPixelImage? {
+-        let bounds = CGRect(origin: .zero, size: look.size)
+-        guard let canvas = LoomLayerCanvas(covering: bounds, scale: look.scale) else { return nil }
+-        if look.size.width > 0, look.size.height > 0, !look.colors.isEmpty {
+-            layerDraw(canvas, 1) { b in transform(canvas.device, into: &b); corners(bounds, look.radius, look.corners, into: &b); gradientBody(look, into: &b) }
+-        }
+-        return canvas.image()
+-    }
+-
+-    static func shape(_ look: LoomShapeLayer.Look) -> (image: LoomPixelImage, frame: CGRect)? {
+-        guard let canvas = LoomLayerCanvas(covering: area(look), scale: look.scale) else { return nil }
+-        layerDraw(canvas, 2) { b in transform(canvas.device, into: &b); pathBody(look, into: &b) }
+-        return canvas.image().map { ($0, canvas.layout.frame.rect) }
+-    }
+-
+     static func border(_ look: LoomBorderLook) -> LoomPixelImage? {
+         let bounds = CGRect(origin: .zero, size: look.size)
+         guard let canvas = LoomLayerCanvas(covering: bounds, scale: look.scale) else { return nil }
+diff --git a/Sources/LoomUI/Portable/PortableLayers.swift b/Sources/LoomUI/Portable/PortableLayers.swift
+index eaea905b9..781ab55c8 100644
+--- a/Sources/LoomUI/Portable/PortableLayers.swift
++++ b/Sources/LoomUI/Portable/PortableLayers.swift
+@@ -201,13 +201,10 @@ open class SimpleLayer: LoomHostLayer {
+         return (image, mask)
+     }
+ 
+-    var drawnContent: (image: LoomPixelImage, frame: CGRect)? { nil }
+-
+     public var paintedPicture: (image: LoomPixelImage, frame: CGRect, tint: LoomColor?)? {
+         if let stencil, let frame = stencil.layer.pictureFrame {
+             return (stencil.image, frame.offsetBy(dx: stencil.layer.runFrame.minX, dy: stencil.layer.runFrame.minY), shownBackground)
+         }
+-        if let drawn = drawnContent { return (drawn.image, drawn.frame, nil) }
+         guard let picture else { return nil }
+         let place = placement(picture), frame = place.frame
+         if place.nearest, let sharp = sharpened(picture, to: frame.size) { return (sharp, frame, contentsTint) }
+diff --git a/Tests/LoomUIPortableTests/PortableHostedLayerTests.swift b/Tests/LoomUIPortableTests/PortableHostedLayerTests.swift
+index e808f6ab4..f5e405493 100644
+--- a/Tests/LoomUIPortableTests/PortableHostedLayerTests.swift
++++ b/Tests/LoomUIPortableTests/PortableHostedLayerTests.swift
+@@ -206,20 +206,20 @@ final class PortableHostedLayerTests: HeldMotionTestCase {
+     func testEmptyAndHugeLayersAreSafe() throws {
+         let empty = try placed(SimpleLayer(frame: .zero))
+         XCTAssertNil(empty.flattened(scale: 1, visible: CGRect(x: 0, y: 0, width: 100, height: 100)))
+-        let gradient = LoomEffects.gradientLayer(scale: 2)
++        let gradient = LoomGradientLayer()
+         gradient.colors = [red, blue]
+-        XCTAssertNil(gradient.paintedPicture)
++        XCTAssertNil(LoomLayerRaster.snapshot(gradient))
+         gradient.frame = CGRect(x: 0, y: 0, width: 1_000_000, height: 1_000_000)
+-        XCTAssertNil(gradient.paintedPicture)
++        XCTAssertNil(LoomLayerRaster.snapshot(gradient))
+         XCTAssertNil(gradient.flattened(scale: 2, visible: CGRect(x: 0, y: 0, width: 1e7, height: 1e7)))
+         let shape = LoomEffects.shapeLayer(scale: 2)
+-        XCTAssertNil(shape.paintedPicture)
++        XCTAssertNil(LoomLayerRaster.snapshot(shape))
+         shape.path = LoomShapePath()
+-        XCTAssertNil(shape.paintedPicture)
++        XCTAssertNil(LoomLayerRaster.snapshot(shape))
+         shape.path = LoomShapePath(elements: [.move(.zero), .line(CGPoint(x: 1e9, y: 0)), .line(CGPoint(x: 0, y: 1e9)), .close])
+-        XCTAssertNil(shape.paintedPicture)
++        XCTAssertNil(LoomLayerRaster.snapshot(shape))
+         shape.path = LoomShapePath(elements: [.move(.zero), .line(CGPoint(x: CGFloat.infinity, y: 0)), .line(CGPoint(x: 0, y: CGFloat.nan)), .close])
+-        XCTAssertNil(shape.paintedPicture)
++        XCTAssertNil(LoomLayerRaster.snapshot(shape))
+     }
+ 
+     func testAFadeShowsTheOldPictureLeaving() throws {
+@@ -482,7 +482,7 @@ final class PortableHostedLayerTests: HeldMotionTestCase {
+ 
+     func testAPictureMaskCutsAGradientAndAShapeAndShowsNothingByItself() throws {
+         let half = try XCTUnwrap(LoomBitmap.image((0 ..< 4).flatMap { _ in [UInt8](repeating: 255, count: 8) + [UInt8](repeating: 0, count: 8) }, width: 4, height: 4, bytesPerRow: 16, space: LoomRasterSpace.sRGB))
+-        let gradient = LoomEffects.gradientLayer(scale: 1), shape = LoomEffects.shapeLayer(scale: 1), bare = SimpleLayer()
++        let gradient = LoomGradientLayer(), shape = LoomEffects.shapeLayer(scale: 1), bare = SimpleLayer()
+         gradient.colors = [red, red]
+         shape.fillColor = blue
+         shape.path = try XCTUnwrap(LoomShapePath(data: "M0 0 L20 0 L20 20 L0 20 Z"))
+@@ -521,16 +521,6 @@ final class PortableHostedLayerTests: HeldMotionTestCase {
+         XCTAssertTrue(mask.picture === frames[1])
+     }
+ 
+-    func testAVeryTallGradientIsDrawnAtALowerResolution() throws {
+-        let gradient = LoomEffects.gradientLayer(scale: 2)
+-        gradient.frame = CGRect(x: 0, y: 0, width: 100, height: 5000)
+-        gradient.colors = [red, blue]
+-        let shown = try XCTUnwrap(gradient.paintedPicture)
+-        XCTAssertEqual(shown.frame, CGRect(x: 0, y: 0, width: 100, height: 5000))
+-        XCTAssertLessThanOrEqual(shown.image.height, 8192)
+-        XCTAssertGreaterThan(shown.image.height, 8000)
+-    }
+-
+     func testARepeatingFilmAsksForNoFramesWhileItsLayerIsOutOfTheWindow() throws {
+         let layer = box(), frames = [try solid([255, 0, 0, 255]), try solid([0, 255, 0, 255])]
+         LoomHostedKeyframes.sequence(["duration": 2, "repeat": true], frames: frames, on: layer, key: "film")
+@@ -543,30 +533,25 @@ final class PortableHostedLayerTests: HeldMotionTestCase {
+     }
+ 
+     func testARasterisedLayerIsDrawnAgainOnlyWhenItChanges() throws {
+-        let gradient = LoomEffects.gradientLayer(scale: 1), shape = LoomEffects.shapeLayer(scale: 1)
+-        gradient.frame = CGRect(x: 0, y: 0, width: 16, height: 16)
+-        gradient.colors = [red, blue]
++        let shape = LoomEffects.shapeLayer(scale: 1)
+         shape.path = try XCTUnwrap(LoomShapePath(data: "M0 0 L16 0 L0 16 Z"))
+-        for layer in [gradient, shape] {
+-            let first = try XCTUnwrap(layer.paintedPicture?.image)
+-            XCTAssertTrue(layer.paintedPicture?.image === first)
+-            layer.frame = layer.frame.offsetBy(dx: 1, dy: 0)
+-            XCTAssertTrue(layer.paintedPicture?.image === first)
+-            layer.contentsScale = 2
+-            XCTAssertFalse(layer.paintedPicture?.image === first)
+-        }
+         let masked = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
+         masked.backgroundColor = red
+         masked.mask = shape
+         let area = CGRect(x: 0, y: 0, width: 100, height: 100)
+         let first = try XCTUnwrap(masked.flattened(scale: 1, visible: area)?.image)
+         XCTAssertTrue(masked.flattened(scale: 1, visible: area)?.image === first)
++        let scaled = try XCTUnwrap(masked.flattened(scale: 2, visible: area)?.image)
++        XCTAssertEqual(scaled.width, 2 * first.width)
++        XCTAssertTrue(masked.flattened(scale: 2, visible: area)?.image === scaled)
+         shape.path = try XCTUnwrap(LoomShapePath(data: "M0 0 L8 0 L0 8 Z"))
+-        XCTAssertFalse(masked.flattened(scale: 1, visible: area)?.image === first)
++        let changed = try XCTUnwrap(masked.flattened(scale: 2, visible: area)?.image)
++        XCTAssertFalse(changed === scaled)
++        XCTAssertEqual(changed.width, scaled.width / 2)
+     }
+ 
+     func testOnlyTheMaskedCornersOfAFlattenedLayerAreRound() throws {
+-        let layer = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 40, height: 40)), gradient = LoomEffects.gradientLayer(scale: 1)
++        let layer = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 40, height: 40)), gradient = LoomGradientLayer()
+         layer.backgroundColor = red
+         gradient.frame = layer.frame
+         gradient.colors = [red, red]
+@@ -582,35 +567,8 @@ final class PortableHostedLayerTests: HeldMotionTestCase {
+         XCTAssertEqual([ring.bytes(0, 0).w, ring.bytes(last, 0).w, ring.bytes(0, last).w, ring.bytes(last, last).w, ring.bytes(last / 6, last / 6).w, ring.bytes(last / 2, last / 2).w], [0, 255, 255, 0, 255, 0])
+     }
+ 
+-    func testAGradientRunsBetweenItsPoints() throws {
+-        let gradient = LoomEffects.gradientLayer(scale: 1)
+-        gradient.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+-        gradient.colors = [red, blue]
+-        gradient.startPoint = CGPoint(x: 0, y: 0.5)
+-        gradient.endPoint = CGPoint(x: 1, y: 0.5)
+-        XCTAssertEqual(try pixel(gradient, 0, 10)[0], 254, accuracy: 2)
+-        XCTAssertEqual(try pixel(gradient, 99, 90)[2], 254, accuracy: 2)
+-        XCTAssertEqual(try pixel(gradient, 50, 50)[0], 127, accuracy: 3)
+-        gradient.locations = [0.5, 1]
+-        XCTAssertEqual(try pixel(gradient, 40, 50), [255, 0, 0, 255])
+-        gradient.locations = nil
+-        gradient.type = .radial
+-        gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
+-        gradient.endPoint = CGPoint(x: 1, y: 1)
+-        XCTAssertEqual(try pixel(gradient, 50, 50)[0], 252, accuracy: 4)
+-        XCTAssertEqual(try pixel(gradient, 99, 50)[2], 252, accuracy: 4)
+-        XCTAssertEqual(try pixel(gradient, 50, 0)[2], 252, accuracy: 4)
+-        gradient.type = .conic
+-        gradient.endPoint = CGPoint(x: 1, y: 0.5)
+-        XCTAssertEqual(try pixel(gradient, 90, 51)[0], 250, accuracy: 5)
+-        XCTAssertEqual(try pixel(gradient, 9, 50)[0], 127, accuracy: 6)
+-        XCTAssertEqual(try pixel(gradient, 90, 48)[2], 250, accuracy: 5)
+-        gradient.cornerRadius = 50
+-        XCTAssertEqual(try pixel(gradient, 2, 2)[3], 0)
+-    }
+-
+     func testGradientKeyframesLeaveTheirEndAndPlayTheRest() throws {
+-        let gradient = LoomEffects.gradientLayer(scale: 1)
++        let gradient = LoomGradientLayer()
+         gradient.frame = CGRect(x: 0, y: 0, width: 100, height: 10)
+         gradient.colors = [red, blue]
+         _ = try placed(gradient)
+@@ -618,44 +576,28 @@ final class PortableHostedLayerTests: HeldMotionTestCase {
+         XCTAssertEqual(gradient.endPoint, CGPoint(x: 1, y: 1))
+         XCTAssertEqual(gradient.locations?.map(\.doubleValue), [0.5, 1])
+         pass(0.5)
+-        XCTAssertEqual(gradient.look.end, CGPoint(x: 0.5, y: 1))
+-        XCTAssertEqual(gradient.look.locations, [0.25, 0.75])
++        XCTAssertEqual(gradient.shownEndPoint, CGPoint(x: 0.5, y: 1))
++        XCTAssertEqual(gradient.shownLocations, [0.25, 0.75])
+     }
+ 
+-    func testShapesFillByTheirRuleAndStrokeTheirTrimmedPath() throws {
+-        let shape = LoomEffects.shapeLayer(scale: 1)
+-        shape.frame = CGRect(x: 0, y: 0, width: 60, height: 60)
+-        shape.fillColor = red
+-        shape.path = try XCTUnwrap(LoomShapePath(data: """
+-            M60 30 C60 46.568542494923804 46.568542494923804 60 30 60 C13.431457505076192 60 0 46.568542494923804 0 30 C0 13.431457505076192 13.431457505076192 0 30 0 S60 13.431457505076192 60 30 Z
+-            M45 30 C45 38.2842712474619 38.2842712474619 45 30 45 S15 38.2842712474619 15 30 S21.715728752538098 15 30 15 S45 21.715728752538098 45 30 Z
+-            """))
+-        XCTAssertEqual(try pixel(shape, 30, 30), [255, 0, 0, 255])
+-        XCTAssertEqual(try pixel(shape, 2, 2)[3], 0)
+-        XCTAssertEqual(shape.fillRule, .winding)
+-        shape.fillRule = .evenOdd
+-        XCTAssertEqual(try pixel(shape, 30, 30)[3], 0)
+-        XCTAssertEqual(try pixel(shape, 30, 7), [255, 0, 0, 255])
+-        shape.fillColor = nil
+-        shape.strokeColor = blue
+-        shape.lineWidth = 6
+-        shape.path = try XCTUnwrap(LoomShapePath(data: "M10 10 L50 10 L50 50 L10 50 Z"))
+-        XCTAssertEqual(try pixel(shape, 30, 10), [0, 0, 255, 255])
+-        XCTAssertEqual(try pixel(shape, 7, 7), [0, 0, 255, 255])
+-        XCTAssertEqual(try pixel(shape, 30, 30)[3], 0)
+-        shape.lineJoin = .round
+-        XCTAssertEqual(try pixel(shape, 7, 7)[3], 0)
+-        shape.strokeEnd = 0.25
+-        XCTAssertEqual(try pixel(shape, 30, 10)[3], 255)
+-        XCTAssertEqual(try pixel(shape, 50, 30)[3], 0)
+-        shape.strokeStart = 0.25
+-        shape.strokeEnd = 0.5
+-        XCTAssertEqual(try pixel(shape, 30, 10)[3], 0)
+-        XCTAssertEqual(try pixel(shape, 50, 30)[3], 255)
+-        shape.strokeStart = 0.5
+-        XCTAssertNil(shape.flattened(scale: 1, visible: .zero))
+-        XCTAssertNotNil(LoomShapePath(data: "M0 0 L10 0 Q10 10 0 10 Z"))
+-        XCTAssertNil(LoomShapePath(data: "nothing"))
++    func testOnlyAPlainMaskClipsAViewByItsFilledFrame() throws {
++        let layer = box(), shape = LoomEffects.shapeLayer(scale: 1), gradient = LoomGradientLayer()
++        for mask in [box(), shape, gradient] {
++            mask.backgroundColor = .black
++            mask.frame = layer.bounds
++            layer.mask = mask
++            XCTAssertNotNil(layer.maskClip)
++        }
++        shape.path = try XCTUnwrap(LoomShapePath(data: "M0 0 L10 0 Q10 10 0 10 Z"))
++        gradient.colors = [.black, .clear]
++        for mask in [shape, gradient] {
++            layer.mask = mask
++            XCTAssertNil(layer.maskClip)
++        }
++        shape.path = LoomShapePath(data: "nothing")
++        XCTAssertNil(shape.path)
++        layer.mask = shape
++        XCTAssertNotNil(layer.maskClip)
+     }
+ 
+     func testAMaskAndABorderShapeALayer() throws {
+diff --git a/Tests/LoomUIPortableTests/PortableLayerAnimationsTests.swift b/Tests/LoomUIPortableTests/PortableLayerAnimationsTests.swift
+index 6b2ae7c89..6231e58df 100644
+--- a/Tests/LoomUIPortableTests/PortableLayerAnimationsTests.swift
++++ b/Tests/LoomUIPortableTests/PortableLayerAnimationsTests.swift
+@@ -384,8 +384,8 @@ final class PortableLayerAnimationsTests: XCTestCase {
+             (layer.backgroundColor, gradient.colors, gradient.locations) = (red(start, 1), [red(start, 1), red(1, 1)], [NSNumber(value: Double(start)), 1])
+             wait(0.5)
+             XCTAssertEqual(layer.shownBackground, red(start + 0.5, 1))
+-            XCTAssertEqual(gradient.look.colors, [red(start + 0.5, 1), red(1, 1)])
+-            XCTAssertEqual(gradient.look.locations, [Double(start) + 0.25, 1])
++            XCTAssertEqual(gradient.shownColors, [red(start + 0.5, 1), red(1, 1)])
++            XCTAssertEqual(gradient.shownLocations, [Double(start) + 0.25, 1])
+         }
+     }
+ 
+@@ -403,13 +403,12 @@ final class PortableLayerAnimationsTests: XCTestCase {
+         for (path, to) in [("colors", [white, white]), ("locations", [0.5, 1.0]), ("startPoint", CGPoint(x: 1, y: 1)), ("endPoint", CGPoint(x: 1, y: 1))] as [(String, Any)] { gradient.apply(linear, keyPath: path, to: to) }
+         for (path, to) in [("borderWidth", CGFloat(4)), ("borderColor", white), ("backgroundColor", white), ("cornerRadius", CGFloat(8)), ("bounds.size", CGSize(width: 80, height: 40))] as [(String, Any)] { layer.apply(linear, keyPath: path, to: to) }
+         wait(0.5)
+-        let look = try XCTUnwrap(shape.look), ramp = gradient.look
+-        XCTAssertEqual(look.path, square.mapped { CGPoint(x: $0.x * 2, y: $0.y * 2) })
+-        XCTAssertEqual([look.fill, look.stroke], [gray, gray])
+-        XCTAssertEqual([look.lineWidth, look.miterLimit, look.strokeStart, look.strokeEnd], [3, 15, 0.25, 0.75])
+-        XCTAssertEqual([ramp.colors, [layer.shownBackground, layer.shownBorderColor].compactMap { $0 }], [[gray, white], [gray, gray]])
+-        XCTAssertEqual(ramp.locations, [0.25, 1])
+-        XCTAssertEqual([ramp.start, ramp.end], [CGPoint(x: 0.5, y: 0.5), CGPoint(x: 1, y: 0.5)])
++        XCTAssertEqual(shape.shownPath, square.mapped { CGPoint(x: $0.x * 2, y: $0.y * 2) })
++        XCTAssertEqual([shape.shownFill, shape.shownStroke], [gray, gray])
++        XCTAssertEqual([shape.shownLineWidth, shape.shownMiterLimit, shape.shownStrokeStart, shape.shownStrokeEnd], [3, 15, 0.25, 0.75])
++        XCTAssertEqual([gradient.shownColors, [layer.shownBackground, layer.shownBorderColor].compactMap { $0 }], [[gray, white], [gray, gray]])
++        XCTAssertEqual(gradient.shownLocations, [0.25, 1])
++        XCTAssertEqual([gradient.shownStartPoint, gradient.shownEndPoint], [CGPoint(x: 0.5, y: 0.5), CGPoint(x: 1, y: 0.5)])
+         XCTAssertEqual([layer.shownBorderWidth, layer.shownCornerRadius, layer.shownFrame.width], [3, 4, 60])
+         layer.apply(linear, keyPath: "zPosition", to: CGFloat(3), completion: end("unseen"))
+         wait(1)
+@@ -563,7 +562,7 @@ final class PortableLayerAnimationsTests: XCTestCase {
+         card.mask = nil
+         line.apply(.named("linear", 1), keyPath: "bounds.origin.x", from: 60, to: 60)
+         wait(0.5)
+-        XCTAssertEqual(line.drawnContent?.frame.minX ?? 0, 30, accuracy: 1)
++        XCTAssertEqual(try alpha(line, [(29, 100), (30, 100), (59, 100), (60, 100)]), [0, 255, 255, 0])
+     }
+ 
+     func testAFlattenedLayerIsDrawnAgainWhenTheLayerAroundItIsScrolled() throws {
+diff --git a/Tests/LoomUIPortableTests/PortableLayerRasterTests.swift b/Tests/LoomUIPortableTests/PortableLayerRasterTests.swift
+index 0659bb5db..ee2f69f9d 100644
+--- a/Tests/LoomUIPortableTests/PortableLayerRasterTests.swift
++++ b/Tests/LoomUIPortableTests/PortableLayerRasterTests.swift
+@@ -71,11 +71,7 @@ final class PortableLayerRasterTests: XCTestCase {
+             let layer = LoomGradientLayer(frame: CGRect(x: 0, y: 0, width: 36, height: 24))
+             layer.colors = ["text", "accent", "background"].map { theme.color(nil, default: $0) }
+             layer.cornerRadius = 5
+-            for scale in [1, 1.5, 2] as [CGFloat] {
+-                layer.contentsScale = scale
+-                let standalone = try XCTUnwrap(layer.drawnContent.flatMap { LoomBitmap.packedRows($0.image) })
+-                XCTAssertEqual(standalone, try pixels(layer, layer.frame, scale: scale))
+-            }
++            try assertEachPixelAgrees(layer, "theme gradient")
+         }
+         let ends: [(CGPoint, CGPoint)] = [(CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1)), (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)), (CGPoint(x: 0.1, y: 0), CGPoint(x: 1, y: 0.7)), (CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.5, y: 0.5))]
+         for type in [LoomGradientLayer.Kind.axial, .radial, .conic] {
+diff --git a/Tests/LoomUIPortableTests/PortableViewPictureTests.swift b/Tests/LoomUIPortableTests/PortableViewPictureTests.swift
+index ca231d24f..d87e0e6f0 100644
+--- a/Tests/LoomUIPortableTests/PortableViewPictureTests.swift
++++ b/Tests/LoomUIPortableTests/PortableViewPictureTests.swift
+@@ -525,13 +525,15 @@ final class PortableViewPictureTests: HeldMotionTestCase {
+             page.addSubview(LoomLayerView(layer))
+             return try self.shown(page, x, y)
+         }
+-        let gradient = LoomEffects.gradientLayer(scale: 1)
+-        (gradient.colors, gradient.locations) = ([LoomColor(red: 1, green: 0, blue: 0, alpha: 1), .black], [0.5, 0.5])
+-        XCTAssertEqual([try shown(gradient, 10, 5), try shown(gradient, 10, 15), try shown(gradient, 30, 5)], [red, black, white])
++        let cut = filled(place), gradient = LoomGradientLayer(frame: place)
++        (gradient.colors, gradient.locations) = ([.black, .clear], [0.5, 0.5])
++        cut.mask = gradient
++        XCTAssertEqual([try shown(cut, 10, 5), try shown(cut, 10, 15), try shown(cut, 30, 5)], [green, white, white])
+         let shape = LoomEffects.shapeLayer(scale: 1)
+         shape.path = try XCTUnwrap(LoomShapePath(data: "M0 0 L10 0 L10 20 L0 20 Z"))
+-        XCTAssertEqual([try shown(shape, 5, 10), try shown(shape, 15, 10)], [black, white])
+-        let cut = filled(place), stencil = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 10, height: 20))
++        cut.mask = shape
++        XCTAssertEqual([try shown(cut, 5, 10), try shown(cut, 15, 10)], [green, white])
++        let stencil = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 10, height: 20))
+         stencil.backgroundColor = .black
+         cut.mask = stencil
+         XCTAssertEqual([try shown(cut, 5, 10), try shown(cut, 15, 10)], [green, white])
+diff --git a/rust/bridge/src/picture_layer.rs b/rust/bridge/src/picture_layer.rs
+index b93b20fef..e6e0c361e 100644
+--- a/rust/bridge/src/picture_layer.rs
++++ b/rust/bridge/src/picture_layer.rs
+@@ -154,15 +154,7 @@ pub(crate) fn read_image<'a>(r: &mut Reader<'a>) -> Option<loom_pixels::Image<'a
+     loom_pixels::Image::new(pixels, width, height, stride)
+ }
+ 
+-pub(crate) struct DecodedGradient {
+-    pub spread: Spread,
+-    pub start: [f64; 2],
+-    pub end: [f64; 2],
+-    pub colors: Vec<[f32; 4]>,
+-    pub places: Vec<f64>,
+-}
+-
+-pub(crate) fn decode_gradient(r: &mut Reader<'_>) -> Option<DecodedGradient> {
++fn paint_gradient(r: &mut Reader<'_>, layer: &mut PictureLayer, clip: CornerClip, transform: Affine) -> Option<()> {
+     let spread = match r.u8()? {
+         0 => Spread::Axial,
+         1 => Spread::Radial,
+@@ -187,34 +179,19 @@ pub(crate) fn decode_gradient(r: &mut Reader<'_>) -> Option<DecodedGradient> {
+     for _ in 0..n_places {
+         places.push(r.f64()?);
+     }
+-    Some(DecodedGradient { spread, start, end, colors, places })
+-}
+-
+-impl DecodedGradient {
+-    pub(crate) fn draw(&self, layer: &mut PictureLayer, clip: CornerClip, transform: Affine) -> Option<()> {
+-        let gradient = Gradient {
+-            spread: self.spread,
+-            size: [clip.frame.width, clip.frame.height],
+-            start: self.start,
+-            end: self.end,
+-            colors: &self.colors,
+-            places: Some(&self.places),
+-        };
+-        layer.draw_gradient(&gradient, clip, transform).ok()
+-    }
+-}
+-
+-pub(crate) struct DecodedPath {
+-    pub fill: [f32; 4],
+-    pub stroke: [f32; 4],
+-    pub pen: Pen,
+-    pub start: f64,
+-    pub end: f64,
+-    pub even_odd: bool,
+-    pub elements: Vec<Element>,
++    let gradient = Gradient {
++        spread,
++        size: [clip.frame.width, clip.frame.height],
++        start,
++        end,
++        colors: &colors,
++        places: Some(&places),
++    };
++    let _ = layer.draw_gradient(&gradient, clip, transform);
++    Some(())
+ }
+ 
+-pub(crate) fn decode_path_draw(r: &mut Reader<'_>) -> Option<DecodedPath> {
++fn paint_path(r: &mut Reader<'_>, layer: &mut PictureLayer, transform: Affine) -> Option<()> {
+     let fill = read_color(r)?;
+     let stroke = read_color(r)?;
+     let width = r.f64()?;
+@@ -238,32 +215,9 @@ pub(crate) fn decode_path_draw(r: &mut Reader<'_>) -> Option<DecodedPath> {
+     if !path_ok(&elements) {
+         return None;
+     }
+-    Some(DecodedPath {
+-        fill,
+-        stroke,
+-        pen: Pen { width, miter_limit, cap, join },
+-        start,
+-        end,
+-        even_odd,
+-        elements,
+-    })
+-}
+-
+-impl DecodedPath {
+-    pub(crate) fn draw(&self, layer: &mut PictureLayer, transform: Affine) -> Option<()> {
+-        layer
+-            .draw_path(
+-                &self.elements,
+-                transform,
+-                self.fill,
+-                self.even_odd,
+-                self.stroke,
+-                &self.pen,
+-                self.start..self.end,
+-                &[],
+-            )
+-            .ok()
+-    }
++    let pen = Pen { width, miter_limit, cap, join };
++    let _ = layer.draw_path(&elements, transform, fill, even_odd, stroke, &pen, start..end, &[]);
++    Some(())
+ }
+ 
+ fn paint_pixels(
+@@ -305,23 +259,6 @@ pub(crate) fn draw_packet(r: &mut Reader<'_>) -> Option<()> {
+                     .fill_round(outer, loom_render::picture_layer::host::inside(outer, width), transform, color)
+                     .ok()?;
+             }
+-            1 => {
+-                let transform = r.affine()?;
+-                let clip = read_corners(r)?;
+-                let gradient = decode_gradient(r)?;
+-                if r.remaining() != 0 {
+-                    return None;
+-                }
+-                gradient.draw(layer, clip, transform)?;
+-            }
+-            2 => {
+-                let transform = r.affine()?;
+-                let path = decode_path_draw(r)?;
+-                if r.remaining() != 0 {
+-                    return None;
+-                }
+-                path.draw(layer, transform)?;
+-            }
+             3 => {
+                 let image = read_image(r)?;
+                 let frame = r.frame()?;
+@@ -430,19 +367,13 @@ mod tests {
+         let colors = [[0., 0., 1., 1.], [0., 1., 0.2, 0.5], [1., 0.2, 0., 1.]];
+         let places = [0., 0.4, 1.];
+         for (kind, spread) in [(0u8, Spread::Axial), (1, Spread::Radial), (2, Spread::Conic)] {
+-            let canvas = open(Rect { x: 0., y: 0., width: 10., height: 8. }, None).unwrap();
+             let mut w = Writer::new();
+-            w.u64(canvas.answer.id);
+-            w.u8(1);
+-            w.affine(Affine::IDENTITY);
+-            write_corners(&mut w, f, 2., 15);
+             w.u8(kind);
+             for v in [0.1, 0.2, 0.9, 0.8] { w.f64(v); }
+             w.u32(colors.len() as u32);
+             for c in colors { write_bgra(&mut w, c); }
+             w.u32(places.len() as u32);
+             for p in places { w.f64(p); }
+-            assert!(run_draw(w.into_bytes()).is_some());
+ 
+             let mut expected = PictureLayer::covering(f).unwrap();
+             let clip = CornerClip { frame: f, radius: 2., corners: [true; 4], smooth: false };
+@@ -456,22 +387,20 @@ mod tests {
+             };
+             expected.draw_gradient(&grad, clip, Affine::IDENTITY).unwrap();
+ 
+-            let mut actual = vec![0u8; 10 * 8 * 4];
+-            assert!(read(canvas.answer.id, |b| crate::read(b, &mut actual)));
+-            assert_eq!(actual, expected.bgra());
+-            assert!(actual.iter().any(|&v| v > 0));
+-            assert!(free(canvas.answer.id));
++            let packet = w.into_bytes();
++            let mut r = Reader::new(&packet);
++            let mut actual = PictureLayer::covering(f).unwrap();
++            paint_gradient(&mut r, &mut actual, clip, Affine::IDENTITY).unwrap();
++            assert_eq!(r.remaining(), 0);
++            assert_eq!(actual.bgra(), expected.bgra());
++            assert!(actual.bgra().iter().any(|&v| v > 0));
+         }
+     }
+ 
+     #[test]
+     fn packet_path_matches_picture_layer_draw_path() {
+         let f = Frame { x: 0., y: 0., width: 16., height: 16. };
+-        let canvas = open(Rect { x: 0., y: 0., width: 16., height: 16. }, None).unwrap();
+         let mut w = Writer::new();
+-        w.u64(canvas.answer.id);
+-        w.u8(2);
+-        w.affine(Affine::IDENTITY);
+         write_bgra(&mut w, [0.1, 0.8, 0.2, 0.7]);
+         write_bgra(&mut w, [0.9, 0.2, 0.1, 1.]);
+         for v in [2.5, 8., 0.1, 0.9] { w.f64(v); }
+@@ -484,7 +413,6 @@ mod tests {
+         w.u8(2); for v in [14., 8., 10., 14., 6., 14.] { w.f64(v); }
+         w.u8(1); w.f64(2.); w.f64(12.);
+         w.u8(3);
+-        assert!(run_draw(w.into_bytes()).is_some());
+ 
+         let elems = [
+             Element::Move([2., 2.]),
+@@ -508,11 +436,13 @@ mod tests {
+             )
+             .unwrap();
+ 
+-        let mut actual = vec![0u8; 16 * 16 * 4];
+-        assert!(read(canvas.answer.id, |b| crate::read(b, &mut actual)));
+-        assert_eq!(actual, expected.bgra());
+-        assert!(actual.iter().any(|&v| v > 0));
+-        assert!(free(canvas.answer.id));
++        let packet = w.into_bytes();
++        let mut r = Reader::new(&packet);
++        let mut actual = PictureLayer::covering(f).unwrap();
++        paint_path(&mut r, &mut actual, Affine::IDENTITY).unwrap();
++        assert_eq!(r.remaining(), 0);
++        assert_eq!(actual.bgra(), expected.bgra());
++        assert!(actual.bgra().iter().any(|&v| v > 0));
+     }
+ 
+     #[test]
+diff --git a/rust/bridge/src/picture_layer/host.rs b/rust/bridge/src/picture_layer/host.rs
+index 692b161dc..89a4432ed 100644
+--- a/rust/bridge/src/picture_layer/host.rs
++++ b/rust/bridge/src/picture_layer/host.rs
+@@ -1,5 +1,5 @@
+ use super::{
+-    Pixel, Rect, Transform, decode_gradient, decode_path_draw, read_color, read_image, with_layer,
++    Pixel, Rect, Transform, paint_gradient, paint_path, read_color, read_image, with_layer,
+ };
+ use crate::{DONE, LoomBridgeAnswer, REFUSED_ANSWER, bytes, find, keep};
+ use loom_render::{
+@@ -226,14 +226,8 @@ fn execute(
+                 }
+                 let layer = stack.last_mut()?;
+                 match *content {
+-                    Content::Gradient(clip) => {
+-                        let gradient = decode_gradient(r)?;
+-                        let _ = gradient.draw(layer, clip, *t);
+-                    }
+-                    Content::Path => {
+-                        let path = decode_path_draw(r)?;
+-                        let _ = path.draw(layer, *t);
+-                    }
++                    Content::Gradient(clip) => paint_gradient(r, layer, clip, *t)?,
++                    Content::Path => paint_path(r, layer, *t)?,
+                     Content::Page(frame, _) | Content::Previous(frame) => {
+                         let image = read_image(r)?;
+                         if frame.width > 0. && frame.height > 0. {
+diff --git a/rust/render/tests/picture_layer.rs b/rust/render/tests/picture_layer.rs
+index 9e0bb5e93..f96ac145a 100644
+--- a/rust/render/tests/picture_layer.rs
++++ b/rust/render/tests/picture_layer.rs
+@@ -2,8 +2,9 @@ use loom_render::{
+     Frame,
+     geometry::Affine,
+     picture::PictureBitmap,
+-    picture_layer::{CornerClip, PictureLayer},
++    picture_layer::{Cap, CornerClip, Element, Gradient, Join, Pen, PictureLayer, Spread, host},
+ };
++use loom_runtime::display::Theme;
+ 
+ fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
+     Frame {
+@@ -172,3 +173,296 @@ fn border_holes_and_crossfades_share_the_absolute_layer_origin() {
+     layer.cross(&old, 0.).unwrap();
+     assert_eq!(layer.bgra(), old.bgra());
+ }
++
++const RED: [f32; 4] = [0., 0., 1., 1.];
++const BLUE: [f32; 4] = [1., 0., 0., 1.];
++const BLACK: [f32; 4] = [0., 0., 0., 1.];
++const WHITE: [f32; 4] = [1.; 4];
++
++fn clip(size: [f64; 2], radius: f64) -> CornerClip {
++    CornerClip {
++        frame: frame(0., 0., size[0], size[1]),
++        radius,
++        corners: [true; 4],
++        smooth: false,
++    }
++}
++
++fn pixel(layer: &PictureLayer, x: usize, y: usize) -> [u8; 4] {
++    let width = layer.image().unwrap().size()[0];
++    layer.bgra().as_chunks::<4>().0[y * width + x]
++}
++
++#[test]
++fn gradients_in_every_direction_match_individual_pixels() {
++    let check = |gradient: Gradient<'_>, radius, x, y, area| {
++        let corners = clip(gradient.size, radius);
++        for scale in [1., 1.5, 2.] {
++            let device = Affine { a: scale, d: scale, ..Affine::IDENTITY };
++            let draw = |tilt| {
++                let mut layer = PictureLayer::covering(device.bounds(area)).unwrap();
++                let transform = Affine { tx: x, ty: y, b: tilt, c: tilt, ..Affine::IDENTITY };
++                layer.draw_gradient(&gradient, corners, transform.then(device)).unwrap();
++                layer.into_bgra()
++            };
++            let fast = draw(0.);
++            let scalar = draw(1e-300);
++            assert!(fast.iter().any(|&v| v != 0));
++            let mismatch = fast.iter().zip(&scalar).position(|(a, b)| a != b);
++            assert_eq!(mismatch, None, "{gradient:?} at {scale}");
++        }
++    };
++    for dark in [false, true] {
++        let theme = Theme::standard(dark);
++        let colors = ["text", "accent", "background"].map(|name| {
++            let [r, g, b, a] = theme.token(name);
++            [b, g, r, a].map(|v| v as f32)
++        });
++        let ramp = Gradient {
++            spread: Spread::Axial,
++            size: [36., 24.],
++            start: [0.5, 0.],
++            end: [0.5, 1.],
++            colors: &colors,
++            places: None,
++        };
++        check(ramp, 5., 0., 0., frame(0., 0., 36., 24.));
++    }
++    for spread in [Spread::Axial, Spread::Radial, Spread::Conic] {
++        for (start, end) in [
++            ([0.5, 0.], [0.5, 1.]),
++            ([0., 0.5], [1., 0.5]),
++            ([0.1, 0.], [1., 0.7]),
++            ([0.5, 0.5], [0.5, 0.5]),
++        ] {
++            let ramp = Gradient {
++                spread,
++                size: [64., 50.3],
++                start,
++                end,
++                colors: &[RED, [0.3, 1., 0., 0.4], [1., 0.2, 0., 1.]],
++                places: None,
++            };
++            for radius in [0., 11.] {
++                check(ramp, radius, 0.4, 1., frame(-3., -3., 80., 70.));
++            }
++        }
++    }
++}
++
++#[test]
++fn gradients_follow_their_points_stops_and_selected_corners() {
++    let mut ramp = Gradient {
++        spread: Spread::Axial,
++        size: [100.; 2],
++        start: [0., 0.5],
++        end: [1., 0.5],
++        colors: &[RED, BLUE],
++        places: None,
++    };
++    let draw = |ramp: &Gradient<'_>, corners: CornerClip| {
++        let mut layer = PictureLayer::covering(corners.frame).unwrap();
++        layer.draw_gradient(ramp, corners, Affine::IDENTITY).unwrap();
++        layer
++    };
++    let square = clip(ramp.size, 0.);
++    let axial = draw(&ramp, square);
++    assert!(pixel(&axial, 0, 10)[2].abs_diff(254) <= 2);
++    assert!(pixel(&axial, 99, 90)[0].abs_diff(254) <= 2);
++    assert!(pixel(&axial, 50, 50)[2].abs_diff(127) <= 3);
++    ramp.places = Some(&[0.5, 1.]);
++    assert_eq!(pixel(&draw(&ramp, square), 40, 50), [0, 0, 255, 255]);
++    ramp.places = None;
++    ramp.spread = Spread::Radial;
++    ramp.start = [0.5; 2];
++    ramp.end = [1.; 2];
++    let radial = draw(&ramp, square);
++    assert!(pixel(&radial, 50, 50)[2].abs_diff(252) <= 4);
++    assert!(pixel(&radial, 99, 50)[0].abs_diff(252) <= 4);
++    assert!(pixel(&radial, 50, 0)[0].abs_diff(252) <= 4);
++    ramp.spread = Spread::Conic;
++    ramp.end = [1., 0.5];
++    let conic = draw(&ramp, square);
++    assert!(pixel(&conic, 90, 51)[2].abs_diff(250) <= 5);
++    assert!(pixel(&conic, 9, 50)[2].abs_diff(127) <= 6);
++    assert!(pixel(&conic, 90, 48)[0].abs_diff(250) <= 5);
++    assert_eq!(pixel(&draw(&ramp, clip(ramp.size, 50.)), 2, 2)[3], 0);
++    ramp.size = [21.; 2];
++    ramp.colors = &[RED, [0., 1., 0., 1.]];
++    let wheel = draw(&ramp, clip(ramp.size, 0.));
++    for (x, y, green) in [(20, 11, 0.), (10, 20, 0.25), (0, 10, 0.5), (10, 0, 0.75), (20, 9, 1.)] {
++        assert!((f64::from(pixel(&wheel, x, y)[1]) - green * 255.).abs() <= 6., "{x} {y}");
++    }
++    let corners = CornerClip { corners: [true, false, false, true], ..clip([40.; 2], 16.) };
++    let ramp = Gradient { size: [40.; 2], spread: Spread::Axial, colors: &[RED, RED], ..ramp };
++    let layer = draw(&ramp, corners);
++    let alpha = [(1, 1), (38, 1), (1, 38), (38, 38), (20, 20)].map(|(x, y)| pixel(&layer, x, y)[3]);
++    assert_eq!(alpha, [0, 255, 255, 0, 255]);
++}
++
++#[test]
++fn a_tall_gradient_preserves_its_frame_at_a_reduced_scale() {
++    let size = [100., 5000.];
++    let scale = host::scale(2., size[0], size[1]).unwrap();
++    let device = Affine { a: scale, d: scale, ..Affine::IDENTITY };
++    let corners = clip(size, 0.);
++    let mut layer = PictureLayer::covering(device.bounds(corners.frame)).unwrap();
++    let ramp = Gradient {
++        size,
++        spread: Spread::Axial,
++        start: [0.5, 0.],
++        end: [0.5, 1.],
++        colors: &[RED, BLUE],
++        places: None,
++    };
++    layer.draw_gradient(&ramp, corners, device).unwrap();
++    let [width, height] = layer.image().unwrap().size();
++    assert!((8001..=8192).contains(&height));
++    assert!((height as f64 / scale - size[1]).abs() < 1e-9);
++    assert_eq!(width, (size[0] * scale).ceil() as usize);
++    assert_eq!(pixel(&layer, 50, 0), [0, 0, 255, 255]);
++    assert_eq!(pixel(&layer, 50, height - 1), [255, 0, 0, 255]);
++    for side in [0., 1e6, 1e9, f64::NAN, f64::INFINITY] {
++        assert_eq!(host::scale(2., side, side), None);
++        assert!(PictureLayer::covering(frame(0., 0., side, side)).is_err());
++    }
++}
++
++const PEN: Pen = Pen {
++    width: 6.,
++    miter_limit: 10.,
++    cap: Cap::Butt,
++    join: Join::Miter,
++};
++
++fn circle(center: f64, radius: f64) -> [Element; 6] {
++    let c = center;
++    let (a, b) = (c - radius, c + radius);
++    let tangent = radius * 0.5522847498307936;
++    let (lo, hi) = (c - tangent, c + tangent);
++    [
++        Element::Move([b, c]),
++        Element::Curve([b, hi], [hi, b], [c, b]),
++        Element::Curve([lo, b], [a, hi], [a, c]),
++        Element::Curve([a, lo], [lo, a], [c, a]),
++        Element::Curve([hi, a], [b, lo], [b, c]),
++        Element::Close,
++    ]
++}
++
++#[test]
++fn shapes_fill_by_rule_and_stroke_the_trimmed_path() {
++    let area = frame(0., 0., 60., 60.);
++    let rings = [circle(30., 30.), circle(30., 15.)].concat();
++    let fill = |even_odd| {
++        let mut layer = PictureLayer::covering(area).unwrap();
++        layer.draw_path(&rings, Affine::IDENTITY, RED, even_odd, [0.; 4], &PEN, 0. ..1., &[]).unwrap();
++        layer
++    };
++    let winding = fill(false);
++    assert_eq!(pixel(&winding, 30, 30), [0, 0, 255, 255]);
++    assert_eq!(pixel(&winding, 2, 2)[3], 0);
++    let even_odd = fill(true);
++    assert_eq!(pixel(&even_odd, 30, 30)[3], 0);
++    assert_eq!(pixel(&even_odd, 30, 7), [0, 0, 255, 255]);
++
++    let square = [
++        Element::Move([10., 10.]),
++        Element::Line([50., 10.]),
++        Element::Line([50., 50.]),
++        Element::Line([10., 50.]),
++        Element::Close,
++    ];
++    let stroke = |join, kept| {
++        let mut layer = PictureLayer::covering(area).unwrap();
++        let pen = Pen { join, ..PEN };
++        layer.draw_path(&square, Affine::IDENTITY, [0.; 4], true, BLUE, &pen, kept, &[]).unwrap();
++        layer
++    };
++    let miter = stroke(Join::Miter, 0. ..1.);
++    assert_eq!(pixel(&miter, 30, 10), [255, 0, 0, 255]);
++    assert_eq!(pixel(&miter, 7, 7), [255, 0, 0, 255]);
++    assert_eq!(pixel(&miter, 30, 30)[3], 0);
++    assert_eq!(pixel(&stroke(Join::Round, 0. ..1.), 7, 7)[3], 0);
++    let top = stroke(Join::Round, 0. ..0.25);
++    assert_eq!(pixel(&top, 30, 10)[3], 255);
++    assert_eq!(pixel(&top, 50, 30)[3], 0);
++    let right = stroke(Join::Round, 0.25..0.5);
++    assert_eq!(pixel(&right, 30, 10)[3], 0);
++    assert_eq!(pixel(&right, 50, 30)[3], 255);
++    assert!(stroke(Join::Round, 0.5..0.5).bgra().iter().all(|&v| v == 0));
++}
++
++#[test]
++fn a_gradient_and_a_shape_leave_the_rest_of_the_page_untouched() {
++    let page = clip([40., 20.], 0.);
++    let mut layer = PictureLayer::covering(page.frame).unwrap();
++    let identity = Affine::IDENTITY;
++    layer.fill_round(page, None, identity, WHITE).unwrap();
++    let ramp = Gradient {
++        spread: Spread::Axial,
++        size: [20.; 2],
++        start: [0.5, 0.],
++        end: [0.5, 1.],
++        colors: &[RED, BLACK],
++        places: Some(&[0.5, 0.5]),
++    };
++    layer.draw_gradient(&ramp, clip(ramp.size, 0.), identity).unwrap();
++    assert_eq!(pixel(&layer, 10, 5), [0, 0, 255, 255]);
++    assert_eq!(pixel(&layer, 10, 15), [0, 0, 0, 255]);
++    assert_eq!(pixel(&layer, 30, 5), [255; 4]);
++
++    let left = [
++        Element::Move([0., 0.]),
++        Element::Line([10., 0.]),
++        Element::Line([10., 20.]),
++        Element::Line([0., 20.]),
++        Element::Close,
++    ];
++    layer.fill_round(page, None, identity, WHITE).unwrap();
++    layer.draw_path(&left, identity, BLACK, false, [0.; 4], &PEN, 0. ..1., &[]).unwrap();
++    assert_eq!(pixel(&layer, 5, 10), [0, 0, 0, 255]);
++    assert_eq!(pixel(&layer, 15, 10), [255; 4]);
++}
++
++#[test]
++fn an_offset_moves_the_pictures_without_changing_their_pixels() {
++    let ramp = Gradient {
++        spread: Spread::Axial,
++        size: [50., 20.],
++        start: [0.5, 0.],
++        end: [0.5, 1.],
++        colors: &[RED, WHITE],
++        places: None,
++    };
++    let disk = circle(20., 20.);
++    let draw = |x: f64, scale: f64, path: &[Element]| {
++        let device = Affine {
++            a: scale,
++            d: scale,
++            tx: x * scale,
++            ty: 50. * scale,
++            ..Affine::IDENTITY
++        };
++        let corners = clip(ramp.size, 0.);
++        let mut gradient = PictureLayer::covering(device.bounds(corners.frame)).unwrap();
++        gradient.draw_gradient(&ramp, corners, device).unwrap();
++        let transform = Affine { tx: 10., ty: 30., ..Affine::IDENTITY }.then(device);
++        let mut shape = PictureLayer::covering(transform.bounds(frame(0., 0., 40., 40.))).unwrap();
++        shape.draw_path(path, transform, BLACK, false, [0.; 4], &PEN, 0. ..1., &[]).unwrap();
++        [gradient, shape]
++    };
++    let pictures = draw(100., 1., &disk);
++    assert_eq!(pictures[0].area().columns, 100..150);
++    assert_eq!(pictures[1].area().columns, 110..150);
++    let moved = draw(101., 1., &disk);
++    let scaled = draw(101., 2., &disk);
++    for i in [0, 1] {
++        assert!(pictures[i].bgra().iter().any(|&v| v > 0));
++        assert_eq!(pictures[i].bgra(), moved[i].bgra());
++        assert_eq!(4 * pictures[i].bgra().len(), scaled[i].bgra().len());
++    }
++    let empty = draw(100., 1., &[]);
++    assert_eq!(pictures[0].bgra(), empty[0].bgra());
++    assert!(empty[1].bgra().iter().all(|&v| v == 0));
++}
