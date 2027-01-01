@@ -1,0 +1,94 @@
+name: Test the Metal resource and the portable renderer
+on:
+  push:
+    branches: [codex/qa28-shader-cells-mac-jan01]
+permissions:
+  contents: read
+env:
+  REF: 37174cc66663315c2132d8e71c593c3e60d8dcf3
+  TREE: 04e6ac03525344a5510534dd86b76da4a92c3c4c
+  AFTER: b126b0791ca645e1abe706b19226f682df9862c1
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '3'
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  records:
+    if: github.repository == 'markovvii/Loom'
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: mac
+            os: macos-26
+          - system: core
+            os: ubuntu-24.04
+          - system: portable
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: qa
+          persist-credentials: false
+      - name: Check both trees
+        working-directory: source
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$REF"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test -z "$(git status --porcelain)"
+          git apply --index ../qa/list.patch
+          test "$(git write-tree)" = "$AFTER"
+          git diff --cached --check
+          git apply --reverse --index ../qa/list.patch
+          test "$(git write-tree)" = "$TREE"
+          mkdir -m700 "$RUNNER_TEMP/desktop"
+          mkdir -p ../logs
+          rustup set profile minimal
+          rustup default stable
+          rustc --version
+          uname -rm
+      - name: Prepare Linux
+        if: runner.os == 'Linux'
+        run: |
+          set -euxo pipefail
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev fonts-dejavu-core xvfb xauth mesa-vulkan-drivers libvulkan1 vulkan-tools libpng-dev dbus dbus-x11 libglib2.0-bin python3-dbus python3-gi libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core pkg-config
+          if [[ '${{ matrix.system }}' != core ]]; then
+            curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+          fi
+      - uses: swift-actions/setup-swift@v3
+        if: runner.os == 'Linux' && matrix.system != 'core'
+        with:
+          swift-version: '6.2.3'
+      - name: Prepare the Metal toolchain
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          sw_vers; xcodebuild -version; swift --version
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          xcrun -f metal
+      - name: Run existing tests on the original tree
+        if: matrix.system == 'portable'
+        id: baseline
+        run: bash qa/test.sh before "${{ matrix.system }}"
+      - name: Check the result of the patch
+        if: "!cancelled() && (success() || steps.baseline.outcome == 'failure')"
+        run: bash qa/test.sh after "${{ matrix.system }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: shader-check-${{ matrix.system }}
+          path: logs/
+          retention-days: 7
