@@ -628,6 +628,12 @@ mod tests {
         assert_eq!([plan.moved, plan.removed, plan.inserted, plan.lines], [2, 1, 1, 1]);
         assert!(plan.blurs.iter().all(|&blur| blur > 0.) && plan.total >= plan.blurs[0]);
         assert!(layers(&texts, change(0, [3, 3, 3, 3]), &mut output[..5]).is_none());
+        let mut recolored = change(0, [3, 3, 3, 3]);
+        recolored.recolors = true;
+        let capacity = all.len() + fills.len();
+        let full = layers(&texts, recolored, &mut output[..capacity]).unwrap();
+        assert_eq!((full.count, full.moved, full.lines), (capacity, 2, 1));
+        assert!(layers(&texts, recolored, &mut output[..capacity - 1]).is_none());
         let short = Texts { cells: &cells[1..], ..texts };
         assert!(layers(&short, change(0, [3, 3, 3, 3]), &mut output).is_none());
     }

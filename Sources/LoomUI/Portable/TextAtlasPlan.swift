@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 
@@ -11,7 +12,8 @@ struct LoomTextAtlasPlan<Run: LoomClusteredRun> {
     }
 
     private(set) var clusters: [Cluster] = []
-    private(set) var glyphs: [TextMorphGlyph] = []
+    private(set) var glyphs: [LoomTextMorphLetter] = []
+    private(set) var cells: [LoomTextMorphCell] = []
     private(set) var width = 0
     private(set) var height = 0
 
@@ -43,13 +45,19 @@ struct LoomTextAtlasPlan<Run: LoomClusteredRun> {
         width = packing.width
         height = packing.height
         guard width > 0, height > 0, width <= side, height <= side else { return nil }
+        clusters.reserveCapacity(found.count)
+        glyphs.reserveCapacity(found.count)
+        cells.reserveCapacity(found.count)
         for (cluster, cell) in zip(found, packing.cells) {
             let pixels = cluster.pixels
             clusters.append(Cluster(run: cluster.run, glyphs: cluster.glyphs, line: cluster.line,
                                     clip: CGRect(x: cell.x, y: cell.y, width: pixels.x.length, height: pixels.y.length),
                                     shift: CGPoint(x: cell.x - pixels.x.start, y: cell.y - pixels.y.start)))
-            glyphs.append(TextMorphGlyph(location: cluster.location, line: cluster.line, ink: cluster.ink, frame: pixels.frame(scale: scale),
-                                         cell: pixels.cell(at: cell, width: width, height: height), style: cluster.style))
+            let frame = pixels.frame(scale: scale), part = pixels.cell(at: cell, width: width, height: height)
+            glyphs.append(LoomTextMorphLetter(unit: cluster.location, line: cluster.line, x: cluster.ink.x, y: cluster.ink.y,
+                                             width: frame.width, height: frame.height, style: Int64(cluster.style)))
+            cells.append(LoomTextMorphCell(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height,
+                                           part_x: part.minX, part_y: part.minY, part_width: part.width, part_height: part.height))
         }
     }
 }

@@ -9,21 +9,10 @@ final class TextMorph {
     let container: CALayer
     let target: UInt64
     let size: CGSize
-    let total: Double
-    let counts: Counts
+    let counts: (moved: Int, removed: Int, inserted: Int, lines: Int, duration: Double)
+    var total: Double { counts.duration }
     let drawn: Drawn?
     private(set) var ended = false
-
-    #if DEBUG
-    static var live = 0
-    #endif
-
-    struct Counts: Equatable {
-        let moved: Int
-        let removed: Int
-        let inserted: Int
-        let lines: Int
-    }
 
     struct Side {
         let box: TextBox
@@ -34,6 +23,7 @@ final class TextMorph {
 
         var at: CGPoint { TextLayer.origin(box, bounds: bounds, inset: inset, align: align) }
         var isHosted: Bool { box.key.host != nil }
+        var lineCount: Int { min(box.lines.count, box.origins.count) }
 
         func matchesLines(of other: Side) -> Bool {
             !box.truncated && !other.box.truncated && CFEqual(color, other.color) && box.key.font == other.box.key.font
@@ -70,22 +60,12 @@ final class TextMorph {
         }
     }
 
-    private init(container: CALayer, target: UInt64, size: CGSize, total: Double, counts: Counts, drawn: Drawn? = nil) {
+    private init(container: CALayer, target: UInt64, size: CGSize, plan: LoomTextMorphPlan, drawn: Drawn? = nil) {
         self.container = container
         self.target = target
         self.size = size
-        self.total = total
-        self.counts = counts
+        counts = (plan.moved, plan.removed, plan.inserted, plan.lines, plan.total)
         self.drawn = drawn
-        #if DEBUG
-        TextMorph.live += 1
-        #endif
-    }
-
-    deinit {
-        #if DEBUG
-        TextMorph.live -= 1
-        #endif
     }
 
     static func make(from old: Side, to new: Side, shift: CGPoint, scale: CGFloat, space: CGColorSpace, curve: LoomCurve?, drawn: Drawn? = nil) -> TextMorph? {
@@ -102,14 +82,18 @@ final class TextMorph {
         let curve: LoomCurve?
         private let units: [UInt16]
         private lazy var keepsLines = old.matchesLines(of: new)
-        private lazy var oldLines = old.lines(ranged: keepsLines)
-        private lazy var lines = oldLines + new.lines(ranged: keepsLines)
-        private lazy var size = LoomTextMorphSize(old_units: old.box.string.length, new_units: new.box.string.length, old_lines: oldLines.count, new_lines: lines.count - oldLines.count, keeps_lines: keepsLines)
+        private lazy var lines = old.lines(ranged: keepsLines) + new.lines(ranged: keepsLines)
+        private lazy var size = LoomTextMorphSize(old_units: old.box.string.length, new_units: new.box.string.length,
+                                                  old_lines: old.lineCount, new_lines: new.lineCount, keeps_lines: keepsLines)
         private lazy var edit = loom_text_morph_edit(units, units.count, lines, lines.count, size)
 
         init(old: Side, new: Side, shift: CGPoint, scale: CGFloat, space: CGColorSpace, curve: LoomCurve?) {
             (self.old, self.new, self.shift, self.scale, self.space, self.curve) = (old, new, shift, scale, space, curve)
-            units = Array((old.box.string as String).utf16) + Array((new.box.string as String).utf16)
+            var text: [UInt16] = []
+            text.reserveCapacity(old.box.string.length + new.box.string.length)
+            text.append(contentsOf: (old.box.string as String).utf16)
+            text.append(contentsOf: (new.box.string as String).utf16)
+            units = text
         }
 
         func letters(_ drawn: Drawn?) -> TextMorph? {
@@ -185,14 +169,8 @@ final class TextMorph {
         }
 
         private func play(_ mode: UInt32, _ a: LoomGlyphAtlas?, _ b: LoomGlyphAtlas?, pictures: (old: CGImage, new: CGImage)? = nil, drawn: Drawn? = nil) -> TextMorph? {
-            let glyphs = (a?.glyphs ?? []) + (b?.glyphs ?? [])
-            let letters = glyphs.map {
-                LoomTextMorphLetter(unit: $0.location, line: $0.line, x: $0.ink.x, y: $0.ink.y, width: $0.frame.width, height: $0.frame.height, style: Int64($0.style))
-            }
-            let cells = glyphs.map {
-                LoomTextMorphCell(x: $0.frame.minX, y: $0.frame.minY, width: $0.frame.width, height: $0.frame.height,
-                                  part_x: $0.cell.minX, part_y: $0.cell.minY, part_width: $0.cell.width, part_height: $0.cell.height)
-            }
+            let letters = (a?.glyphs ?? []) + (b?.glyphs ?? [])
+            let cells = (a?.cells ?? []) + (b?.cells ?? [])
             var fills: [LoomTextMorphFill] = [], colors: [CGColor] = []
             for (side, isNew) in [(old, false), (new, true)] where mode < 2 && side.isHosted {
                 let at = side.at
@@ -209,8 +187,12 @@ final class TextMorph {
             let change = LoomTextMorphChange(old_units: old.box.string.length, new_units: new.box.string.length, old_letters: a?.glyphs.count ?? 0, new_letters: b?.glyphs.count ?? 0,
                                              window: mode == 1 ? edit.redrawn : LoomTextWindow(), mode: mode, x: shift.x, y: shift.y, duration: curve?.duration ?? 0, delay: curve?.delay ?? 0,
                                              recolors: mode == 0 && !CFEqual(old.color, new.color), curved: curve != nil, springs: springs)
-            let none = LoomTextMorphRaster(), carets = carets(windowed: mode == 1)
-            var layers = [LoomTextMorphLayer](repeating: LoomTextMorphLayer(), count: glyphs.count * 2 + size.new_lines * 2 + maxGlyphs + TextMorph.maxBands * 2 + fills.count * (lines.count + 1))
+            let none = LoomTextMorphRaster()
+            let lines: [LoomTextMorphLine] = mode == 0 ? [] : self.lines
+            let carets: [Double] = mode == 0 ? [] : self.carets(windowed: mode == 1)
+            let capacity = mode == 0 ? letters.count + fills.count
+                : letters.count * 2 + size.new_lines * 2 + maxGlyphs + TextMorph.maxBands * 2 + fills.count * (lines.count + 1)
+            var layers = [LoomTextMorphLayer](repeating: LoomTextMorphLayer(), count: capacity)
             let plan = loom_text_morph_tracks(units, units.count, lines, lines.count, carets, carets.count, size,
                                               pictures.map { raster(mode == 2 ? old : new, $0.old) } ?? none, pictures.map { raster(new, $0.new) } ?? none,
                                               letters, letters.count, cells, cells.count, fills, fills.count, old.isHosted, change, &layers, layers.count)
@@ -219,8 +201,7 @@ final class TextMorph {
             container.frame = new.bounds
             container.contentsScale = max(1, scale)
             LoomMacPlayMorph(container, layers, plan, old.bounds.height, a?.image, b?.image, pictures?.old, pictures?.new, colors, settings)
-            let counts = Counts(moved: plan.moved, removed: plan.removed, inserted: plan.inserted, lines: plan.lines)
-            return TextMorph(container: container, target: new.box.serial, size: new.bounds.size, total: plan.total, counts: counts, drawn: drawn)
+            return TextMorph(container: container, target: new.box.serial, size: new.bounds.size, plan: plan, drawn: drawn)
         }
     }
 
@@ -309,6 +290,6 @@ final class LoomMorphingText: LoomInlineEmoji {
 extension LoomView {
     public func textMorph(_ element: Element) -> (moved: Int, removed: Int, inserted: Int, lines: Int, duration: Double)? {
         guard let morph = rustPage?.textMorph(of: element), !morph.ended else { return nil }
-        return (morph.counts.moved, morph.counts.removed, morph.counts.inserted, morph.counts.lines, morph.total)
+        return morph.counts
     }
 }

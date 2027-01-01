@@ -26,7 +26,7 @@ final class TextAtlasPlanTests: XCTestCase {
 
     func testARangeKeepsOnlyItsOwnClusters() throws {
         let part = try XCTUnwrap(plan(range: NSRange(location: 3, length: 2)))
-        XCTAssertEqual(part.glyphs.map(\.location), [3, 4])
+        XCTAssertEqual(part.glyphs.map(\.unit), [3, 4])
         XCTAssertEqual(part.glyphs.map(\.line), [0, 1])
         XCTAssertEqual(part.glyphs.map(\.style), [2, 4])
         XCTAssertEqual(part.clusters.map(\.glyphs), [1 ..< 2, 0 ..< 1])
@@ -35,16 +35,34 @@ final class TextAtlasPlanTests: XCTestCase {
     func testGlyphFramesHoldTheInkFromTheLineBaselineAndTheSheetCellsMatchThem() throws {
         let all = try XCTUnwrap(plan())
         XCTAssertEqual(all.glyphs.count, 6)
-        XCTAssertEqual(all.glyphs[0].ink, CGPoint(x: 11, y: 24))
-        XCTAssertEqual(all.glyphs[0].frame, CGRect(x: 10, y: 23, width: 7, height: 12))
-        XCTAssertEqual(all.glyphs[4].ink, CGPoint(x: 14, y: 44))
-        for (cluster, glyph) in zip(all.clusters, all.glyphs) {
-            XCTAssertEqual(glyph.cell.minX * CGFloat(all.width), cluster.clip.minX, accuracy: 0.001)
-            XCTAssertEqual(glyph.cell.maxY * CGFloat(all.height), cluster.clip.maxY, accuracy: 0.001)
-            XCTAssertEqual(cluster.shift.x + glyph.frame.minX * 2, cluster.clip.minX)
-            XCTAssertEqual(cluster.shift.y + glyph.frame.minY * 2, cluster.clip.minY)
+        XCTAssertEqual(all.cells.count, all.glyphs.count)
+        XCTAssertEqual([all.glyphs[0].x, all.glyphs[0].y], [11, 24])
+        let first = all.cells[0]
+        XCTAssertEqual([first.x, first.y, first.width, first.height], [10, 23, 7, 12])
+        XCTAssertEqual([all.glyphs[4].x, all.glyphs[4].y], [14, 44])
+        for (cluster, cell) in zip(all.clusters, all.cells) {
+            XCTAssertEqual(cell.part_x * Double(all.width), Double(cluster.clip.minX), accuracy: 0.001)
+            XCTAssertEqual((cell.part_y + cell.part_height) * Double(all.height), Double(cluster.clip.maxY), accuracy: 0.001)
+            XCTAssertEqual(Double(cluster.shift.x) + cell.x * 2, Double(cluster.clip.minX))
+            XCTAssertEqual(Double(cluster.shift.y) + cell.y * 2, Double(cluster.clip.minY))
         }
-        XCTAssertEqual(try XCTUnwrap(plan(smooth: true)).glyphs[0].frame, CGRect(x: 9.5, y: 22.5, width: 8, height: 13))
+        let smooth = try XCTUnwrap(plan(smooth: true)).cells[0]
+        XCTAssertEqual([smooth.x, smooth.y, smooth.width, smooth.height], [9.5, 22.5, 8, 13])
+    }
+
+    func testComposedGlyphsKeepUTF16OffsetsAndTheirUnroundedInk() throws {
+        let run = Run(0, [0, 1, 2, 3, 4])
+        let plan = try XCTUnwrap(LoomTextAtlasPlan<Run>(lines: [run.characterRange], origins: [CGPoint(x: 0, y: 10)],
+                                                        text: "a\u{301}𝟠b", range: nil, at: .zero, scale: 1.5, smooth: false, limit: 3, side: 128,
+                                                        runs: { _ in [run] }, style: { _ in -77 },
+                                                        bounds: { _, _ in CGRect(x: 0.25, y: -4, width: 3, height: 7) }))
+        XCTAssertEqual(plan.glyphs.map(\.unit), [0, 2, 4])
+        XCTAssertEqual(plan.clusters.map(\.glyphs), [0..<2, 2..<4, 4..<5])
+        XCTAssertEqual(plan.glyphs.map(\.style), [-77, -77, -77])
+        XCTAssertEqual(plan.glyphs[0].x, 0.25)
+        XCTAssertEqual(plan.cells[0].x, -2.0 / 1.5)
+        XCTAssertEqual(plan.cells.map(\.width), plan.glyphs.map(\.width))
+        XCTAssertEqual(plan.cells.map(\.height), plan.glyphs.map(\.height))
     }
 
     func testTooManyClustersOrTooLargeASheetFailButNoInkIsEmpty() {

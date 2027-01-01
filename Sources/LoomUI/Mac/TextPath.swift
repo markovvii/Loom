@@ -33,12 +33,12 @@ final class TextPathLetters {
         let container = LetterLayer()
         container.frame = bounds
         container.contentsScale = layerScale
-        let glyphInputs = atlas.glyphs.map { g in
+        let glyphInputs = zip(atlas.glyphs, atlas.cells).map { letter, cell in
             LoomTextPathLayout.GlyphInput(
-                line: g.line,
-                location: g.location,
-                frame: g.frame,
-                origin: box.origins.indices.contains(g.line) ? box.origins[g.line] : .zero
+                line: letter.line,
+                location: letter.unit,
+                frame: CGRect(x: cell.x, y: cell.y, width: cell.width, height: cell.height),
+                origin: box.origins.indices.contains(letter.line) ? box.origins[letter.line] : .zero
             )
         }
         let layouts = LoomTextPathLayout.clusterLayouts(
@@ -54,12 +54,12 @@ final class TextPathLetters {
         var clusters: [Cluster] = []
         clusters.reserveCapacity(layouts.count)
         for item in layouts {
-            let g = atlas.glyphs[item.glyphIndex]
+            let cell = atlas.cells[item.glyphIndex]
             let l = LetterLayer()
             l.contents = atlas.image
             l.contentsScale = layerScale
-            l.contentsRect = g.cell
-            l.bounds = CGRect(origin: .zero, size: g.frame.size)
+            l.contentsRect = CGRect(x: cell.part_x, y: cell.part_y, width: cell.part_width, height: cell.part_height)
+            l.bounds = CGRect(x: 0, y: 0, width: cell.width, height: cell.height)
             l.anchorPoint = item.anchorPoint
             l.position = item.center
             container.addSublayer(l)

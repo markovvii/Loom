@@ -4,7 +4,8 @@ import LoomCore
 
 struct LoomGlyphAtlas {
     let image: CGImage
-    let glyphs: [TextMorphGlyph]
+    let glyphs: [LoomTextMorphLetter]
+    let cells: [LoomTextMorphCell]
     let at: CGPoint
 
     static let side = 4096
@@ -72,7 +73,7 @@ struct LoomGlyphAtlas {
             ctx.restoreGState()
         }
         guard let image = bitmap.makeImage() else { return .failed }
-        return .atlas(LoomGlyphAtlas(image: image, glyphs: plan.glyphs, at: at))
+        return .atlas(LoomGlyphAtlas(image: image, glyphs: plan.glyphs, cells: plan.cells, at: at))
     }
 
     private static func style(font: LoomFont?, ink: Any?) -> Int {

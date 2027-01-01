@@ -188,7 +188,7 @@ final class TextMorphTests: XCTestCase {
     }
 
     func testColoursWithTheSameHashStillDiffer() throws {
-        func style(_ color: String) throws -> Int {
+        func style(_ color: String) throws -> Int64 {
             let view = try rendered("Text { Span(\"a\").color(\"\(color)\") }.contentTransition(\"textMorph\").id(\"t\")", width: 40, height: 40, encoded: true)
             let box = try XCTUnwrap(layer(view).box)
             let atlas = LoomGlyphAtlas.make(box: box, color: .black, bounds: CGRect(origin: .zero, size: box.size), scale: 2, inset: Insets(), align: .start, space: LoomRasterSpace.sRGB, limit: 4)
