@@ -1,0 +1,39 @@
+name: Profile the grid scene on the current runtime
+on:
+  push:
+    branches: [codex/qa28-grid-lines-jan01]
+permissions:
+  contents: read
+env:
+  BASE: 61a2a853868f71b3fd5d59a87ac9487be097ef7c
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.BASE }}
+          path: src
+          persist-credentials: false
+      - name: Get Linux profilers
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends zstd valgrind time
+      - name: Attribute instructions in the same scene to the lines that draw it
+        run: bash qa/probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grid-lines
+          path: |
+            logs/*.txt
+            logs/*.json
+            logs/*.gz
+            logs/*.zst
+          retention-days: 4
